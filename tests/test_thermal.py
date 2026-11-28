@@ -168,9 +168,9 @@ def test_telescope_train_scales_the_sources_and_not_the_thermal_rate():
 class _HookInstrument(ox.Instrument):
     """An instrument that overrides the thermal hook and reads the telescope."""
 
-    def thermal_photon_rate_per_sr(self, wavelength_nm, *, telescope):
+    def thermal_photon_rate_per_sr(self, wavelength_nm, *, selected):
         """Photons/s/nm/sr of 1e3 per square meter of the pupil."""
-        area = telescope.pupil.collecting_area_m2
+        area = selected.pupil.collecting_area_m2
         return 1e3 * area * jnp.ones_like(jnp.asarray(wavelength_nm, dtype=float))
 
 

@@ -38,11 +38,13 @@ _HALF_DIAGONAL_LOD = _HALF_WIDTH_LOD * math.sqrt(2.0)
 class HalfWidthInstrument(Instrument):
     """An instrument that declares the half-width of its detector as its field."""
 
-    def spectral_field_lod(self, band, *, telescope, detector):
+    def spectral_field_lod(self, band, *, selected):
         """Half the longer detector side, in lambda/D at the band center."""
-        ny, nx = detector.shape
-        half_width = 0.5 * max(ny, nx) * detector.pixel_scale_arcsec
-        return half_width / float(self.coronagraph.frame.lod_to_arcsec(band.center_nm))
+        ny, nx = selected.detector.shape
+        half_width = 0.5 * max(ny, nx) * selected.detector.pixel_scale_arcsec
+        return half_width / float(
+            selected.coronagraph.frame.lod_to_arcsec(band.center_nm)
+        )
 
 
 def _with_half_width_field(observatory):
