@@ -112,6 +112,7 @@ explanation/rate_vs_readout
 explanation/exposure_time
 explanation/architecture
 explanation/performance
+explanation/three_routes
 ```
 
 ```{toctree}

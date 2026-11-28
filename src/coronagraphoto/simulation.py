@@ -1202,6 +1202,8 @@ def photon_rates(
 
     One entry per source term and wavelength node of ``sampling.quadrature``.
     Call integrate() on the returned record to integrate its spectral nodes.
+    Component images are signed: a band-limited source image has lobes below zero
+    at the level of its reconstruction; the detector floors the total.
     No QE or survival is applied. Local zodi comes from ``scene.local_zodi`` (None
     disables it); the speckle field from the selected instrument (None adds
     none). Thermal is the warm telescope's uniform emission from the selected
@@ -1279,6 +1281,9 @@ def expected(
     sends one photon image and its wavelength and weight to the detector.
     Forward storage includes the band accumulator, one node's images and any
     shared planet PSFs for the band. JAX reverse-mode may retain residuals.
+
+    Component images are signed: a band-limited source image has lobes below zero
+    at the level of its reconstruction; the detector floors the total.
 
     ``supported`` of shape (W, ny, nx) is False where any node of the band
     reads beyond a product's data (see :func:`photon_rates`); the band-integrated
