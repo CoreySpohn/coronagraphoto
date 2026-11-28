@@ -58,10 +58,13 @@ from optixstuff import (
     Rates,
     SelectedInstrument,
     SpectralSampling,
+    hardware_facts,
+    require_selected,
 )
 from optixstuff.apertures import DEFAULT_APERTURE_RULE, Circular
 from optixstuff.coronagraph import AbstractImagingCoronagraph, MultiBandCoronagraph
 from optixstuff.grids import Image, Measure, PixelGrid, SkyOrientation
+from optixstuff.sampling import quadrature_facts
 from optixstuff.spectral import Quadrature, Resolution
 from orbix.system import SkyFrame
 from skyscapes import AbstractLocalZodi, Scene
@@ -494,21 +497,16 @@ def _model_stamps(model) -> Stamps:
 
 def _hardware_stamps(selected, quadrature) -> Stamps:
     """Build facts of a selected view and a quadrature, from static data only."""
-    facts = {
-        "instrument": selected.name,
-        "telescope_pupil_id": getattr(selected.pupil, "pupil_id", None),
-        "layout": quadrature.layout_digest,
-        "precision": str(precision_of(selected)),
-    }
-    units = _units(selected, quadrature)
-    parts = []
-    for _, prefix, model in units:
-        if prefix == "coronagraph":
-            facts["coronagraph_pupil_id"] = getattr(model, "pupil_id", None)
-        else:
-            facts[f"{prefix}.pupil_id"] = getattr(model, "pupil_id", None)
-        parts.append(prefix_stamps(prefix, _model_stamps(model)))
-    return merge_stamps(build_stamps(**facts), *parts)
+    parts = [
+        prefix_stamps(prefix, _model_stamps(model))
+        for _, prefix, model in _units(selected, quadrature)
+    ]
+    return merge_stamps(
+        hardware_facts(selected),
+        quadrature_facts(quadrature),
+        build_stamps(precision=str(precision_of(selected))),
+        *parts,
+    )
 
 
 def _frozen_reads(units, readers) -> tuple[str, ...]:
@@ -542,14 +540,6 @@ def _rule_stamp(rule) -> str:
     return f"{type(rule).__qualname__}({items})"
 
 
-def _require_selected(selected):
-    if not isinstance(selected, SelectedInstrument):
-        raise TypeError(
-            f"expected the view returned by Observatory.select(name), got "
-            f"{type(selected).__name__}; pass observatory.select(name)"
-        )
-
-
 def check_response(
     response: "ApertureResponse", selected: SelectedInstrument, quadrature: Quadrature
 ) -> tuple[str, ...]:
@@ -581,7 +571,7 @@ def check_response(
         ValueError: The values differ (wrong nodes, bands, radius or probe).
         TypeError: ``selected`` is not the view of ``Observatory.select``.
     """
-    _require_selected(selected)
+    require_selected(selected)
     current = _hardware_stamps(selected, quadrature)
     unverified = set(
         require_stamps(
@@ -713,7 +703,7 @@ def aperture_response(
     Raises:
         TypeError: ``selected`` is not the view returned by ``select``.
     """
-    _require_selected(selected)
+    require_selected(selected)
     precision_of(selected)
     precision_of(quadrature)
     if not isinstance(rule, Circular) or rule.centre != "source":

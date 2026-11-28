@@ -1,6 +1,8 @@
 """Photon reader radiometry and JAX contracts."""
 
+import ast
 from dataclasses import replace
+from pathlib import Path
 
 import equinox as eqx
 import jax
@@ -1492,3 +1494,58 @@ def test_observe_draw_stack_keeps_one_exposure(planned_observation):
     np.testing.assert_array_equal(
         stacked.image.data, np.stack([draw.image.data for draw in draws])
     )
+
+
+def test_no_source_reads_through_the_selected_view_to_the_raw_instrument():
+    """Fails if library code reaches ``.instrument`` or ``.telescope`` on a view.
+
+    The scan is syntactic: in every module of the package, a name bound from a
+    ``.select(`` call, or a parameter named ``sel`` or ``selected``, is never
+    the object of an attribute read named ``instrument`` or ``telescope``. The
+    view's own accessors are the seam (the hook ``thermal_photon_rate_per_sr``
+    is called on the view, never decided by the class of the raw instrument).
+    """
+    root = Path(cp.__file__).parent
+    hits = []
+    for path in sorted(root.glob("*.py")):
+        tree = ast.parse(path.read_text())
+        for function in ast.walk(tree):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            views = {
+                a.arg
+                for a in function.args.args + function.args.kwonlyargs
+                if a.arg in ("sel", "selected")
+            }
+            for node in ast.walk(function):
+                if (
+                    isinstance(node, ast.Assign)
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Attribute)
+                    and node.value.func.attr == "select"
+                ):
+                    views |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+            hits += [
+                f"{path.name}:{node.lineno} {node.value.id}.{node.attr}"
+                for node in ast.walk(function)
+                if isinstance(node, ast.Attribute)
+                and node.attr in ("instrument", "telescope")
+                and isinstance(node.value, ast.Name)
+                and node.value.id in views
+            ]
+    assert not hits
+
+
+def test_no_private_view_refusal_is_defined():
+    """Fails if a module defines its own ``_require_selected``.
+
+    The refusal of a wrong-typed view is ``optixstuff.require_selected``.
+    """
+    root = Path(cp.__file__).parent
+    names = {
+        node.name
+        for path in root.glob("*.py")
+        for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.FunctionDef)
+    }
+    assert "_require_selected" not in names

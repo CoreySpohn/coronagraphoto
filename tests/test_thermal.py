@@ -80,6 +80,11 @@ def test_thermal_image_is_the_uniform_closed_form():
     assert np.all(expected > 0)
     cold_rates = cp.photon_rates(scene, cold, exposure, sampling=sampling)
     np.testing.assert_array_equal(cold_rates.thermal, 0.0)
+    assert cold_rates.thermal.dtype == rates.thermal.dtype
+    for name in ("planet", "star_leakage", "local_zodi"):
+        np.testing.assert_array_equal(
+            getattr(cold_rates, name), getattr(rates, name), err_msg=name
+        )
 
     # The detector has quantum efficiency only in the visible, so a hot
     # emitter there shows that expected and observe include the term.

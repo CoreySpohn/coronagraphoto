@@ -677,3 +677,42 @@ def test_band_product_preserves_node_wavelength_for_speckles(gaussian_observatio
         np.testing.assert_allclose(
             got, truth, rtol=0, atol=roundoff(scale, n_ops=128, dtype=got.dtype)
         )
+
+
+def test_a_field_on_another_epoch_is_refused_in_x32_with_its_owner_and_remedy(
+    precision,
+):
+    """Fails if the refusal does not name the field's owner path and the remedy.
+
+    A field stated 10 d after the event epoch cannot receive a binary32 event
+    time. The refusal names ``instruments[imager].speckle`` and the zero
+    ``epoch_d`` remedy. Under x64 the render equals the render with the field
+    moved onto the event epoch (its ``epoch_d`` set to the 10 d offset) to 4
+    float64 eps: the elapsed time is the same binary64 subtraction.
+    """
+    event_epoch = Epoch(2451545.0)
+
+    def render(halo):
+        path = with_instrument(make_path(detector_n=16), speckle=halo)
+        scene = make_system(separation_arcsec=0.02, epoch=event_epoch)
+        q = Quadrature.build(
+            (Band(549.5, 550.5),), scene, path.select("imager"), halo, order=1
+        )
+        event, sampling = exposure_for(scene, q, time_d=3.5, epoch=event_epoch)
+        return photon_rates(scene, path, event, sampling=sampling)
+
+    other = Halo(epoch=Epoch(2451555.0), epoch_d=0.0)
+    if precision != np.float64:
+        with pytest.raises(
+            PrecisionError, match=r"instruments\[imager\]\.speckle"
+        ) as e:
+            render(other)
+        assert "zero epoch_d" in str(e.value)
+        return
+    moved = Halo(epoch=event_epoch, epoch_d=10.0)
+    np.testing.assert_allclose(
+        render(other).star_leakage,
+        render(moved).star_leakage,
+        rtol=4 * np.finfo(float).eps,
+        atol=0,
+    )

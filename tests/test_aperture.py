@@ -583,6 +583,33 @@ def test_reads_outside_the_tables_and_unsupported_builds(sloped):
         )
 
 
+def test_response_stamps_use_one_vocabulary(plateau):
+    """Fails if a producer writes its own label or a truncated digest.
+
+    Basis: exact (stamps are strings). The sampling, the response and the
+    record carry one ``layout`` label with the one full 64-hex value; the
+    response holds each hardware fact under one owner-path label (the
+    coronagraph pupil identifier once, no flat ``*_pupil_id`` label); and a
+    view that is not the one ``Observatory.select`` returns is refused with the
+    one message.
+    """
+    _, observatory, _, sampling, response, record = plateau
+    layout = dict(sampling.built_at)["layout"]
+    assert len(layout) == len("sha256:") + 64
+    assert dict(response.built_at)["layout"] == layout
+    assert dict(record.built_at)["response.layout"] == layout
+    assert dict(record.built_at)["sampling.layout"] == layout
+    labels = [label for label, _ in response.built_at]
+    assert labels.count("coronagraph.pupil_id") == 1
+    assert "telescope.pupil_id" in labels and "coronagraph.children" in labels
+    assert not [label for label in labels if "_pupil_id" in label]
+    for wrong in (observatory, observatory.instruments[0]):
+        with pytest.raises(TypeError, match=r"Observatory\.select"):
+            cp.check_response(response, wrong, sampling.quadrature)
+        with pytest.raises(TypeError, match=r"Observatory\.select"):
+            cp.aperture_response(wrong, sampling.quadrature)
+
+
 def test_record_refuses_a_response_built_for_another_instrument(plateau):
     """Fails if a swapped coronagraph, pixel scale or band pairs with an old response.
 

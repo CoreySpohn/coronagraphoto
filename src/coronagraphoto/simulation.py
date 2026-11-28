@@ -32,13 +32,12 @@ import numpy as np
 from hwoutils.epoch import Epoch
 from hwoutils.leaves import require_tree
 from hwoutils.numerics import COARSEST
-from hwoutils.precision import like, precision_of
-from hwoutils.provenance import Digest, build_stamps, merge_stamps, qualify, stamp_value
+from hwoutils.precision import PrecisionError, like, precision_of
+from hwoutils.provenance import build_stamps, merge_stamps, qualify
 from optixstuff import (
     Exposure,
     ExposureData,
     FramePlan,
-    Instrument,
     Observatory,
     Pointing,
     Rates,
@@ -59,7 +58,7 @@ from optixstuff.grids import (
     integrate_footprints,
     resample,
 )
-from optixstuff.sampling import build_facts
+from optixstuff.sampling import build_facts, quadrature_facts
 from optixstuff.spectral import Band, Quadrature, Resolution, merge_tolerance_nm
 from skyscapes import Scene
 
@@ -264,26 +263,18 @@ def _node_rates(
         supported = supported & coverage(native, detector_pixels(native))
     # The warm telescope radiates uniformly: no coronagraph factor, system
     # throughput, flux scale or sky transmission, only the pixel solid angle.
-    # A native cold instrument needs no radiance read. Honor custom models.
-    thermal = zero
-    if (
-        sel.warm_emission is not None
-        or type(sel.instrument).thermal_photon_rate_per_sr
-        is not Instrument.thermal_photon_rate_per_sr
-    ):
-        thermal = (
-            Image(
-                jnp.broadcast_to(
-                    sel.thermal_photon_rate_per_sr(wavelength_nm), grid.shape
-                ),
-                grid,
-                (),
-                Measure.density("sr"),
-                "ph s^-1 nm^-1",
-            )
-            .integrated()
-            .data
+    # A cold instrument reads exactly zero; a custom model is honored by its hook.
+    thermal = (
+        Image(
+            jnp.broadcast_to(sel.thermal_photon_rate_per_sr(wavelength_nm), grid.shape),
+            grid,
+            (),
+            Measure.density("sr"),
+            "ph s^-1 nm^-1",
         )
+        .integrated()
+        .data
+    )
     components = dict(
         planet=planet,
         star_leakage=leakage,
@@ -951,6 +942,18 @@ def _check_render_inputs(scene, observatory, exposure, sampling):
     _refuse_numpy_leaves(scene)
 
 
+def _on_epoch(exposure, epoch, owner, remedy):
+    """The event time on another epoch, with a refusal that names its owner."""
+    try:
+        return exposure.on_epoch(epoch).time_d
+    except PrecisionError as error:
+        raise PrecisionError(
+            f"the event time cannot be stated on the epoch of {owner}: the event "
+            f"is on {exposure.epoch!r} and {owner} is on {epoch!r}, and a float32 "
+            f"time has no form at that offset. To fix it, {remedy}."
+        ) from error
+
+
 def _host_stage(scene, observatory, exposure, sampling):
     """Run the host checks and translations that precede every render.
 
@@ -966,9 +969,24 @@ def _host_stage(scene, observatory, exposure, sampling):
     sel = observatory.select(exposure.instrument)
     coro = sel.coronagraph
     sampling.check_event(exposure, selected=sel, scene=scene)
-    time_d = exposure.on_epoch(scene.epoch).time_d
+    time_d = _on_epoch(
+        exposure,
+        scene.epoch,
+        "the scene",
+        "build the event on the scene epoch from the original host date",
+    )
     field = sel.speckle
-    speckle_time_d = None if field is None else exposure.on_epoch(field.epoch).time_d
+    speckle_time_d = (
+        None
+        if field is None
+        else _on_epoch(
+            exposure,
+            field.epoch,
+            sel.owner_path("speckle"),
+            "move the field onto the event epoch with a zero epoch_d, "
+            "or run the float64 lane",
+        )
+    )
     _check_render_inputs(scene, observatory, exposure, sampling)
     return sel, coro, time_d, speckle_time_d
 
@@ -1129,14 +1147,13 @@ def build_sampling(
             "sampling", ("quadrature.nodes_nm", "quadrature.weights_nm")
         ) + _scene_reads(scene, resolution)
     built_at = build_facts(
-        exposure.bands,
+        quadrature,
         instrument=exposure.instrument,
         selected=sel,
         scene=scene,
         field_lod=field_lod,
         order=order,
         allow_wide_bands=allow_wide_bands,
-        layout=Digest(quadrature.digest),
         precision=str(precision_of(observatory)),
         producer="coronagraphoto.build_sampling",
         producer_version=__version__,
@@ -1332,13 +1349,12 @@ def observe(
         Measure.integral(),
         "electrons",
     )
-    layout = dict(sampling.built_at).get("layout", stamp_value(None))
     built_at = merge_stamps(
         build_stamps(
             producer="coronagraphoto.observe",
             producer_version=__version__,
             detector=type(sel.detector).__name__,
         ),
-        (("layout", layout),),
+        quadrature_facts(sampling.quadrature, values=True),
     )
     return ExposureData(image, exposure, built_at=built_at)

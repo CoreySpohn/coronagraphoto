@@ -17,7 +17,7 @@ from conftest import (
 )
 from hwoutils.epoch import Epoch
 from hwoutils.precision import PrecisionError
-from hwoutils.provenance import StampMismatchError
+from hwoutils.provenance import Digest, StampMismatchError, stamp_value
 from optixstuff import (
     Exposure,
     FramePlan,
@@ -30,6 +30,7 @@ from optixstuff import (
     Telescope,
     TransmissiveElement,
 )
+from optixstuff.data import stack_exposure_data
 from optixstuff.grids import Frame
 from optixstuff.spectral import Band, Quadrature, Transmission
 from skyscapes.scene import FlatStar
@@ -533,8 +534,57 @@ def test_observe_returns_exposure_data_with_the_sampling_stamp():
         "producer": "str:coronagraphoto.observe",
         "detector": "str:IdealDetector",
         "layout": layout,
+        "quadrature": stamp_value(Digest(sampling.quadrature.digest)),
     }
     assert not hasattr(coronagraphoto, "observe_data")
+
+
+def test_observe_stamps_the_rule_it_rendered_with():
+    """Fails if ``observe`` copies the sampling stamps instead of stamping its rule.
+
+    Basis: exact (stamps are strings). After the nodes of the sampling are
+    edited, the observation carries the ``quadrature`` stamp of the edited rule,
+    the same ``layout`` as before (the static structure did not change), and
+    does not stack with an observation at the original nodes. Traced over the
+    nodes, ``quadrature`` is unknown and ``layout`` is still known.
+    """
+    scene = make_system(planet_groups=(), separation_arcsec=jnp.empty(0))
+    path = make_path(n=8, step=0.5, detector_n=3)
+    exposure = build_exposure(
+        (Band(540.0, 560.0),),
+        epoch=scene.epoch,
+        instrument="imager",
+        time_d=0.0,
+        plan=FramePlan(10.0, 1.0),
+    )
+    sampling = build_sampling(path, exposure, order=1, field_lod=0.0, scene=scene)
+    edited = eqx.tree_at(
+        lambda s: s.quadrature.nodes_nm,
+        sampling,
+        sampling.quadrature.nodes_nm * (1.0 + 1e-6),
+    )
+    key = jax.random.key(0)
+    original = observe(key, scene, path, exposure, sampling=sampling)
+    moved = observe(key, scene, path, exposure, sampling=edited)
+    assert dict(original.built_at)["quadrature"] == stamp_value(
+        Digest(sampling.quadrature.digest)
+    )
+    assert dict(moved.built_at)["quadrature"] == stamp_value(
+        Digest(edited.quadrature.digest)
+    )
+    assert dict(moved.built_at)["quadrature"] != dict(original.built_at)["quadrature"]
+    assert dict(moved.built_at)["layout"] == dict(original.built_at)["layout"]
+    with pytest.raises(ValueError, match="built_at"):
+        stack_exposure_data([original, moved])
+
+    @eqx.filter_jit
+    def traced(nodes):
+        rule = eqx.tree_at(lambda s: s.quadrature.nodes_nm, sampling, nodes)
+        return observe(key, scene, path, exposure, sampling=rule)
+
+    stamps = dict(traced(sampling.quadrature.nodes_nm).built_at)
+    assert stamps["quadrature"] == stamp_value(None)
+    assert stamps["layout"] == dict(original.built_at)["layout"]
 
 
 def test_a_binary32_time_across_epochs_is_refused_and_one_epoch_differentiates(
@@ -559,8 +609,9 @@ def test_a_binary32_time_across_epochs_is_refused_and_one_epoch_differentiates(
     shifted = _event(bands, epoch=Epoch(2451555.0))
     shifted = eqx.tree_at(lambda e: e.time_d, shifted, narrow)
     sampling = SpectralSampling(Quadrature.build(bands, path.select("imager"), order=2))
-    with pytest.raises(PrecisionError):
+    with pytest.raises(PrecisionError, match="epoch of the scene") as refused:
         expected(scene, path, shifted, sampling=sampling)
+    assert "original host date" in str(refused.value)
 
     def planet_sum(time_d):
         event = _event(bands, time_d=time_d, epoch=scene.epoch)
