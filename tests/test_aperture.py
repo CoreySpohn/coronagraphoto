@@ -2277,15 +2277,8 @@ def test_a_multiband_product_reads_every_routed_child_and_no_other():
     assert not any("coronagraphs[2]" in read for read in response.reads)
 
 
-@pytest.mark.medium(reason="a path coronagraph calibration and one response")
-def test_a_path_coronagraph_response_carries_calibration_and_refuses_when_stale():
-    """Fails if a stale calibration is read through a cached reader.
-
-    Basis: exact. The response carries the calibration stamps of the path model.
-    After the stop is edited without ``recalibrated()`` (by a factor that leaves
-    the live probe equal), a record builder that reads the cached sky map
-    raises, and the response built from the live readers alone still runs.
-    """
+def _path_world():
+    """A single-wavelength path observatory (low_nm 600) and its lambda/D scale."""
     pytest.importorskip("physicaloptix")
     import importlib
 
@@ -2315,8 +2308,82 @@ def test_a_path_coronagraph_response_carries_calibration_and_refuses_when_stale(
         qe_curve=([500, 700], [0.9, 0.9]),
     )
     observatory = observatory_for(pupil, (), coronagraph, detector)
+    return observatory, scale
+
+
+@pytest.mark.medium(reason="a path coronagraph calibration and a staged render")
+@pytest.mark.parametrize("entry", ["expected", "photon_rates", "aperture_record"])
+@pytest.mark.parametrize(
+    ("diameter", "band", "match"),
+    [
+        (0.01, Band(600.0, 620.0), "stellar diameter"),
+        (0.0, Band(570.0, 630.0), "below the shortest"),
+    ],
+)
+def test_a_path_refuses_a_finite_star_and_a_band_below_its_limit(
+    entry, diameter, band, match
+):
+    """Fails if a staged render serves a finite star or a band below low_nm.
+
+    Basis: exact. The host stage asks the path with concrete values, so every
+    entry raises the path's own refusal (the message names the cause) instead
+    of returning NaN or numbers below the sampling limit.
+    """
+    observatory, scale = _path_world()
+    star = FlatStar(flux_phot_per_nm_m2=1e6, fixed_diameter_arcsec=diameter)
+    scene = make_system(star=star, separation_arcsec=0.5 * scale, smooth_planet=True)
+    exposure, sampling = _build(scene, observatory, (band,), order=2)
+    if entry == "aperture_record":
+        response = cp.aperture_response(
+            _sel(observatory),
+            sampling.quadrature,
+            n_separations=2,
+            n_angles=1,
+            max_separation_arcsec=0.5 * scale,
+        )
+        call = lambda: cp.aperture_record(  # noqa: E731
+            scene, observatory, exposure, response, sampling=sampling
+        )
+    else:
+        call = lambda: getattr(cp, entry)(  # noqa: E731
+            scene, observatory, exposure, sampling=sampling
+        )
+    with pytest.raises(ValueError, match=match):
+        call()
+
+
+@pytest.mark.medium(reason="a path coronagraph calibration and a jitted render")
+def test_a_traced_finite_star_on_a_path_keeps_the_documented_nan():
+    """Fails if the host admission changes the in-graph behavior of a traced diameter.
+
+    Basis: exact. A diameter that is a traced leaf is not asked of the path, and
+    the render reads NaN as documented, while the same scene at zero is finite.
+    """
+    observatory, scale = _path_world()
     scene = make_system(separation_arcsec=0.5 * scale, smooth_planet=True)
-    exposure, sampling = _build(scene, observatory, (Band(590.0, 610.0),), order=2)
+    exposure, sampling = _build(scene, observatory, (Band(600.0, 620.0),), order=2)
+
+    @eqx.filter_jit
+    def render(diameter):
+        traced = eqx.tree_at(lambda x: x.star.fixed_diameter_arcsec, scene, diameter)
+        return cp.expected(traced, observatory, exposure, sampling=sampling)
+
+    assert np.all(np.isfinite(render(jnp.asarray(0.0)).total()))
+    assert np.all(np.isnan(render(jnp.asarray(0.01)).total()))
+
+
+@pytest.mark.medium(reason="a path coronagraph calibration and one response")
+def test_a_path_coronagraph_response_carries_calibration_and_refuses_when_stale():
+    """Fails if a stale calibration is read through a cached reader.
+
+    Basis: exact. The response carries the calibration stamps of the path model.
+    After the stop is edited without ``recalibrated()`` (by a factor that leaves
+    the live probe equal), a record builder that reads the cached sky map
+    raises, and the response built from the live readers alone still runs.
+    """
+    observatory, scale = _path_world()
+    scene = make_system(separation_arcsec=0.5 * scale, smooth_planet=True)
+    exposure, sampling = _build(scene, observatory, (Band(600.0, 620.0),), order=2)
     response = cp.aperture_response(
         _sel(observatory),
         sampling.quadrature,

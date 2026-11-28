@@ -954,6 +954,34 @@ def _on_epoch(exposure, epoch, owner, remedy):
         ) from error
 
 
+def _require_servable(scene, coro, quadrature):
+    """Refuse a scene or band a coronagraph model declares it cannot serve.
+
+    Host only, the pattern of the freshness check: a model that defines
+    ``require_servable`` is asked with the concrete node wavelengths and the
+    star's angular diameter, and a traced value is left to the model's
+    documented in-graph behavior (a traced finite diameter reads as NaN).
+    """
+    models = coro.coronagraphs if isinstance(coro, MultiBandCoronagraph) else (coro,)
+    try:
+        routed = _routed_children(coro, quadrature)
+    except ValueError:
+        # A node no child covers is the renderer's own refusal, raised where
+        # the render needs the component; a planet-free query never does.
+        return
+    asked = [models[i] for i in routed if hasattr(models[i], "require_servable")]
+    if not asked:
+        return
+    diameter = scene.star.angular_diameter_arcsec(scene.dist_pc)
+    nodes = quadrature.nodes_nm
+    if not isinstance(nodes, jax.core.Tracer):
+        nodes = np.concatenate(
+            [np.asarray(nodes)[i, :n] for i, n in enumerate(_real_counts(quadrature))]
+        )
+    for model in asked:
+        model.require_servable(nodes, diameter)
+
+
 def _host_stage(scene, observatory, exposure, sampling):
     """Run the host checks and translations that precede every render.
 
@@ -988,6 +1016,7 @@ def _host_stage(scene, observatory, exposure, sampling):
         )
     )
     _check_render_inputs(scene, observatory, exposure, sampling)
+    _require_servable(scene, coro, sampling.quadrature)
     return sel, coro, time_d, speckle_time_d
 
 
