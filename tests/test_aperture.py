@@ -2279,7 +2279,6 @@ def test_a_multiband_product_reads_every_routed_child_and_no_other():
 
 def _path_world():
     """A single-wavelength path observatory (low_nm 600) and its lambda/D scale."""
-    pytest.importorskip("physicaloptix")
     import importlib
 
     interop = importlib.import_module("physicaloptix.interop")

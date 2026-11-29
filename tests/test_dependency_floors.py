@@ -3,8 +3,9 @@
 The sky convention changed across orbix 3 and skyscapes 2.1: source offsets
 are (east, north, away), and the detector reflects east. An install that
 mixes an older orbix or skyscapes with this release would place sources on
-the wrong side of the star without raising an error. These tests read
-pyproject.toml and assert the minimum versions.
+the wrong side of the star without raising an error. The Observatory,
+Exposure and SpectralSampling objects need optixstuff 8 and hwoutils 4. These
+tests read pyproject.toml and assert the minimum versions.
 """
 
 import tomllib
@@ -14,7 +15,18 @@ from packaging.requirements import Requirement
 from packaging.version import Version
 
 PYPROJECT = Path(__file__).parents[1] / "pyproject.toml"
-FLOORS = {"orbix": Version("3.0.0"), "skyscapes": Version("2.1.0")}
+CORE_FLOORS = {
+    "hwoutils": Version("4.0.0"),
+    "optixstuff": Version("8.0.0"),
+    "orbix": Version("7.0.0"),
+    "skyscapes": Version("6.0.1"),
+}
+TEST_FLOORS = {
+    "jaxedith": Version("5.0.0"),
+    "physicaloptix": Version("5.0.0"),
+    "yippy": Version("5.0.0"),
+}
+FLOORS = {**CORE_FLOORS, **TEST_FLOORS}
 
 
 def _all_requirements():
@@ -36,12 +48,12 @@ def _lower_bound(requirement):
     return max(bounds) if bounds else None
 
 
-def test_core_dependencies_carry_the_convention_floors():
-    """Orbix and skyscapes are core dependencies with the convention floors."""
+def test_core_dependencies_carry_the_release_floors():
+    """The sibling libraries the renderer imports are core dependencies with floors."""
     core = {
         req.name: req for where, req in _all_requirements() if where == "dependencies"
     }
-    for name, floor in FLOORS.items():
+    for name, floor in CORE_FLOORS.items():
         assert name in core, f"{name} is not a core dependency"
         bound = _lower_bound(core[name])
         assert bound is not None and bound >= floor, (
@@ -50,7 +62,9 @@ def test_core_dependencies_carry_the_convention_floors():
 
 
 def test_no_extra_loosens_a_floor():
-    """If an extra names orbix or skyscapes, it keeps the same floor."""
+    """Every extra that names a sibling keeps its floor; the test extra names three."""
+    named = {req.name for where, req in _all_requirements() if where == "extra test"}
+    assert set(TEST_FLOORS) <= named
     for where, req in _all_requirements():
         if req.name in FLOORS:
             bound = _lower_bound(req)

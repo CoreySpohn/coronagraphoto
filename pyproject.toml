@@ -18,13 +18,13 @@ classifiers = [
 ]
 dependencies = [
   "equinox>=0.13.2",
-  "hwoutils[jax]>=3.1.0",
+  "hwoutils[jax]>=4.0.0",
   "jax>=0.8.1",
   "jaxtyping>=0.3.3",
   "numpy>=2.1.2",
-  "optixstuff>=7.1.0",
-  "orbix>=6.0.0",
-  "skyscapes>=6.0.0",
+  "optixstuff>=8.0.0",
+  "orbix>=7.0.0",
+  "skyscapes>=6.0.1",
 ]
 [project.optional-dependencies]
 dev = ["pre-commit>=3.5.0"]
@@ -38,7 +38,7 @@ docs = [
 ]
 test = [
   "astropy>=6.0.0",
-  "jaxedith>=4.0.0",
+  "jaxedith>=5.0.0",
   "ineedvalidation>=1.1.0",
   "pytest>=7.3.2",
   "hypothesis>=6.79.1",
@@ -49,7 +49,8 @@ test = [
   "pytest-fail-slow>=0.1.0",
   "lod_unit>=1.8.0",
   "packaging>=23.1",
-  "yippy>=4.0.0",
+  "physicaloptix>=5.0.0",
+  "yippy>=5.0.0",
   "zodi>=2.0.0",
 ]
 
