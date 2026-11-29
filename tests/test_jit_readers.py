@@ -187,7 +187,10 @@ def test_reader_compiles_once_for_any_values(caplog):
     exercised in binary64 only, where the shift is added exactly.
     """
     system = make_system(star=FlatStar(jnp.asarray(1e6)), smooth_planet=True)
-    varied = eqx.tree_at(lambda s: s.star.flux_phot_per_nm_m2, system, jnp.asarray(2e6))
+    flux = system.star.flux_phot_per_nm_m2
+    varied = eqx.tree_at(
+        lambda s: s.star.flux_phot_per_nm_m2, system, jnp.asarray(2e6, dtype=flux.dtype)
+    )
     path = make_path(n=8, step=0.5, chromatic=True)
     bands = (Band(535.0, 565.0),)
     quadrature = Quadrature(bands, np.array([[550.0]]), np.array([[30.0]]))
