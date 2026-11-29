@@ -212,18 +212,24 @@ class GaussianCoronagraph(AbstractTableCoronagraph):
             "stellar_flux_fraction",
         )
 
-    def stellar_map(self, wavelength_nm, stellar_diameter_lod, *, grid=None):
+    def stellar_map(
+        self, wavelength_nm, stellar_diameter_lod, *, grid=None, shift_arcsec=None
+    ):
         """Sample leakage at the precision of the wavelength and diameter."""
         dtype = self._sample_dtype(wavelength_nm, stellar_diameter_lod)
         diameter = jnp.asarray(stellar_diameter_lod, dtype=dtype)
-        return super().stellar_map(wavelength_nm, diameter, grid=grid)
+        return super().stellar_map(
+            wavelength_nm, diameter, grid=grid, shift_arcsec=shift_arcsec
+        )
 
-    def source_psfs(self, wavelength_nm, x_lod, y_lod, *, grid=None):
+    def source_psfs(self, wavelength_nm, x_lod, y_lod, *, grid=None, shift_arcsec=None):
         """Optional chromatic throughput used by the worked example."""
         dtype = self._sample_dtype(wavelength_nm, x_lod, y_lod)
         wavelength_nm = jnp.asarray(wavelength_nm, dtype=dtype)
         x_lod, y_lod = jnp.asarray(x_lod, dtype=dtype), jnp.asarray(y_lod, dtype=dtype)
-        result = super().source_psfs(wavelength_nm, x_lod, y_lod, grid=grid)
+        result = super().source_psfs(
+            wavelength_nm, x_lod, y_lod, grid=grid, shift_arcsec=shift_arcsec
+        )
         factor = 1 + 0.002 * (wavelength_nm - 550) if self.chromatic else 1.0
         return SourcePSFs(
             replace(result.image, data=result.image.data * factor), result.valid

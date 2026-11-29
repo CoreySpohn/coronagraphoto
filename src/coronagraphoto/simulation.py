@@ -91,11 +91,32 @@ def _detector_pixels(grid, scale_nm, product_grid):
     )
 
 
-def _planet_samples(coro, wavelength_nm, scale_nm, grid, pointing, native, positions):
+def _shift_kwargs(shift_arcsec, wavelength_nm, scale_nm, frame):
+    """Keyword for a coronagraph read of the detector-frame image shift.
+
+    The coronagraph reads the shift in arcsec at the wavelength it is served,
+    but the detector pixels it is given are sized at ``scale_nm`` (the band
+    centre for a band average), so the shift is rescaled to read back as the
+    same angle on those pixels. Nothing is passed for no shift, so a model
+    without the keyword is unaffected.
+    """
+    if shift_arcsec is None:
+        return {}
+    ratio = frame.lod_to_arcsec(wavelength_nm) / frame.lod_to_arcsec(scale_nm)
+    return {"shift_arcsec": shift_arcsec * ratio}
+
+
+def _planet_samples(
+    coro, wavelength_nm, scale_nm, grid, pointing, native, positions, shift_arcsec=None
+):
     """Read all planet images, zeroing each source outside the product domain."""
     x, y = _source_offsets_lod(scale_nm, pointing, native, positions)
     psfs = coro.source_psfs(
-        wavelength_nm, x, y, grid=_detector_pixels(grid, scale_nm, native)
+        wavelength_nm,
+        x,
+        y,
+        grid=_detector_pixels(grid, scale_nm, native),
+        **_shift_kwargs(shift_arcsec, wavelength_nm, scale_nm, native.frame),
     )
     return jnp.where(psfs.valid[:, None, None], psfs.image.data, 0)
 
@@ -131,6 +152,7 @@ def _node_rates(
     positions,
     node,
     samples,
+    shift_arcsec=None,
 ):
     """Render the photon rates at one node.
 
@@ -166,7 +188,9 @@ def _node_rates(
         product_grid = replace(
             image.grid.to_arcsec(wavelength_nm), orientation=grid.orientation
         )
-        return resample(replace(image, grid=product_grid), grid).data
+        return resample(
+            replace(image, grid=product_grid), grid, shift_arcsec=shift_arcsec
+        ).data
 
     phi_star = node["star"]
     diameter = node["diameter"]
@@ -174,6 +198,9 @@ def _node_rates(
         wavelength_nm,
         diameter / products.stellar_grid.frame.lod_to_arcsec(scale_nm),
         grid=detector_pixels(products.stellar_grid),
+        **_shift_kwargs(
+            shift_arcsec, wavelength_nm, scale_nm, products.stellar_grid.frame
+        ),
     )
     leakage = stellar.data
     speckle_covered = jnp.ones(grid.shape, bool)
@@ -212,7 +239,14 @@ def _node_rates(
     if positions is not None:
         if samples is None:
             samples = _planet_samples(
-                coro, wavelength_nm, scale_nm, grid, pointing, native, positions
+                coro,
+                wavelength_nm,
+                scale_nm,
+                grid,
+                pointing,
+                native,
+                positions,
+                shift_arcsec,
             )
         planet = gain * jnp.einsum("k,kyx->yx", node["planets"], samples)
 
@@ -240,6 +274,11 @@ def _node_rates(
 
     disk = zero
     if system.disk is not None:
+        if shift_arcsec is not None:
+            raise NotImplementedError(
+                "an image offset is not rendered for a disk: the scene operator "
+                "takes no shift"
+            )
         # The scene operator places each source cell's flux at the cell centre,
         # so it needs the cell integral of the disk, not a midpoint sample.
         # Evaluated on the operator's own source grid (which reaches the edge
@@ -412,6 +451,7 @@ def _node_function(
     centers,
     uniform_sky,
     band_branches,
+    shift_arcsec=None,
 ):
     """Return the checkpointed function for one node's rates and pixel support.
 
@@ -487,6 +527,7 @@ def _node_function(
             positions,
             row(w, i, j),
             samples,
+            shift_arcsec,
         )
 
     remat = _identity if jax.config.jax_disable_jit else jax.checkpoint
@@ -694,6 +735,7 @@ def _render(
         if coro.band_averaged:
             band_branches = tuple(model_ids.index(i) for i in band_ids)
     grid = _exposure_grid(sel, pointing)
+    shift_arcsec = sel.image_offset_arcsec()
     centers = _band_centers(quadrature, sel)
     time_d = like(time_d, centers)
     if speckle_time_d is not None:
@@ -718,6 +760,7 @@ def _render(
         centers,
         uniform_sky,
         band_branches,
+        shift_arcsec,
     )
     reuse_samples = positions is not None and coro.band_averaged
 
@@ -727,7 +770,7 @@ def _render(
         native = model.at_wavelength(center).source_grid
         scale_nm = model.scale_wavelength_nm(center, center)
         return _planet_samples(
-            model, center, scale_nm, grid, pointing, native, positions
+            model, center, scale_nm, grid, pointing, native, positions, shift_arcsec
         )
 
     if kind == "photons":
