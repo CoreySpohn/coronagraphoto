@@ -143,8 +143,10 @@ def _node_rates(
     (one node-effective photon flux density per planet), ``field_sources`` (the
     same per field source, or None), ``sky_radiance`` (the
     local-zodi radiance in photons s^-1 m^-2 nm^-1 sr^-1, or None for no local
-    zodi), ``diameter`` (stellar angular diameter in arcsec) and ``node_star``,
-    the star the disk is rendered against. Returns the
+    zodi), ``field_galaxies`` (the total flux density of each resolved field
+    galaxy, with its centre ``galaxy_centres``, or None), ``diameter`` (stellar
+    angular diameter in arcsec) and ``node_star``, the star the disk is
+    rendered against. Returns the
     component images and two booleans (ny, nx) of detector pixels covered at
     this node: the static coverage, the AND of ``coverage`` over every
     coronagraph product the render reads, each with the reach of the read
@@ -268,6 +270,24 @@ def _node_rates(
         rendered = coro.render_scene(scene, wavelength_nm, grid=detector_pixels(native))
         disk = gain * rendered.image.data
         supported = supported & coverage(native, detector_pixels(native))
+    if node["field_galaxies"] is not None:
+        # Resolved galaxies take the disk's path on the same cells, point-sampled
+        # at the refined cell centres (as the disk is) and summed to source
+        # cells, but through their own profile and into the field-source rate.
+        sources = coro.scene_grid
+        fine = _refined(sources, _DISK_SUBSAMPLE)
+        radiance = system.field_galaxy_radiance(
+            node["field_galaxies"],
+            node["galaxy_centres"],
+            grid=replace(fine.to_arcsec(scale_nm), orientation=grid.orientation),
+        )
+        radiance = replace(radiance, data=like(radiance.data, band_center_nm))
+        scene = integrate_footprints(
+            replace(radiance.integrated(), grid=fine), footprint_overlap(fine, sources)
+        )
+        rendered = coro.render_scene(scene, wavelength_nm, grid=detector_pixels(native))
+        field = field + gain * rendered.image.data
+        supported = supported & coverage(native, detector_pixels(native))
     # The warm telescope radiates uniformly: no coronagraph factor, system
     # throughput, flux scale or sky transmission, only the pixel solid angle.
     # A cold instrument reads exactly zero; a custom model is honored by its hook.
@@ -327,10 +347,13 @@ def _band_ids(coro, scene, quadrature):
     for i in ids:
         if not isinstance(models[i], AbstractImagingCoronagraph):
             raise TypeError("image formation requires an AbstractImagingCoronagraph")
-        if scene.disk is not None and not isinstance(
-            models[i], AbstractSceneCoronagraph
-        ):
-            raise TypeError("a system with a disk requires an AbstractSceneCoronagraph")
+        if (
+            scene.disk is not None or scene.field_galaxies is not None
+        ) and not isinstance(models[i], AbstractSceneCoronagraph):
+            raise TypeError(
+                "a system with a disk or field galaxies requires an "
+                "AbstractSceneCoronagraph"
+            )
     return ids
 
 
@@ -343,6 +366,12 @@ def _planet_positions(system, time_d, ref):
     times = jnp.atleast_1d(time_d)
     ephemeris = system.ephemeris(times)
     return ephemeris, like(system.positions(times, ephemeris=ephemeris), ref)
+
+
+def _galaxy_centres(system, time_d, ref, ephemeris):
+    """Read the field galaxies' star-relative centres at one time, ``(2, G)``."""
+    times = jnp.atleast_1d(time_d)
+    return like(system.field_galaxy_offsets(times, ephemeris=ephemeris)[:, :, 0], ref)
 
 
 def _field_offsets(system, time_d, ref, ephemeris):
@@ -420,6 +449,7 @@ def _node_function(
     grid,
     ephemeris,
     positions,
+    galaxy_centres,
     time_d,
     speckle_time_d,
     centers,
@@ -474,6 +504,11 @@ def _node_function(
         if sources.field_sources is None
         else like(sources.field_sources[..., 0], centers)
     )
+    galaxy_nodes = (
+        None
+        if sources.field_galaxies is None or galaxy_centres is None
+        else like(sources.field_galaxies[..., 0], centers)
+    )
     zodi_nodes = None
     if zodi is not None and not uniform_sky:
         zodi_nodes = like(sources.local_zodi[..., 0], centers)
@@ -490,6 +525,8 @@ def _node_function(
             star=star_nodes[i, j],
             planets=planet_nodes[i, j],
             field_sources=None if field_nodes is None else field_nodes[i, j],
+            field_galaxies=None if galaxy_nodes is None else galaxy_nodes[i, j],
+            galaxy_centres=galaxy_centres,
             sky_radiance=sky,
             diameter=diameter,
             node_star=sources.node_star(i, j) if system.disk is not None else None,
@@ -720,7 +757,7 @@ def _render(
     time_d = like(time_d, centers)
     if speckle_time_d is not None:
         speckle_time_d = like(speckle_time_d, centers)
-    ephemeris, positions = None, None
+    ephemeris, positions, galaxy_centres = None, None, None
     if planets:
         offsets = []
         if scene.planets:
@@ -732,6 +769,10 @@ def _render(
             offsets.append(_field_offsets(scene, time_d, centers, ephemeris)[:, :, 0])
         if offsets:
             positions = jnp.concatenate(offsets, axis=1)
+        if scene.field_galaxies is not None:
+            if ephemeris is None:
+                ephemeris = scene.ephemeris(jnp.atleast_1d(time_d))
+            galaxy_centres = _galaxy_centres(scene, time_d, centers, ephemeris)
 
     node = _node_function(
         models,
@@ -743,6 +784,7 @@ def _render(
         grid,
         ephemeris,
         positions,
+        galaxy_centres,
         time_d,
         speckle_time_d,
         centers,
@@ -1120,6 +1162,8 @@ def _scene_reads(scene, resolution):
         paths.append("local_zodi")
     if scene.field_sources is not None and tabulated(scene.field_sources.spectrum):
         paths.append("field_sources.spectrum")
+    if scene.field_galaxies is not None and tabulated(scene.field_galaxies.spectrum):
+        paths.append("field_galaxies.spectrum")
     return qualify("scene", dict.fromkeys(paths))
 
 
@@ -1247,7 +1291,7 @@ def photon_rates(
     disables it); the speckle field from the selected instrument (None adds
     none). Thermal is the warm telescope's uniform emission from the selected
     instrument's ``warm_emission`` (zero when None). The field term is the light of
-    the scene's ``field_sources``, zero without them.
+    the scene's ``field_sources`` and ``field_galaxies``, zero without them.
 
     The scene is read at ``exposure.on_epoch(scene.epoch).time_d`` and the
     speckle field at the event stated on the field's own epoch.

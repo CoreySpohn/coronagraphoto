@@ -56,7 +56,7 @@ quadrature and the `Resolution` that serve the event. The image reader takes
 
 The fields are `planet`, `star_leakage`, `local_zodi`, `exozodi`, `thermal`
 and `field_sources`, the light of unbound sources in the scene's
-`field_sources` (zero without them). `thermal` is the warm telescope's uniform emission from
+`field_sources` and of its resolved `field_galaxies` (zero without them). `thermal` is the warm telescope's uniform emission from
 `Instrument.warm_emission`, zero without it. Call `.total()`
 to combine terms. Optical throughput excludes detector yield. Only
 `detector.electrons` applies QE and survival, at the quadrature nodes.

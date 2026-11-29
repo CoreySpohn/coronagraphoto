@@ -1383,10 +1383,11 @@ def scene_aperture_rates(
         raise ValueError("time_d must have shape (T,)")
     if scene.batch_shape:
         raise ValueError("scene_aperture_rates reads one system; vmap it over a batch")
-    if scene.field_sources is not None:
+    if scene.field_sources is not None or scene.field_galaxies is not None:
         raise NotImplementedError(
-            "the aperture reader does not model field sources, so it would drop "
-            "their light; read the scene's images with photon_rates or expected"
+            "the aperture reader does not model field sources or galaxies, so it "
+            "would drop their light; read the scene's images with photon_rates or "
+            "expected"
         )
     if scene.epoch != record.epoch:
         raise ValueError(

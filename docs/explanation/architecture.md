@@ -47,7 +47,15 @@ pixels require no response.
 
 Photon quantities come directly from the scene. Photon `Rates` retains those
 four terms, a uniform thermal term from `Instrument.warm_emission` and the
-field-source term, zero without field sources. `expected` sends each
+field-source term, zero without field sources or field galaxies. A resolved
+field galaxy takes the disk's path: its Sersic profile is point-sampled at the
+centres of cells four times finer than the scene operator's source cells,
+summed to source cells and applied through `render_scene`, and its light adds
+to the field-source term, not to the exozodi. The sampling undersamples a
+galaxy whose effective radius is below about two source cells and loses or
+aliases its flux, so such a galaxy belongs in the scene's `field_sources` as a
+point source; nothing refuses it, because the radius is a traced value.
+`expected` sends each
 photon record carrying that node's wavelength and integration weight to `detector.electrons`.
 `observe` calls `detector.draw` after all electron terms have been accumulated.
 
