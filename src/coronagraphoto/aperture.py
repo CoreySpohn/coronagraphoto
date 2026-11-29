@@ -509,13 +509,36 @@ def _hardware_stamps(selected, quadrature) -> Stamps:
     )
 
 
-def _frozen_reads(units, readers) -> tuple[str, ...]:
-    """Observatory paths the cached readers of each coronagraph unit take."""
+def _frozen_reads(units, readers, telescope_root) -> tuple[str, ...]:
+    """Observatory paths the cached readers of each coronagraph unit take.
+
+    Args:
+        units: Per coronagraph model, its owner path, label prefix and model.
+        readers: The reader names whose frozen reads are listed.
+        telescope_root: Path of the telescope owner on the observatory, from
+            ``owner_path("telescope")``, or None when it is held outside.
+
+    Returns:
+        The bound paths, in unit then reader order.
+
+    Raises:
+        ValueError: A model reads the telescope while no root was supplied; the
+            message names the owner and the coronagraph path, because binding
+            would otherwise drop the read in silence.
+    """
     out = []
     for path, _, model in units:
         frozen = getattr(model, "frozen_reads", None)
         for reader in readers if frozen is not None else ():
-            out += bind_reads(frozen(reader), {"coronagraph": path})
+            reads = frozen(reader)
+            if telescope_root is None and any(
+                read.startswith("telescope.") for read in reads
+            ):
+                raise ValueError(
+                    f"the coronagraph at {path!r} reads the owner 'telescope' but "
+                    "no telescope root was supplied"
+                )
+            out += bind_reads(reads, {"coronagraph": path, "telescope": telescope_root})
     return tuple(out)
 
 
@@ -785,7 +808,9 @@ def aperture_response(
                 *(path for path, _, _ in units),
                 selected.owner_path("detector"),
                 selected.owner_path("pupil"),
-                *_frozen_reads(units, ("source_psfs",)),
+                *_frozen_reads(
+                    units, ("source_psfs",), selected.owner_path("telescope")
+                ),
             )
         ),
     ) + qualify("sampling", ("quadrature.nodes_nm", "quadrature.weights_nm"))
@@ -1030,7 +1055,9 @@ def aperture_record(
                     "observatory",
                     (
                         *(path for path, _, _ in units),
-                        *_frozen_reads(units, ("uniform_sky_map",)),
+                        *_frozen_reads(
+                            units, ("uniform_sky_map",), sel.owner_path("telescope")
+                        ),
                         *sel.image_reads(),
                     ),
                 ),
