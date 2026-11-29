@@ -191,7 +191,7 @@ def pixel_weights(band):
     return rule.weights(ones, (float(x) / band_lod, float(y) / band_lod))
 
 
-weights = jnp.stack([pixel_weights(band) for band in bands])
+weights = jnp.stack([pixel_weights(band) for band in bands]).astype(images.planet.dtype)
 image = {t: np.asarray(jnp.sum(getattr(images, t) * weights, (-2, -1))) for t in terms}
 
 # Aperture route: a response for the instrument, a record for the scene, one read.
