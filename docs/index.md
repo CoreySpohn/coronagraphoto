@@ -25,7 +25,7 @@ See the [README quick start](https://github.com/CoreySpohn/coronagraphoto#quick-
 [how an exposure time is computed](https://optixstuff.readthedocs.io/en/latest/explanation/exposure_time.html), and
 [JAX and memory](explanation/performance).
 
-## Migrating from 7.x
+## Moving from 7.x
 
 Three objects replace the one `Instrument` and the one `Exposure` of the 7.x
 calls. The `Observatory` holds a `Telescope` (the pupil and the shared
@@ -42,6 +42,16 @@ roll is `data.exposure.pointing.roll_deg`, and the image grid no longer carries
 it. A simulated draw has `data.variance` equal to None, and `data.valid` marks
 every pixel valid. A sampling or observation built by an older stack is refused
 with a `StampMismatchError`.
+
+Aperture products follow the same objects. `aperture_response(selected=observatory.select(name), ...)`
+replaces `aperture_response(instrument=...)`, and `aperture_record` takes
+`(scene, observatory, exposure, response, *, sampling)`. An `ApertureRecord` holds its
+`sampling`, `build_time_d` and `epoch`, so the quadrature and resolution are read-only
+properties. A response built for other hardware is refused by its build stamps, also under
+`jax.jit`; `check_response` is the host step for the value comparison. The stamps use the owner-path
+labels `telescope.pupil_id`, `coronagraph.pupil_id`, `coronagraph.child{i}.pupil_id` and
+`coronagraph.children`, and one full 64-hex layout, so observations built at different nodes no
+longer stack. The thermal term always reads `sel.thermal_photon_rate_per_sr`.
 
 Before (historical, not executed):
 
