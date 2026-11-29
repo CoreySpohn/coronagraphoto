@@ -14,6 +14,7 @@ import pytest
 from conftest import FlatContrast, GaussianCoronagraph, make_path, with_instrument
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
+from optixstuff import ConstantThroughput
 from optixstuff.spectral import Band
 from skyscapes.scene import FieldSources, FlatStar, Planet, Scene
 
@@ -291,3 +292,47 @@ def test_field_source_moves_with_the_exposure_time():
     start, end = centroids
     assert abs(abs(start) - 0.25) < 2e-3
     np.testing.assert_allclose(end - start, -np.sign(start) * 0.5, rtol=0, atol=2e-3)
+
+
+def test_a_hardware_image_offset_moves_a_field_source_with_the_planet():
+    """Fails if field sources miss the shift the planets receive.
+
+    Truth: with a hardware offset of (+3, -2) detector pixels the field source
+    still equals the planet it duplicates (same source-image read, 32 rounding
+    operations on the peak), and the shifted planet is np.roll of the unshifted
+    one by those pixels away from the wrapped rows and columns, to 64 rounding
+    operations on the peak.
+    """
+    path, exposure, sampling = _setup()
+    east, north = _planet_position()
+    scene = _scene(_field([east], [north], [PLANET_FLUX]))
+    base = cp.photon_rates(scene, path, exposure, sampling=sampling)
+    pixel_mas = 1e3 * path.instruments[0].detector.pixel_scale_arcsec
+    moved_path = with_instrument(
+        path,
+        attenuating_elements=(
+            ConstantThroughput(
+                0.4, image_offset_mas=jnp.array([3.0, -2.0]) * pixel_mas
+            ),
+        ),
+    )
+    moved = cp.photon_rates(scene, moved_path, exposure, sampling=sampling)
+    peak = float(jnp.max(jnp.abs(moved.planet)))
+    assert peak > 0
+    np.testing.assert_allclose(
+        np.asarray(moved.field_sources),
+        np.asarray(moved.planet),
+        rtol=0,
+        atol=roundoff(peak, n_ops=32, dtype=moved.planet.dtype),
+    )
+    before = np.asarray(base.field_sources)[0, 0]
+    after = np.asarray(moved.field_sources)[0, 0]
+    rolled = np.roll(before, (-2, 3), axis=(0, 1))
+    inner = (slice(0, -2), slice(3, None))
+    np.testing.assert_allclose(
+        after[inner],
+        rolled[inner],
+        rtol=0,
+        atol=roundoff(before.max(), n_ops=64, dtype=before.dtype),
+    )
+    assert np.abs(after - before).max() > 0.1 * before.max()

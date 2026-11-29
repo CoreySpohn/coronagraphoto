@@ -13,9 +13,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from conftest import FlatContrast, make_path
+from conftest import FlatContrast, make_path, with_instrument
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
+from optixstuff import ConstantThroughput
 from optixstuff.spectral import Band
 from skyscapes.scene import FieldGalaxies, FieldSources, FlatStar, Planet, Scene
 
@@ -349,6 +350,26 @@ def test_galaxies_need_a_scene_operator_and_the_aperture_reader_refuses_them():
     sampling = cp.build_sampling(path, exposure, scene=scene)
     with pytest.raises(TypeError, match="AbstractSceneCoronagraph"):
         cp.photon_rates(scene, path, exposure, sampling=sampling)
+
+
+def test_galaxies_with_a_hardware_image_offset_are_refused():
+    """Fails if a galaxy is rendered unshifted beside shifted point sources.
+
+    The scene render takes no image shift yet, as for the disk, so a hardware
+    offset with resolved galaxies raises NotImplementedError naming the
+    galaxies; the same scene without the offset renders.
+    """
+    path, exposure, sampling = _setup()
+    scene = _scene(_galaxies([0.0], [0.0], [1e-3], radius=0.01))
+    cp.photon_rates(scene, path, exposure, sampling=sampling)
+    moved = with_instrument(
+        path,
+        attenuating_elements=(
+            ConstantThroughput(0.4, image_offset_mas=jnp.array([1.0, 0.0])),
+        ),
+    )
+    with pytest.raises(NotImplementedError, match=r"field galaxies.*image offset"):
+        cp.photon_rates(scene, moved, exposure, sampling=sampling)
 
 
 @pytest.mark.float64_only(reason="central difference needs float64 round-off")
