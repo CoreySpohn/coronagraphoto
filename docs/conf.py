@@ -38,6 +38,9 @@ language = "en"
 
 autoapi_dirs = ["../src"]
 autoapi_ignore = ["**/*version.py"]
+# hatch-vcs generates _version.py, which is excluded from the API docs above.
+# AutoAPI still tries to resolve the producer-version imports of its modules.
+suppress_warnings = ["autoapi.python_import_resolution"]
 autodoc_typehints = "description"
 # AutoAPI already indexes fields; Napoleon should render their descriptions only.
 napoleon_use_ivar = True
