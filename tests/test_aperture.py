@@ -1383,9 +1383,11 @@ def test_aperture_tables_image_the_real_nodes_only(monkeypatch):
     record sums three maps (star, uniform sky, disk) at each real node (counts
     and probe wavelengths exact, from the static layout). A band built alone
     has no padding, so its tables and probe must equal the joint ones of that
-    band (tolerance 1e-12 of each table's peak, basis floating point on the
-    same nodes in a different batch layout), and each padded slot must repeat
-    the band's first real node bit for bit.
+    band (tolerance 512 eps of each table's peak in the table's dtype, basis
+    floating point: the same nodes in a different batch layout reorder the
+    lane-dtype aperture weights and sums, and optixstuff pins those weights at
+    512 eps; measured 2.2e-8 absolute, 4e-5 of the peak, in float32), and each
+    padded slot must repeat the band's first real node bit for bit.
     """
     from coronagraphoto import aperture
 
@@ -1443,9 +1445,8 @@ def test_aperture_tables_image_the_real_nodes_only(monkeypatch):
         )
         for joint, truth in pairs:
             truth = np.asarray(truth)
-            np.testing.assert_allclose(
-                joint, truth, rtol=0, atol=1e-12 * np.max(np.abs(truth))
-            )
+            atol = roundoff(np.max(np.abs(truth)), n_ops=512, dtype=truth.dtype)
+            np.testing.assert_allclose(joint, truth, rtol=0, atol=float(atol))
         for table in (
             response.throughput[:, i],
             record.star_leakage[:, i],
