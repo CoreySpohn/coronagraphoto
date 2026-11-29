@@ -996,6 +996,13 @@ def _host_stage(scene, observatory, exposure, sampling):
     """
     sel = observatory.select(exposure.instrument)
     coro = sel.coronagraph
+    if exposure.bands != sampling.bands:
+        # check_event admits a sampling that refines the commanded bands (a
+        # dispersed exposure); an imager render has one plane per sampling band.
+        raise ValueError(
+            "the event bands differ from the sampling bands: "
+            f"{exposure.bands!r} vs {sampling.bands!r}"
+        )
     sampling.check_event(exposure, selected=sel, scene=scene)
     time_d = _on_epoch(
         exposure,

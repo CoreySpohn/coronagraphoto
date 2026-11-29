@@ -7,6 +7,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+import optixstuff as ox
 import pytest
 from conftest import (
     GaussianCoronagraph,
@@ -415,6 +416,27 @@ def test_two_band_event_routes_each_band_to_its_child():
         expected(scene, path, swapped, sampling=sampling)
     with pytest.raises(ValueError, match="bands differ"):
         planet_source_support(scene, path, swapped, sampling=sampling)
+
+
+def test_an_imager_render_refuses_a_sampling_that_refines_the_commanded_bands():
+    """Fails if a refined sampling, admitted by the event check, reaches an imager.
+
+    The event check accepts a sampling whose bands tile the commanded bands (a
+    dispersed exposure commands one band), but this render has one plane per
+    sampling band, so a refinement would return more planes than commanded
+    bands. Exact: the same refusal as for bands that differ.
+    """
+    path = _two_child_observatory()
+    scene = make_system(star=FlatStar(jnp.asarray(1e6)), smooth_planet=True)
+    wide = (Band(490.0, 510.0),)
+    event = build_exposure(
+        wide, epoch=scene.epoch, instrument="imager", time_d=0.0, roll_deg=10.0
+    )
+    fine = ox.SpectralSampling(Quadrature.build(wide[0].split(2), order=2))
+    with pytest.raises(ValueError, match="bands differ"):
+        expected(scene, path, event, sampling=fine)
+    with pytest.raises(ValueError, match="bands differ"):
+        planet_source_support(scene, path, event, sampling=fine)
 
 
 def test_sampling_and_event_must_match_the_hardware():
