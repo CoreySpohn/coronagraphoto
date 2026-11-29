@@ -23,6 +23,7 @@ from skyscapes import LeinertZodi
 from skyscapes.scene import FlatStar
 
 import coronagraphoto as cp
+from coronagraphoto.aperture import _frozen_reads, _units
 
 NPUP = 32
 PUPIL = SimplePupil(circumscribed_diameter_m=6.0, collecting_area_m2=np.pi * 6.0**2 / 4)
@@ -149,7 +150,14 @@ def test_a_missing_telescope_root_fails_loudly_and_the_record_builder_binds_it()
         reads,
         {"coronagraph": "instruments[f1].coronagraph", "telescope": "telescope"},
     )
-    assert "telescope.surface" in bound
+    assert "telescope.pupil" in bound
+    assert "telescope.surface" not in bound
+    with pytest.raises(ValueError, match=r"instruments\[f1\].*owner 'telescope'"):
+        _frozen_reads(
+            _units(sel, Quadrature.build((FILTERS["f1"][0],), order=2)),
+            ("uniform_sky_map",),
+            None,
+        )
     scene = with_zodi(toy_scene(), LeinertZodi())
     exposure, sampling = _event(scene, observatory, "f1")
     response = cp.aperture_response(
@@ -237,3 +245,48 @@ def test_a_jitted_render_does_not_retrace_when_only_the_surface_values_change(
     assert compiles == 1
     values = [float(o[0] if variant == "grad" else o) for o in outputs]
     assert len(set(values)) == 3
+
+
+def test_a_shifted_surface_is_served_by_both_readers_without_refusal():
+    """Fails if a surface change refuses either reader or leaves the render unmoved.
+
+    Truth: exact for the refusal (neither ``expected`` nor ``aperture_record``
+    raises, because the relay's calibration stamps leave the surface out by
+    design) and a strict inequality for the render, which uses the live surface:
+    a 1 nm coefficient shift changes the summed rate by far more than roundoff.
+    The record's cached sky map is the build-surface one (its sensitivity is
+    pinned in physicaloptix); the record lists the live surface among its reads.
+    A response measured on the old surface is refused for the new one by the
+    existing response check (a live-reader property, not a stamp), also exact.
+    A response measured on the old surface is refused for the new one by the
+    existing response check (a live-reader property, not a stamp), also exact.
+    """
+    scene = with_zodi(toy_scene(), LeinertZodi())
+    observatory = toy_observatory()
+    shifted = _with_coeffs(
+        observatory, observatory.telescope.surface.basis.coeffs + 1.0
+    )
+    exposure, sampling = _event(scene, observatory, "f1")
+    rates = [
+        float(jnp.sum(cp.expected(scene, o, exposure, sampling=sampling).total()))
+        for o in (observatory, shifted)
+    ]
+    assert abs(rates[0] - rates[1]) > 1e3 * eps(jnp.asarray(rates[0]).dtype) * rates[0]
+
+    def response_on(view):
+        return cp.aperture_response(
+            view.select("f1"),
+            sampling.quadrature,
+            n_separations=2,
+            n_angles=1,
+            max_separation_arcsec=0.5 * _scale(600.0),
+        )
+
+    record = cp.aperture_record(
+        scene, shifted, exposure, response_on(shifted), sampling=sampling
+    )
+    assert "observatory.telescope.surface" in record.reads
+    with pytest.raises(ValueError, match="built for another coronagraph"):
+        cp.aperture_record(
+            scene, shifted, exposure, response_on(observatory), sampling=sampling
+        )
