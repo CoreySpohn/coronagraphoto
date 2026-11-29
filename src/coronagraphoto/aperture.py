@@ -83,7 +83,7 @@ from coronagraphoto.simulation import (
 # the rings together sample every pixel phase and no azimuth is favoured.
 _GOLDEN = (np.sqrt(5.0) - 1.0) / 2.0
 
-# The fields of a read that vary; companion terms are zero.
+# The fields of a read that vary; the field-source term is zero.
 _READ_FIELDS = ("planet", "star_leakage", "local_zodi", "exozodi", "thermal")
 
 
@@ -1198,8 +1198,8 @@ def aperture_rates(
     pixel under it is supported on the image path and the separation lies in the
     planet table at positions the coronagraph tabulates, at every node of the
     band. Otherwise every field is zero and ``supported`` (shape (W,)) is False.
-    Thermal is the per-pixel rate of the record times ``n_pix``; companion
-    terms are zero.
+    Thermal is the per-pixel rate of the record times ``n_pix``; the
+    field-source term is zero.
 
     All arguments are scalars apart from ``contrast`` and ``planet``. Batch with
     ``jax.vmap``; a ``time_d`` shared by a batch of planets (``in_axes`` None,
@@ -1317,7 +1317,7 @@ def aperture_rates(
             local_zodi=zero(local_zodi[moment]),
             exozodi=zero(exozodi[moment]),
             thermal=zero(record.thermal * n_pix[moment][:, None]),
-            stellar_companions=jnp.zeros((), dtype=planet.dtype),
+            field_sources=jnp.zeros((), dtype=planet.dtype),
             n_pix=zero(n_pix[moment]),
             variance=variance,
             supported=supported,
@@ -1353,7 +1353,8 @@ def scene_aperture_rates(
     reads zero in every field, so its exposure time is invalid, not a number.
     ``supported`` has shape ``(W, K, T)``: False where the read is outside what
     the coronagraph data hold (see :func:`aperture_rates`), with zero fields.
-    A scene with a batch of systems is not read; map this function over them.
+    A scene with a batch of systems is not read; map this function over them. A
+    scene with field sources is refused: this reader does not model their light.
 
     Args:
         record: The aperture record built for the scene's target.
@@ -1382,6 +1383,12 @@ def scene_aperture_rates(
         raise ValueError("time_d must have shape (T,)")
     if scene.batch_shape:
         raise ValueError("scene_aperture_rates reads one system; vmap it over a batch")
+    if scene.field_sources is not None or scene.field_galaxies is not None:
+        raise NotImplementedError(
+            "the aperture reader does not model field sources or galaxies, so it "
+            "would drop their light; read the scene's images with photon_rates or "
+            "expected"
+        )
     if scene.epoch != record.epoch:
         raise ValueError(
             "the scene's epoch differs from the epoch the record's clock counts "
@@ -1423,7 +1430,7 @@ def scene_aperture_rates(
             record.quadrature,
             "photon",
             **dict(zip(_READ_FIELDS, fields, strict=True)),
-            stellar_companions=jnp.zeros((), dtype=fields[0].dtype),
+            field_sources=jnp.zeros((), dtype=fields[0].dtype),
             n_pix=jnp.where(scene.valid[:, None], n_pix, 0),
             variance=variance,
             supported=supported,

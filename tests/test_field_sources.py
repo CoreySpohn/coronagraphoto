@@ -1,0 +1,293 @@
+"""Field point sources through the image renderer.
+
+A field source is a planet without orbit: its image is one more source image
+read by the same call, and its light lands in ``Rates.field_sources``. Scenes
+carry one massless planet at a fixed separation, so the star's reflex is zero.
+"""
+
+import equinox as eqx
+import ineedvalidation as vv
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from conftest import FlatContrast, GaussianCoronagraph, make_path, with_instrument
+from hwoutils.epoch import Epoch
+from hwoutils.numerics import roundoff
+from optixstuff.spectral import Band
+from skyscapes.scene import FieldSources, FlatStar, Planet, Scene
+
+import coronagraphoto as cp
+
+STAR_FLUX = 1e6
+CONTRAST = 1e-10
+PLANET_FLUX = STAR_FLUX * CONTRAST
+HOST_PARALLAX_MAS = 100.0
+J2000 = Epoch(2451545.0)
+
+
+def _scene(field=None, *, star_scale=1.0, host_pm=(0.0, 0.0)):
+    """Host at 10 pc with one massless planet at 0.05 arcsec; field sources optional."""
+    return Scene.from_classical(
+        FlatStar(STAR_FLUX, flux_scale=star_scale),
+        Planet(jnp.ones(1), FlatContrast(jnp.asarray(CONTRAST))),
+        star_mass_Msun=1.0,
+        planet_mass_Msun=0.0,
+        dist_pc=10.0,
+        a_AU=0.5,
+        e=0.0,
+        i_rad=0.0,
+        W_rad=0.0,
+        w_rad=0.0,
+        M0_rad=0.0,
+        epoch=J2000,
+        ra_deg=100.0,
+        dec_deg=-20.0,
+        pm_east_mas_per_yr=host_pm[0],
+        pm_north_mas_per_yr=host_pm[1],
+        field_sources=field,
+    )
+
+
+def _field(east, north, flux, *, capacity=None):
+    n = len(east)
+    return FieldSources.from_sources(
+        east_arcsec=east,
+        north_arcsec=north,
+        parallax_mas=[HOST_PARALLAX_MAS] * n,
+        spectra=[FlatStar(f) for f in flux],
+        capacity=capacity,
+    )
+
+
+def _setup(roll_deg=0.0):
+    path = make_path(n=40)
+    scene = _scene()
+    exposure = cp.build_exposure(
+        (Band(500.0, 600.0),),
+        epoch=scene.epoch,
+        instrument="imager",
+        time_d=0.0,
+        roll_deg=roll_deg,
+    )
+    sampling = cp.build_sampling(path, exposure, scene=scene)
+    return path, exposure, sampling
+
+
+def _planet_position():
+    return np.asarray(_scene().positions(jnp.zeros(1))[:, 0, 0])
+
+
+@vv.seam("skyscapes", "coronagraphoto")
+@vv.case("field-sources", "code-verification", srq="planet and field path identity")
+def test_a_field_source_renders_as_a_planet_at_the_same_offset():
+    """Fails if the field path differs from the planet path in offset, roll or scale.
+
+    Truth: the same scene renders a planet and a field source whose node flux
+    (``star * contrast``) and offset (the planet's own, host motion and
+    parallax difference zero) agree. The two images must match; both are
+    products of one source-image read, so the tolerance is 32 rounding
+    operations on the peak (the contraction, the scale products and the
+    flux density product being rounded differently).
+    """
+    path, exposure, sampling = _setup(roll_deg=23.0)
+    east, north = _planet_position()
+    scene = _scene(_field([east], [north], [PLANET_FLUX]))
+    rates = cp.photon_rates(scene, path, exposure, sampling=sampling)
+    peak = float(jnp.max(jnp.abs(rates.planet)))
+    assert peak > 0
+    np.testing.assert_allclose(
+        np.asarray(rates.field_sources),
+        np.asarray(rates.planet),
+        rtol=0,
+        atol=roundoff(peak, n_ops=32, dtype=rates.planet.dtype),
+    )
+
+
+@vv.seam("skyscapes", "coronagraphoto")
+@vv.case("field-sources", "code-verification", srq="field source count rate")
+def test_field_rate_is_flux_times_area_bandwidth_and_source_fraction():
+    """Fails if the field rate misses a factor, or the host scale reaches it.
+
+    Truth: a flat field source of f ph s^-1 m^-2 nm^-1 in a 100 nm band read by
+    a band-averaged Gaussian product (flux fraction 0.3 summed over the
+    detector, well inside it, so the Gaussian sums to 0.3 to 1e-17) through a
+    40 m^2 aperture of 0.4 optical throughput: the node-weighted detector sum
+    is f * 16 * 100 * 0.3 photons per second. The band-averaged product places
+    the pixel grid at the band centre, so the detector is the native grid.
+    Tolerance 64 rounding operations on the value. Doubling the field source's
+    flux_scale doubles the rate to 2 rounding operations (with a 1e-30 peak
+    floor, where Gaussian tails underflow differently); doubling the host's
+    scale leaves it bitwise unchanged while the star leakage doubles.
+    """
+    band = Band(500.0, 600.0)
+    path = make_path(n=40)
+    path = with_instrument(
+        path,
+        coronagraph=GaussianCoronagraph(40, 0.25, bandpass=band, band_averaged=True),
+    )
+    exposure = cp.build_exposure((band,), epoch=J2000, instrument="imager", time_d=0.0)
+    flux = 3e-3
+    field = _field([0.03], [0.01], [flux])
+    scene = _scene(field)
+    sampling = cp.build_sampling(path, exposure, scene=scene)
+    rates = cp.photon_rates(scene, path, exposure, sampling=sampling)
+    weights = sampling.quadrature.weights_nm[..., None, None]
+    total = float(jnp.sum(weights * rates.field_sources))
+    truth = flux * 40.0 * 0.4 * 100.0 * 0.3
+    assert total == pytest.approx(
+        truth, rel=roundoff(1, n_ops=64, dtype=rates.field_sources.dtype)
+    )
+    doubled = eqx.tree_at(
+        lambda s: s.field_sources.spectrum.flux_scale, scene, jnp.asarray([2.0])
+    )
+    twice = cp.photon_rates(doubled, path, exposure, sampling=sampling)
+    peak = float(jnp.max(rates.field_sources))
+    np.testing.assert_allclose(
+        twice.field_sources,
+        2 * rates.field_sources,
+        rtol=roundoff(1, n_ops=2, dtype=rates.field_sources.dtype),
+        atol=1e-30 * peak,
+    )
+    host = cp.photon_rates(
+        _scene(field, star_scale=2.0), path, exposure, sampling=sampling
+    )
+    np.testing.assert_array_equal(host.field_sources, rates.field_sources)
+    np.testing.assert_allclose(
+        host.star_leakage,
+        2 * rates.star_leakage,
+        rtol=roundoff(1, n_ops=4, dtype=rates.star_leakage.dtype),
+        atol=0,
+    )
+
+
+def test_unused_field_slots_leave_every_other_term_unchanged():
+    """Fails if padded or absent field sources alter an existing component.
+
+    Truth: the same scene with no field sources. A scene whose only field slot
+    is invalid reads the same planet, star, zodi, disk and thermal images
+    bitwise, and a zero field-source term.
+    """
+    path, exposure, sampling = _setup()
+    bare = cp.photon_rates(_scene(), path, exposure, sampling=sampling)
+    padded = _field([0.0], [0.0], [1.0])
+    padded = eqx.tree_at(lambda f: f.valid, padded, jnp.zeros(1, bool))
+    other = cp.photon_rates(_scene(padded), path, exposure, sampling=sampling)
+    for name in ("planet", "star_leakage", "local_zodi", "exozodi", "thermal"):
+        np.testing.assert_array_equal(getattr(other, name), getattr(bare, name))
+    np.testing.assert_array_equal(bare.field_sources, 0.0)
+    np.testing.assert_array_equal(other.field_sources, 0.0)
+
+
+def test_field_values_do_not_retrace():
+    """Fails if an offset, a flux or the valid mask is static to the renderer."""
+    path, exposure, sampling = _setup()
+    scene = _scene(_field([0.02, -0.01], [0.01, 0.03], [1e-3, 2e-3], capacity=4))
+    calls = []
+
+    @eqx.filter_jit
+    def total(s):
+        calls.append(1)
+        return jnp.sum(
+            cp.photon_rates(s, path, exposure, sampling=sampling).field_sources
+        )
+
+    first = total(scene)
+    varied = eqx.tree_at(
+        lambda s: (
+            s.field_sources.east_arcsec,
+            s.field_sources.spectrum.flux_scale,
+            s.field_sources.valid,
+        ),
+        scene,
+        (
+            scene.field_sources.east_arcsec + 0.005,
+            scene.field_sources.spectrum.flux_scale * 3.0,
+            jnp.array([True, False, False, False]),
+        ),
+    )
+    second = total(varied)
+    assert len(calls) == 1
+    assert float(first) > 0 and float(second) > 0 and float(first) != float(second)
+
+
+@pytest.mark.float64_only(reason="central difference needs float64 round-off")
+@vv.case("field-sources", "code-verification", srq="image gradient")
+def test_image_gradient_in_field_offset_and_flux():
+    """Fails if the offset or the flux of a field source has no live gradient.
+
+    Truth: the gradient of a fixed weighted sum of the image. The image is
+    linear in the flux, so d/dflux is the weighted sum divided by the scale
+    (tolerance 4 rounding operations of the reduction). For the offset, a
+    central difference with h = 1e-5 arcsec (h over the Gaussian width of 6.6
+    mas is 1.5e-3, so the h^2/6 truncation is below 1e-6 of the slope) is
+    matched to 1e-5 relative.
+    """
+    path, exposure, sampling = _setup()
+    base = _scene(_field([0.03], [0.012], [2e-3]))
+    ny, nx = path.instruments[0].detector.shape
+    weights = jnp.sin(jnp.arange(ny * nx, dtype=float).reshape(ny, nx) / 37.0)
+
+    def weighted(east, scale):
+        varied = eqx.tree_at(
+            lambda s: (
+                s.field_sources.east_arcsec,
+                s.field_sources.spectrum.flux_scale,
+            ),
+            base,
+            (east, scale),
+        )
+        rates = cp.photon_rates(varied, path, exposure, sampling=sampling)
+        return jnp.sum(weights * rates.field_sources)
+
+    east, scale = jnp.asarray([0.03]), jnp.asarray([1.0])
+    d_east, d_scale = jax.grad(weighted, argnums=(0, 1))(east, scale)
+    value = weighted(east, scale)
+    assert float(value) != 0.0
+    np.testing.assert_allclose(
+        d_scale[0], value, rtol=roundoff(1, n_ops=4, dtype=value.dtype), atol=0
+    )
+    h = 1e-5
+    slope = (weighted(east + h, scale) - weighted(east - h, scale)) / (2 * h)
+    assert abs(float(slope)) > 0
+    np.testing.assert_allclose(d_east[0], slope, rtol=1e-5, atol=0)
+
+
+def test_field_source_moves_with_the_exposure_time():
+    """Fails if the renderer reads the field offsets at zero time, or the sign is lost.
+
+    Truth: a host with proper motion (+500, 0) mas/yr and a source at rest with
+    the host's parallax (so the parallax term is zero), starting 0.25 arcsec from
+    the host along the east axis. After one Julian year (365.25 d) the source is
+    0.5 arcsec further along minus east, by the definition of the unit, so the
+    rendered centroid moves by 0.5 arcsec against the sign of its start offset.
+    The centroid is the flux-weighted detector position of the field rate;
+    tolerance 2e-3 arcsec, 0.2 detector pixel: the centroid estimate of a
+    sampled Gaussian read through the wavelength-scaled tables (measured error
+    0.09 pixel), far below the 0.5 arcsec that a time-blind or sign-flipped
+    renderer would miss by.
+    """
+    path = make_path(n=64, step=0.5)
+    scale = float(path.instruments[0].detector.pixel_scale_arcsec)
+    x = (jnp.arange(64) - 31.5) * scale
+    scene = _scene(_field([0.25], [0.0], [1e-3]), host_pm=(500.0, 0.0))
+    centroids = []
+    for time_d in (0.0, 365.25):
+        exposure = cp.build_exposure(
+            (Band(500.0, 600.0),),
+            epoch=J2000,
+            instrument="imager",
+            time_d=time_d,
+        )
+        sampling = cp.build_sampling(path, exposure, scene=scene)
+        rates = cp.photon_rates(scene, path, exposure, sampling=sampling)
+        image = np.asarray(
+            jnp.sum(
+                sampling.quadrature.weights_nm[..., None, None] * rates.field_sources,
+                axis=(0, 1),
+            )
+        )
+        centroids.append(float(np.sum(image * np.asarray(x)[None, :]) / np.sum(image)))
+    start, end = centroids
+    assert abs(abs(start) - 0.25) < 2e-3
+    np.testing.assert_allclose(end - start, -np.sign(start) * 0.5, rtol=0, atol=2e-3)
