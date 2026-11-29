@@ -221,7 +221,7 @@ frame_time_s=100.0, post_processing=...)` returns one time per band, planet and 
 - The star's sky position is the one the scene held when the record was
   built; a scene edited afterwards needs a new record.
 - Thermal is the record's per-pixel warm-telescope rate times `n_pix`, as in the
-  image readers; companion terms are zero.
+  image readers; the field-source term is zero.
 
 ## Agreement with the images
 

@@ -200,7 +200,7 @@ def test_worked_example_closed_form(plateau):
     )
     assert rates.carrier == "photon" and rates.spectral
     np.testing.assert_array_equal(rates.thermal, 0.0)
-    np.testing.assert_array_equal(rates.stellar_companions, 0.0)
+    np.testing.assert_array_equal(rates.field_sources, 0.0)
     np.testing.assert_array_equal(rates.local_zodi, 0.0)
     np.testing.assert_array_equal(rates.exozodi, 0.0)
 

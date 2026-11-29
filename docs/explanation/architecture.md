@@ -46,8 +46,8 @@ miss such light checks it before rendering. Zero-flux planets and dark scene
 pixels require no response.
 
 Photon quantities come directly from the scene. Photon `Rates` retains those
-four terms, a uniform thermal term from `Instrument.warm_emission` and a zero
-companion field. `expected` sends each
+four terms, a uniform thermal term from `Instrument.warm_emission` and the
+field-source term, zero without field sources. `expected` sends each
 photon record carrying that node's wavelength and integration weight to `detector.electrons`.
 `observe` calls `detector.draw` after all electron terms have been accumulated.
 
