@@ -391,3 +391,32 @@ def test_image_gradient_in_effective_radius_and_flux():
     slope = (weighted(radius + h, scale) - weighted(radius - h, scale)) / (2 * h)
     assert abs(float(slope)) > 0
     np.testing.assert_allclose(d_radius[0], slope, rtol=1e-4, atol=0)
+
+
+@pytest.mark.medium(reason="two renders, one at 16 times the shipped refinement")
+@pytest.mark.parametrize(("n", "radius"), [(1.0, 0.0047), (4.0, 0.0094)])
+def test_the_profile_refinement_resolves_the_core(monkeypatch, n, radius):
+    """Fails if the galaxy path samples its profile on too coarse a grid.
+
+    Truth: the same galaxy rendered with the profile sampled 16 times finer
+    per source cell side. The maximum difference of the field image, over the
+    reference peak, is 0.21 percent (n = 1, R_e = one source cell) and 0.11
+    percent (n = 4, R_e = two cells) at the shipped refinement of 4; at
+    refinement 2 it is 0.67 and 4.0 percent and at refinement 1 it is 3.9 and
+    2.2 percent. The tolerance is 0.5 percent, so a refinement below 4 fails.
+    The total flux is conserved at every refinement and is not what this pins.
+    """
+    import coronagraphoto.simulation as simulation
+
+    path, exposure, sampling = _setup()
+    scene = _scene(
+        _galaxies([0.013], [0.007], [1e-3], radius=radius, n=n, q=0.6, pa=30.0)
+    )
+    jax.clear_caches()
+    shipped = _field_image(scene, path, exposure, sampling)[0]
+    monkeypatch.setattr(simulation, "_DISK_SUBSAMPLE", 16)
+    jax.clear_caches()
+    reference = _field_image(scene, path, exposure, sampling)[0]
+    monkeypatch.undo()
+    jax.clear_caches()
+    assert np.max(np.abs(shipped - reference)) / np.max(reference) < 5e-3
