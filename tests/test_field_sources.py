@@ -26,7 +26,7 @@ HOST_PARALLAX_MAS = 100.0
 J2000 = Epoch(2451545.0)
 
 
-def _scene(field=None, *, star_scale=1.0):
+def _scene(field=None, *, star_scale=1.0, host_pm=(0.0, 0.0)):
     """Host at 10 pc with one massless planet at 0.05 arcsec; field sources optional."""
     return Scene.from_classical(
         FlatStar(STAR_FLUX, flux_scale=star_scale),
@@ -43,8 +43,8 @@ def _scene(field=None, *, star_scale=1.0):
         epoch=J2000,
         ra_deg=100.0,
         dec_deg=-20.0,
-        pm_east_mas_per_yr=0.0,
-        pm_north_mas_per_yr=0.0,
+        pm_east_mas_per_yr=host_pm[0],
+        pm_north_mas_per_yr=host_pm[1],
         field_sources=field,
     )
 
@@ -251,3 +251,43 @@ def test_image_gradient_in_field_offset_and_flux():
     slope = (weighted(east + h, scale) - weighted(east - h, scale)) / (2 * h)
     assert abs(float(slope)) > 0
     np.testing.assert_allclose(d_east[0], slope, rtol=1e-5, atol=0)
+
+
+def test_field_source_moves_with_the_exposure_time():
+    """Fails if the renderer reads the field offsets at zero time, or the sign is lost.
+
+    Truth: a host with proper motion (+500, 0) mas/yr and a source at rest with
+    the host's parallax (so the parallax term is zero), starting 0.25 arcsec from
+    the host along the east axis. After one Julian year (365.25 d) the source is
+    0.5 arcsec further along minus east, by the definition of the unit, so the
+    rendered centroid moves by 0.5 arcsec against the sign of its start offset.
+    The centroid is the flux-weighted detector position of the field rate;
+    tolerance 2e-3 arcsec, 0.2 detector pixel: the centroid estimate of a
+    sampled Gaussian read through the wavelength-scaled tables (measured error
+    0.09 pixel), far below the 0.5 arcsec that a time-blind or sign-flipped
+    renderer would miss by.
+    """
+    path = make_path(n=64, step=0.5)
+    scale = float(path.instruments[0].detector.pixel_scale_arcsec)
+    x = (jnp.arange(64) - 31.5) * scale
+    scene = _scene(_field([0.25], [0.0], [1e-3]), host_pm=(500.0, 0.0))
+    centroids = []
+    for time_d in (0.0, 365.25):
+        exposure = cp.build_exposure(
+            (Band(500.0, 600.0),),
+            epoch=J2000,
+            instrument="imager",
+            time_d=time_d,
+        )
+        sampling = cp.build_sampling(path, exposure, scene=scene)
+        rates = cp.photon_rates(scene, path, exposure, sampling=sampling)
+        image = np.asarray(
+            jnp.sum(
+                sampling.quadrature.weights_nm[..., None, None] * rates.field_sources,
+                axis=(0, 1),
+            )
+        )
+        centroids.append(float(np.sum(image * np.asarray(x)[None, :]) / np.sum(image)))
+    start, end = centroids
+    assert abs(abs(start) - 0.25) < 2e-3
+    np.testing.assert_allclose(end - start, -np.sign(start) * 0.5, rtol=0, atol=2e-3)
