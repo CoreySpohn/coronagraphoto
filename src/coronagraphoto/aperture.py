@@ -336,7 +336,9 @@ def _sample_ring(
     """Aperture fractions (Q, 2, A) of A sources at each node of one band.
 
     Also returns the (Q, A) flags of sources inside the source domain. A source
-    outside it has a zero image and so a zero fraction.
+    outside it has a zero image and so a zero fraction. Aperture metrics are
+    defined in the unshifted image frame: a detector image offset does not
+    enter this read.
     """
     grid = detector.grid
 

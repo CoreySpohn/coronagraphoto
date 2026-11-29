@@ -91,11 +91,28 @@ def _detector_pixels(grid, scale_nm, product_grid):
     )
 
 
-def _planet_samples(coro, wavelength_nm, scale_nm, grid, pointing, native, positions):
+def _shift_keyword(shift_pix):
+    """Keyword of a coronagraph read for the detector-frame image shift.
+
+    ``shift_pix`` is in detector pixels, and the pixels every read is given
+    (``_detector_pixels``) are the detector's own, so one value serves every
+    product and node. Nothing is passed for no shift, so a model without the
+    keyword is unaffected.
+    """
+    return {} if shift_pix is None else {"shift_pix": shift_pix}
+
+
+def _planet_samples(
+    coro, wavelength_nm, scale_nm, grid, pointing, native, positions, shift_pix=None
+):
     """Read all planet images, zeroing each source outside the product domain."""
     x, y = _source_offsets_lod(scale_nm, pointing, native, positions)
     psfs = coro.source_psfs(
-        wavelength_nm, x, y, grid=_detector_pixels(grid, scale_nm, native)
+        wavelength_nm,
+        x,
+        y,
+        grid=_detector_pixels(grid, scale_nm, native),
+        **_shift_keyword(shift_pix),
     )
     return jnp.where(psfs.valid[:, None, None], psfs.image.data, 0)
 
@@ -131,6 +148,7 @@ def _node_rates(
     positions,
     node,
     samples,
+    shift_pix=None,
 ):
     """Render the photon rates at one node.
 
@@ -169,7 +187,9 @@ def _node_rates(
         product_grid = replace(
             image.grid.to_arcsec(wavelength_nm), orientation=grid.orientation
         )
-        return resample(replace(image, grid=product_grid), grid).data
+        return resample(
+            replace(image, grid=product_grid), grid, shift_pix=shift_pix
+        ).data
 
     phi_star = node["star"]
     diameter = node["diameter"]
@@ -177,6 +197,7 @@ def _node_rates(
         wavelength_nm,
         diameter / products.stellar_grid.frame.lod_to_arcsec(scale_nm),
         grid=detector_pixels(products.stellar_grid),
+        **_shift_keyword(shift_pix),
     )
     leakage = stellar.data
     speckle_covered = jnp.ones(grid.shape, bool)
@@ -185,6 +206,7 @@ def _node_rates(
         detector_pixels(products.stellar_grid),
         reconstruction=stellar.reconstruction,
         measure=stellar.measure,
+        shift_pix=shift_pix,
     )
     if speckle is not None:
         # The field owns its native lod grid, Frame and reconstruction, and
@@ -205,6 +227,7 @@ def _node_rates(
             reconstruction=excess.reconstruction,
             measure=excess.measure,
             valid=speckle.data_mask(),
+            shift_pix=shift_pix,
         )
     # A guard on the star plus the signed speckle excess: a star read alone is
     # positive wherever it is supported, so this binds only on an excess.
@@ -215,7 +238,14 @@ def _node_rates(
     if positions is not None:
         if samples is None:
             samples = _planet_samples(
-                coro, wavelength_nm, scale_nm, grid, pointing, native, positions
+                coro,
+                wavelength_nm,
+                scale_nm,
+                grid,
+                pointing,
+                native,
+                positions,
+                shift_pix,
             )
         # Planets first, then field sources, on one set of source images.
         n_planets = node["planets"].shape[0]
@@ -229,7 +259,9 @@ def _node_rates(
     sky_radiance = node["sky_radiance"]
     if sky_radiance is not None:
         sky_map = coro.uniform_sky_map(
-            wavelength_nm, grid=detector_pixels(products.sky_grid)
+            wavelength_nm,
+            grid=detector_pixels(products.sky_grid),
+            **_shift_keyword(shift_pix),
         )
         transmission = sky_map.data
         sky = Image(
@@ -245,6 +277,7 @@ def _node_rates(
             detector_pixels(products.sky_grid),
             reconstruction=sky_map.reconstruction,
             measure=sky_map.measure,
+            shift_pix=shift_pix,
         )
 
     disk = zero
@@ -267,13 +300,28 @@ def _node_rates(
         scene = integrate_footprints(
             replace(radiance.integrated(), grid=fine), footprint_overlap(fine, sources)
         )
-        rendered = coro.render_scene(scene, wavelength_nm, grid=detector_pixels(native))
+        rendered = coro.render_scene(
+            scene,
+            wavelength_nm,
+            grid=detector_pixels(native),
+            **_shift_keyword(shift_pix),
+        )
         disk = gain * rendered.image.data
-        supported = supported & coverage(native, detector_pixels(native))
+        supported = supported & coverage(
+            native, detector_pixels(native), shift_pix=shift_pix
+        )
     if node["field_galaxies"] is not None:
         # Resolved galaxies take the disk's path on the same cells, point-sampled
         # at the refined cell centres (as the disk is) and summed to source
         # cells, but through their own profile and into the field-source rate.
+        # Like the disk, the scene render takes no image shift yet; the galaxies
+        # are refused here, with their own message, rather than in the model.
+        if shift_pix is not None:
+            raise NotImplementedError(
+                "resolved field galaxies cannot be rendered with a hardware image "
+                "offset yet: the scene render takes no image shift; remove the "
+                "offset or the galaxies"
+            )
         sources = coro.scene_grid
         fine = _refined(sources, _DISK_SUBSAMPLE)
         radiance = system.field_galaxy_radiance(
@@ -287,7 +335,9 @@ def _node_rates(
         )
         rendered = coro.render_scene(scene, wavelength_nm, grid=detector_pixels(native))
         field = field + gain * rendered.image.data
-        supported = supported & coverage(native, detector_pixels(native))
+        supported = supported & coverage(
+            native, detector_pixels(native), shift_pix=shift_pix
+        )
     # The warm telescope radiates uniformly: no coronagraph factor, system
     # throughput, flux scale or sky transmission, only the pixel solid angle.
     # A cold instrument reads exactly zero; a custom model is honored by its hook.
@@ -455,6 +505,7 @@ def _node_function(
     centers,
     uniform_sky,
     band_branches,
+    shift_pix=None,
 ):
     """Return the checkpointed function for one node's rates and pixel support.
 
@@ -546,6 +597,7 @@ def _node_function(
             positions,
             row(w, i, j),
             samples,
+            shift_pix,
         )
 
     remat = _identity if jax.config.jax_disable_jit else jax.checkpoint
@@ -753,6 +805,8 @@ def _render(
         if coro.band_averaged:
             band_branches = tuple(model_ids.index(i) for i in band_ids)
     grid = _exposure_grid(sel, pointing)
+    offset = sel.image_offset_arcsec()
+    shift_pix = None if offset is None else grid.shift_to_pixels(offset)
     centers = _band_centers(quadrature, sel)
     time_d = like(time_d, centers)
     if speckle_time_d is not None:
@@ -790,6 +844,7 @@ def _render(
         centers,
         uniform_sky,
         band_branches,
+        shift_pix,
     )
     reuse_samples = positions is not None and coro.band_averaged
 
@@ -799,7 +854,7 @@ def _render(
         native = model.at_wavelength(center).source_grid
         scale_nm = model.scale_wavelength_nm(center, center)
         return _planet_samples(
-            model, center, scale_nm, grid, pointing, native, positions
+            model, center, scale_nm, grid, pointing, native, positions, shift_pix
         )
 
     if kind == "photons":
@@ -1305,6 +1360,11 @@ def photon_rates(
     coronagraph's source domain contributes zero and leaves every other planet
     as it would be alone.
 
+    A hardware image offset shifts the star, planets, field point sources,
+    speckle and local zodi together. The extended renders do not take a shift
+    yet: a disk read through a coronagraph whose scene render refuses it, and
+    resolved field galaxies, raise NotImplementedError with an offset.
+
     Args:
         scene: The scene to render.
         observatory: The observatory to render it with.
@@ -1329,7 +1389,9 @@ def photon_rates(
         and ``static_supported`` flags of shape (W, ny, nx).
 
     Raises:
-        NotImplementedError: The exposure has an explicit pointing offset.
+        NotImplementedError: The exposure has an explicit pointing offset, or a
+            hardware image offset meets resolved field galaxies or a disk
+            render that takes no shift.
         ValueError: The event bands differ from the sampling bands, or the
             instrument is not named in the observatory.
         StampMismatchError: The sampling was built for other hardware.

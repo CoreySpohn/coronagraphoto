@@ -212,18 +212,24 @@ class GaussianCoronagraph(AbstractTableCoronagraph):
             "stellar_flux_fraction",
         )
 
-    def stellar_map(self, wavelength_nm, stellar_diameter_lod, *, grid=None):
+    def stellar_map(
+        self, wavelength_nm, stellar_diameter_lod, *, grid=None, shift_pix=None
+    ):
         """Sample leakage at the precision of the wavelength and diameter."""
         dtype = self._sample_dtype(wavelength_nm, stellar_diameter_lod)
         diameter = jnp.asarray(stellar_diameter_lod, dtype=dtype)
-        return super().stellar_map(wavelength_nm, diameter, grid=grid)
+        return super().stellar_map(
+            wavelength_nm, diameter, grid=grid, shift_pix=shift_pix
+        )
 
-    def source_psfs(self, wavelength_nm, x_lod, y_lod, *, grid=None):
+    def source_psfs(self, wavelength_nm, x_lod, y_lod, *, grid=None, shift_pix=None):
         """Optional chromatic throughput used by the worked example."""
         dtype = self._sample_dtype(wavelength_nm, x_lod, y_lod)
         wavelength_nm = jnp.asarray(wavelength_nm, dtype=dtype)
         x_lod, y_lod = jnp.asarray(x_lod, dtype=dtype), jnp.asarray(y_lod, dtype=dtype)
-        result = super().source_psfs(wavelength_nm, x_lod, y_lod, grid=grid)
+        result = super().source_psfs(
+            wavelength_nm, x_lod, y_lod, grid=grid, shift_pix=shift_pix
+        )
         factor = 1 + 0.002 * (wavelength_nm - 550) if self.chromatic else 1.0
         return SourcePSFs(
             replace(result.image, data=result.image.data * factor), result.valid
@@ -288,7 +294,7 @@ class GaussianSceneCoronagraph(GaussianCoronagraph, AbstractSceneCoronagraph):
         """The dense operator reads the stored PSF grid."""
         return self.grid
 
-    def render_scene(self, scene, wavelength_nm, *, grid):
+    def render_scene(self, scene, wavelength_nm, *, grid, shift_pix=None):
         """Apply the dense operator to per-pixel incident flux."""
         flux = resample(scene, self.grid).data
         data, valid = self.operator.render(flux, self.grid)
@@ -300,7 +306,7 @@ class GaussianSceneCoronagraph(GaussianCoronagraph, AbstractSceneCoronagraph):
             scene.quantity,
             reconstruction="band_limited",
         )
-        return SceneRender(resample(native, grid), valid)
+        return SceneRender(resample(native, grid, shift_pix=shift_pix), valid)
 
 
 class FlatContrast(AbstractPhysicalModel):
