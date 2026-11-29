@@ -2079,6 +2079,35 @@ def test_reads_are_owner_qualified_and_stale_where_the_model_is_edited(sloped):
         assert stale_reads(bound, (rest,)), path
 
 
+def test_record_reads_hold_the_hardware_the_view_names(sloped):
+    """Fails if a hardware path of the view is missing from the record's reads.
+
+    Basis: exact. The reads hold every path of ``image_reads`` of the view, owner
+    qualified, and the observatory reads of the record are those paths, the
+    coronagraph's own, and the frozen readers' paths: the set the record listed
+    by hand before the view named it.
+    """
+    _, observatory, _, _, response, record = sloped
+    view = _sel(observatory)
+    hardware = {f"observatory.{path}" for path in view.image_reads()}
+    assert hardware <= set(record.reads)
+    by_hand = {
+        f"observatory.{path}"
+        for path in (
+            view.owner_path("detector"),
+            view.owner_path("pupil"),
+            "telescope.attenuating_elements",
+            f"{view.owner_path()}.attenuating_elements",
+            view.owner_path("speckle"),
+            view.owner_path("warm_emission"),
+            view.owner_path("flux_scale"),
+        )
+    }
+    assert hardware == by_hand
+    own = {r for r in record.reads if r.startswith("observatory.")}
+    assert own - hardware <= set(response.reads)
+
+
 @pytest.mark.medium(reason="one record on a pointing-dependent zodi")
 def test_read_time_inputs_move_the_rates_of_one_record(sloped):
     """Fails if a read-time contrast, position or date is baked into the record.
