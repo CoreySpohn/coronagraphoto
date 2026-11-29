@@ -51,10 +51,20 @@ field-source term, zero without field sources or field galaxies. A resolved
 field galaxy takes the disk's path: its Sersic profile is point-sampled at the
 centres of cells four times finer than the scene operator's source cells,
 summed to source cells and applied through `render_scene`, and its light adds
-to the field-source term, not to the exozodi. The sampling undersamples a
-galaxy whose effective radius is below about two source cells and loses or
-aliases its flux, so such a galaxy belongs in the scene's `field_sources` as a
-point source; nothing refuses it, because the radius is a traced value.
+to the field-source term, not to the exozodi. Each galaxy's sampled total is then
+renormalized to the analytic flux inside the scene footprint, so the total does
+not depend on where the centre falls within a source cell (within 1 percent for
+effective radii of one source cell or more; the raw sample varies by up to a
+factor of seven for an n = 4 galaxy four cells wide). The remaining error is the
+core shape at small radius: against sampling sixteen times finer, the image
+differs by 0.2 percent of the peak for n = 1 at one source cell and 0.1 percent
+for n = 4 at two source cells. A galaxy whose effective radius is below about
+half a source cell belongs in the scene's `field_sources` as a point source.
+`half_light_radius_arcsec` is the major-axis Sersic effective radius; the
+circularized radius is `R_e sqrt(q)`. The radius, index and axis ratio may be
+traced, but they are unvalidated as fit parameters, so a fit should bound them
+(radius above zero, `q` in (0, 1], `n` of at least 0.5); nothing refuses a
+value, because each is a traced quantity.
 `expected` sends each
 photon record carrying that node's wavelength and integration weight to `detector.electrons`.
 `observe` calls `detector.draw` after all electron terms have been accumulated.
