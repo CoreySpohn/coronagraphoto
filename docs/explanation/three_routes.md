@@ -167,7 +167,7 @@ aperture summed at every half-pixel position, once per instrument), then a
 record for the scene, then reads the planet's position. The scalar route needs
 only the curves of the coronagraph.
 
-```python
+```python continuation
 terms = ("planet", "star_leakage", "local_zodi")
 a = np.deg2rad(pa_deg)
 east, north = separation_lod * lod * np.sin(a), separation_lod * lod * np.cos(a)
@@ -227,7 +227,7 @@ scalar = detector.electrons(
 
 ## How well they agree
 
-```python
+```python continuation
 for t in terms:
     ap, sc = np.asarray(getattr(aperture, t)), np.asarray(getattr(scalar, t))
     print(f"{t:13s} aperture / image - 1 = {ap / image[t] - 1}")
@@ -243,7 +243,7 @@ of the table, here about a tenth of a percent. The scalar route reads one
 radial cut of the curves at the band centre, so it differs by a few tenths of
 a percent for the star's leakage and by up to a percent for the planet.
 
-```python
+```python continuation
 for t in terms:
     gap = np.abs(np.asarray(getattr(aperture, t)) / image[t] - 1)
     scalar_gap = np.abs(
@@ -270,7 +270,7 @@ pixels. The aperture route carries that, so its variance is lower than the
 scalar route's, and the scalar S/N is lower than the aperture S/N by half that
 or less. Use `aperture_rates` when the pixel scale matters.
 
-```python
+```python continuation
 radius_pixels = 0.7 / 0.2
 predicted = np.asarray((weights**2).sum((-2, -1)) / weights.sum((-2, -1)))
 ratio = np.asarray(aperture.variance.local_zodi / scalar.variance.local_zodi)
