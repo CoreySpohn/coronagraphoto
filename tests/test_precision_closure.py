@@ -647,9 +647,11 @@ def test_observe_exact_sampler_precision(closed_render_problem, entry, monkeypat
 def test_aperture_response_precision_closed(render_problem):
     """The host build casts its tables and its ring reads use the same dtype.
 
-    Host circle overlaps and ring reductions retain binary64. Allow 48
-    roundings for narrowed geometry, two tent evaluations and the weighted
-    sum over 36 detector pixels. Scale small differences by the peak
+    Ring reductions retain binary64. The aperture kernels are optixstuff
+    aperture weights computed at the image dtype, which optixstuff pins at
+    512 float32 roundings per weight (measured 283), so the bound is 512;
+    the narrowed geometry, two tent evaluations and the weighted sum over 36
+    detector pixels need 48 of them. Scale small differences by the peak
     throughput since subtracting nearly equal ring samples can make the
     standard deviation arbitrarily small. Coordinates and weights enter
     as host values, as in the response builder.
@@ -683,7 +685,7 @@ def test_aperture_response_precision_closed(render_problem):
         # The build stamps name the precision, which differs by design.
         return replace(result, built_at=())
 
-    bound = float(ulps(48, np.float32(1)))
+    bound = float(ulps(512, np.float32(1)))
     precision_pair(build, args, bound=bound, scale=float(response.throughput[0].max()))
     instrument32, quadrature32 = canonical(args, precision="float32")
 
