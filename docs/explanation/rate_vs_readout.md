@@ -129,6 +129,10 @@ center. For single-wavelength products a planet's separation in lambda/D
 changes across the band, and nodes on opposite sides of a component boundary
 read different components. For band averages one child covers the entire
 observing band and the planet keeps its band-centre separation.
+`field_source_support(scene, observatory, exposure, *, sampling)` returns the same flag,
+`(W, F, T)`, for the slots of the scene's field point sources (False for a padded slot). A
+field source outside the source domain is rendered as zero light, which is normal for a
+star far from the host; the flag says which sources that is.
 
 At each node, native coronagraph products are converted with their `Frame`
 and resampled with `optixstuff.grids.resample`, honouring each input Image's

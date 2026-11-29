@@ -694,13 +694,79 @@ def planet_source_support(
             in the observatory.
         StampMismatchError: The sampling was built for other hardware.
     """
+    return _source_support(
+        scene,
+        observatory,
+        exposure,
+        sampling,
+        lambda time_d, centers: _planet_positions(scene, time_d, centers)[1],
+    )
+
+
+def field_source_support(
+    scene: Scene,
+    observatory: Observatory,
+    exposure: Exposure,
+    *,
+    sampling: SpectralSampling,
+) -> np.ndarray:
+    """Read whether each field point source is inside the coronagraph's source domain.
+
+    The field-source counterpart of :func:`planet_source_support`, with the same
+    component selection, band-centre read and caveats. Entry ``[w, f, t]`` is
+    True where slot ``f`` of ``scene.field_sources`` is a real slot (``valid``)
+    and its star-relative offset at time ``t`` (``Scene.field_offsets``) lies
+    inside the source domain of the component the renderer selects for band
+    ``w``. A field source outside the domain is rendered as zero light, which
+    is normal for a star far from the host; this function reports which slots
+    that applies to. A padded slot reads False. Resolved field galaxies take the
+    scene render, whose domain is the scene grid, and are not reported here.
+    This is a host function on concrete values; it renders nothing.
+
+    Args:
+        scene: The unbatched scene supplying the field sources.
+        observatory: The observatory supplying the coronagraph and detector grid.
+        exposure: The commanded event supplying the bands, times and roll.
+        sampling: The wavelength rule built for this event.
+
+    Returns:
+        A NumPy Boolean array of shape (W, F, T), one entry per band, field-source
+        slot and time. A scene without field sources has F equal to zero.
+
+    Raises:
+        NotImplementedError: The exposure has an explicit pointing offset.
+        ValueError: A band center falls outside every multiband component the
+            renderer holds for the quadrature, or the instrument is not named
+            in the observatory.
+        StampMismatchError: The sampling was built for other hardware.
+    """
+    field = scene.field_sources
+
+    def read(time_d, centers):
+        times = jnp.atleast_1d(time_d)
+        if field is None:
+            return jnp.zeros((2, 0, times.size), centers.dtype)
+        return _field_offsets(scene, times, centers, scene.ephemeris(times))
+
+    support = _source_support(scene, observatory, exposure, sampling, read)
+    if field is None:
+        return support
+    return support & np.asarray(field.valid, dtype=bool)[None, :, None]
+
+
+def _source_support(scene, observatory, exposure, sampling, read_positions):
+    """The (W, N, T) source-domain flags of the sources ``read_positions`` places.
+
+    ``read_positions(time_d, centers)`` returns the star-relative (east, north)
+    offsets in arcsec, shape (2, N, T), at the event's times on the scene epoch.
+    """
     sel, coro, time_d, _ = _host_stage(scene, observatory, exposure, sampling)
     quadrature = sampling.quadrature
     centers = _band_centers(quadrature, sel)
-    _, positions = _planet_positions(scene, like(time_d, centers), centers)
-    _, n_planets, n_times = positions.shape
-    support = np.zeros((len(quadrature.bands), n_planets, n_times), dtype=bool)
-    if not n_planets:
+    positions = read_positions(like(time_d, centers), centers)
+    _, n_sources, n_times = positions.shape
+    support = np.zeros((len(quadrature.bands), n_sources, n_times), dtype=bool)
+    if not n_sources:
         return support
     # The components the renderer holds for this quadrature, in dispatch order.
     models = (
@@ -784,8 +850,9 @@ def _render(
     *,
     kind,
     band_ids,
-    planets,
+    companions_and_field,
     uniform_sky,
+    image_offset=True,
     static_beyond_speckle=False,
 ):
     """Render every node of one observation as a single traced program.
@@ -793,7 +860,10 @@ def _render(
     Returns the component images and the (W, ny, nx) static and speckle
     support, which :func:`_run` wraps in the Rates record. The product terms
     are zeroed where the strict support (both) is False, or only where the
-    static support is False when ``static_beyond_speckle``.
+    static support is False when ``static_beyond_speckle``. Without
+    ``companions_and_field`` the planets, field point sources and field
+    galaxies are not rendered; without ``image_offset`` the hardware image
+    offset is not applied, so the image is in the unshifted detector frame.
     """
     models = (coro,)
     band_branches = None
@@ -805,14 +875,14 @@ def _render(
         if coro.band_averaged:
             band_branches = tuple(model_ids.index(i) for i in band_ids)
     grid = _exposure_grid(sel, pointing)
-    offset = sel.image_offset_arcsec()
+    offset = sel.image_offset_arcsec() if image_offset else None
     shift_pix = None if offset is None else grid.shift_to_pixels(offset)
     centers = _band_centers(quadrature, sel)
     time_d = like(time_d, centers)
     if speckle_time_d is not None:
         speckle_time_d = like(speckle_time_d, centers)
     ephemeris, positions, galaxy_centres = None, None, None
-    if planets:
+    if companions_and_field:
         offsets = []
         if scene.planets:
             ephemeris, planet_positions = _planet_positions(scene, time_d, centers)
@@ -956,8 +1026,9 @@ def _run(
     sampling,
     kind,
     *,
-    planets=True,
+    companions_and_field=True,
     uniform_sky=False,
+    image_offset=True,
     static_beyond_speckle=False,
 ):
     """Run the shared program for one scene, selected instrument and event.
@@ -965,6 +1036,7 @@ def _run(
     ``clocks`` is the pair ``(time_d, speckle_time_d)`` stated on the scene's
     epoch and on the speckle field's epoch. The compiled stage receives leaves
     and structure only, never the event or the sampling object.
+    ``companions_and_field`` and ``image_offset`` are as in :func:`_render`.
 
     The record always carries both flags: ``supported`` is the static support
     AND the speckle field's, and ``static_supported`` the static support alone
@@ -981,8 +1053,9 @@ def _run(
         sampling.resolution,
         kind=kind,
         band_ids=_band_ids(coro, scene, quadrature),
-        planets=planets,
+        companions_and_field=companions_and_field,
         uniform_sky=uniform_sky,
+        image_offset=bool(image_offset),
         # Structure, not a value: a NumPy or JAX boolean is read on the host so
         # that filter_jit does not trace it.
         static_beyond_speckle=bool(static_beyond_speckle),
@@ -1356,9 +1429,10 @@ def photon_rates(
     each product's reconstruction, leaves any product the render reads at any
     node of the band, the speckle field included; the planet, star leakage,
     local zodi and exozodi are zero there at every node. ``static_supported``
-    is the same flag without the speckle field. A planet outside the
-    coronagraph's source domain contributes zero and leaves every other planet
-    as it would be alone.
+    is the same flag without the speckle field. A planet or a field point
+    source outside the coronagraph's source domain contributes zero and leaves
+    every other source as it would be alone; :func:`planet_source_support` and
+    :func:`field_source_support` report which.
 
     A hardware image offset shifts the star, planets, field point sources,
     speckle and local zodi together. The extended renders do not take a shift
