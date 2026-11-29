@@ -515,7 +515,9 @@ def _frozen_reads(units, readers) -> tuple[str, ...]:
     for path, _, model in units:
         frozen = getattr(model, "frozen_reads", None)
         for reader in readers if frozen is not None else ():
-            out += bind_reads(frozen(reader), {"coronagraph": path})
+            out += bind_reads(
+                frozen(reader), {"coronagraph": path, "telescope": "telescope"}
+            )
     return tuple(out)
 
 
