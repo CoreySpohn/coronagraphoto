@@ -406,3 +406,31 @@ def test_aperture_route_refuses_lit_field_sources_and_reads_padded_ones():
     for name in ("planet_response", "star_leakage", "uniform_sky", "exozodi"):
         np.testing.assert_array_equal(getattr(record, name), getattr(bare, name))
     cp.scene_aperture_rates(record, padded, jnp.zeros(1))
+
+
+def test_a_traced_field_mask_counts_as_lit_on_the_aperture_route():
+    """Fails if a field mask traced under jit is read as padded, or concretized.
+
+    Truth: under ``jax.jit`` the slot mask is a tracer, so the aperture record cannot
+    know the slot is padded and must refuse it as lit (NotImplementedError naming
+    the component), not raise a concretization error. No tolerance.
+    """
+    path, exposure, sampling = _setup()
+    response = cp.aperture_response(
+        path.select("imager"),
+        sampling.quadrature,
+        n_separations=3,
+        n_angles=2,
+        max_separation_arcsec=0.06,
+    )
+    scene = _scene(_field([0.03], [0.01], [PLANET_FLUX]))
+
+    @jax.jit
+    def build(valid):
+        traced = eqx.tree_at(lambda s: s.field_sources.valid, scene, valid)
+        return cp.aperture_record(
+            traced, path, exposure, response, sampling=sampling
+        ).star_leakage
+
+    with pytest.raises(NotImplementedError, match="field_sources"):
+        build(jnp.zeros(1, bool))
