@@ -96,7 +96,7 @@ from optixstuff.grids import Frame, Image, Measure, PixelGrid, resample
 from optixstuff.optical_elements import TransmissiveElement
 from optixstuff.performance import PerformanceCurves, SampledProfile
 from optixstuff.spectral import Band, Resolution, Transmission
-from orbix.observatory import AbstractObserver, ecliptic_pointing
+from orbix.observatory import ecliptic_pointing
 from scipy.special import erf as scipy_erf
 from skyscapes.physical_model import AbstractPhysicalModel, GridPhysicalModel
 from skyscapes.scene import FlatStar, Planet, Scene, Star
@@ -131,16 +131,6 @@ def leinert_radiance(scene, wavelength_nm, time_d):
 def with_zodi(scene, zodi):
     """The scene with its local zodi replaced."""
     return eqx.tree_at(lambda s: s.local_zodi, scene, zodi, is_leaf=lambda x: x is None)
-
-
-class FixedObserver(AbstractObserver):
-    """An observer held at one barycentric ICRS position, in AU, at every time."""
-
-    at_AU: jax.Array
-
-    def position_AU(self, epoch, time_d):
-        """The fixed position, shape ``time_d.shape + (3,)``."""
-        return jnp.broadcast_to(self.at_AU, (*jnp.shape(time_d), 3))
 
 
 class GaussianCoronagraph(AbstractTableCoronagraph):
