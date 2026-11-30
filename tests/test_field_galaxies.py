@@ -13,12 +13,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from conftest import FixedObserver, FlatContrast, make_path, with_instrument
+from conftest import FlatContrast, make_path, with_instrument
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
 from optixstuff import ConstantThroughput
 from optixstuff.spectral import Band
 from orbix.observatory import GeocentricObserver
+from orbix.testing import FixedObserver
 from skyscapes.scene import FieldGalaxies, FieldSources, FlatStar, Planet, Scene
 
 import coronagraphoto as cp
