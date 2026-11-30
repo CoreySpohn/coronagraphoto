@@ -102,12 +102,22 @@ field = rates.field_sources
 Field sources and field galaxies are new in skyscapes 7.0, so a 7.0 scene renders as before.
 Their parallax depends on where the telescope is, so `photon_rates`, `expected`, `observe`
 and `field_source_support` read `observatory.observer` and raise `ValueError` for a scene
-with field sources or field galaxies when it is None. Build the `Observatory` with `observer=`:
-`L2HaloObserver.from_default()` for a telescope at L2, or `GeocentricObserver()` for the
-Earth, whose positions include the barycentric offset of the Sun.
+with field sources or field galaxies when it is None.
+
+- Build the `Observatory` with `observer=`, or set it on an existing one with
+  `dataclasses.replace(observatory, observer=...)`.
+- Use `L2HaloObserver.from_default()` for a telescope at L2 and `GeocentricObserver()` for
+  data taken from Earth orbit, whose positions include the barycentric offset of the Sun.
+- For a scene with a field, a concrete event time outside a tabulated observer raises
+  `ValueError`, but a traced event time is not checked. Check it on the host with
+  `observer.require_covers(scene.epoch, time_d, what)` before tracing.
 
 ```python
-from orbix.observatory import GeocentricObserver
+import dataclasses
+
+import jax.numpy as jnp
+from hwoutils.epoch import Epoch
+from orbix.observatory import GeocentricObserver, L2HaloObserver
 from optixstuff import Detector, Instrument, Observatory, SimplePupil, Telescope
 
 pupil = SimplePupil(circumscribed_diameter_m=6.0, collecting_area_m2=28.0)
@@ -116,6 +126,12 @@ observatory = Observatory(
     Telescope(pupil),
     (Instrument("imager", detector=detector),),
     observer=GeocentricObserver(),
+)
+
+# Or on an existing observatory, with a host check of traced event times.
+observatory = dataclasses.replace(observatory, observer=L2HaloObserver.from_default())
+observatory.observer.require_covers(
+    Epoch(2451545.0), jnp.array([0.0, 10.0]), "the exposure times"
 )
 ```
 
