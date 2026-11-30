@@ -435,14 +435,17 @@ def _require_covered(observer, scene, time_d):
     """Refuse event times outside the observer's trajectory, on the host.
 
     The observer's position there is NaN (a tabulated trajectory), so the field
-    light would be NaN and the support flags would not say so. Traced times are
-    left to the caller, who checks them before the trace.
+    light would be NaN and the support flags would not say so. Traced times or a
+    traced observer (one passed into ``jax.jit`` or ``jax.grad``) are left to the
+    caller, who checks the times before the trace.
 
     Raises:
         ValueError: A concrete event time lies outside the trajectory, for a
             scene with field sources or galaxies.
     """
     if observer is None or is_traced(time_d):
+        return
+    if any(is_traced(leaf) for leaf in jax.tree.leaves(observer)):
         return
     if scene.field_sources is None and scene.field_galaxies is None:
         return
