@@ -22,7 +22,7 @@ from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
 from optixstuff import ConstantThroughput, SourcePSFs
 from optixstuff.spectral import Band
-from orbix.observatory import GeocentricObserver
+from orbix.observatory import GeocentricObserver, PrecomputedObserver
 from skyscapes.scene import FieldSources, FlatStar, Planet, Scene
 
 import coronagraphoto as cp
@@ -383,6 +383,27 @@ def test_the_field_source_is_placed_as_seen_from_the_observatory():
         sampling=cp.build_sampling(unstated, exposure, scene=planet_only),
     )
     assert float(jnp.max(rates.planet)) > 0
+
+
+def test_an_event_outside_the_observer_table_is_refused():
+    """Fails if an event the observer's table misses renders NaN field light.
+
+    Truth: an observer tabulated on days 100 to 500 from the scene epoch has no
+    position at day 0, so the rates, the expected image and the support of a
+    field scene at day 0 are refused before any render, naming the table's span.
+    A refusal, no tolerance.
+    """
+    nodes = jnp.arange(100.0, 501.0, 5.0)
+    table = PrecomputedObserver(nodes, GEO.position_AU(J2000, nodes), epoch=J2000)
+    path = make_path(n=40, observer=table)
+    scene = _scene(_field([0.02], [0.02], [1e-3]))
+    exposure = cp.build_exposure(
+        (Band(500.0, 600.0),), epoch=J2000, instrument="imager", time_d=0.0
+    )
+    sampling = cp.build_sampling(path, exposure, scene=scene)
+    for read in (cp.photon_rates, cp.expected, cp.field_source_support):
+        with pytest.raises(ValueError, match="covers days 100 to 500"):
+            read(scene, path, exposure, sampling=sampling)
 
 
 def test_a_hardware_image_offset_moves_a_field_source_with_the_planet():

@@ -30,7 +30,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.epoch import Epoch
-from hwoutils.leaves import require_tree
+from hwoutils.leaves import is_traced, require_tree
 from hwoutils.numerics import COARSEST
 from hwoutils.precision import PrecisionError, like, precision_of
 from hwoutils.provenance import build_stamps, merge_stamps, qualify
@@ -431,6 +431,24 @@ def _field_offsets(system, observer, time_d, ref, ephemeris):
     return like(system.field_offsets(times, observer, ephemeris=ephemeris), ref)
 
 
+def _require_covered(observer, scene, time_d):
+    """Refuse event times outside the observer's trajectory, on the host.
+
+    The observer's position there is NaN (a tabulated trajectory), so the field
+    light would be NaN and the support flags would not say so. Traced times are
+    left to the caller, who checks them before the trace.
+
+    Raises:
+        ValueError: A concrete event time lies outside the trajectory, for a
+            scene with field sources or galaxies.
+    """
+    if observer is None or is_traced(time_d):
+        return
+    if scene.field_sources is None and scene.field_galaxies is None:
+        return
+    observer.require_covers(scene.epoch, time_d, "the event time on the scene epoch")
+
+
 def _scene_observer(scene, observatory):
     """The observatory's observer, refused when the scene's field needs one.
 
@@ -765,7 +783,8 @@ def field_source_support(
         ValueError: A band center falls outside every multiband component the
             renderer holds for the quadrature, the instrument is not named
             in the observatory, or the scene has field sources and the
-            observatory states no observer.
+            observatory states no observer or one whose trajectory misses the
+            event time.
         StampMismatchError: The sampling was built for other hardware.
     """
     field = scene.field_sources
@@ -775,6 +794,7 @@ def field_source_support(
         times = jnp.atleast_1d(time_d)
         if field is None:
             return jnp.zeros((2, 0, times.size), centers.dtype)
+        _require_covered(observer, scene, times)
         return _field_offsets(scene, observer, times, centers, scene.ephemeris(times))
 
     support = _source_support(scene, observatory, exposure, sampling, read)
@@ -1508,12 +1528,14 @@ def photon_rates(
             render that takes no shift.
         ValueError: The event bands differ from the sampling bands, the
             instrument is not named in the observatory, or the scene has field
-            sources or galaxies and the observatory states no observer.
+            sources or galaxies and the observatory states no observer or an
+            observer whose trajectory misses the event time.
         StampMismatchError: The sampling was built for other hardware.
         PrecisionError: A float32 event time would lose an epoch difference.
     """
     observer = _scene_observer(scene, observatory)
     sel, coro, *clocks = _host_stage(scene, observatory, exposure, sampling)
+    _require_covered(observer, scene, clocks[0])
     return _run(
         scene,
         sel,
@@ -1581,12 +1603,14 @@ def expected(
         NotImplementedError: The exposure has an explicit pointing offset.
         ValueError: The event bands differ from the sampling bands, the
             instrument is not named in the observatory, or the scene has field
-            sources or galaxies and the observatory states no observer.
+            sources or galaxies and the observatory states no observer or an
+            observer whose trajectory misses the event time.
         StampMismatchError: The sampling was built for other hardware.
         PrecisionError: A float32 event time would lose an epoch difference.
     """
     observer = _scene_observer(scene, observatory)
     sel, coro, *clocks = _host_stage(scene, observatory, exposure, sampling)
+    _require_covered(observer, scene, clocks[0])
     return _run(
         scene,
         sel,
@@ -1634,7 +1658,8 @@ def observe(
         ValueError: The exposure has no frame plan, the event bands differ from
             the sampling bands, the instrument is not named in the
             observatory, or the scene has field sources or galaxies and the
-            observatory states no observer.
+            observatory states no observer or one whose trajectory misses the
+            event time.
         StampMismatchError: The sampling was built for other hardware.
     """
     _require_on_axis(exposure)
