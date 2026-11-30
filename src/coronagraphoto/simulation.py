@@ -467,9 +467,11 @@ def _scene_observer(scene, observatory):
         raise ValueError(
             "the scene has field sources or field galaxies, whose parallax "
             "depends on where the telescope is, but the observatory states no "
-            "observer; build the Observatory with observer=, for example "
-            "orbix.observatory.L2HaloObserver.from_default() for a telescope at "
-            "L2 or GeocentricObserver() for Earth-orbit data"
+            "observer; set one on the observatory, for example "
+            "dataclasses.replace(observatory, "
+            "observer=orbix.observatory.L2HaloObserver.from_default()) for a "
+            "telescope at L2, or observer=GeocentricObserver() for Earth-orbit "
+            "data"
         )
     return observer
 
@@ -1482,7 +1484,10 @@ def photon_rates(
     The scene is read at ``exposure.on_epoch(scene.epoch).time_d`` and the
     speckle field at the event stated on the field's own epoch. Field sources
     and field galaxies are placed as seen from ``observatory.observer``, which a
-    scene with either requires.
+    scene with either requires. A concrete event time outside the observer's
+    trajectory (a tabulated observer's span) is refused; a traced one cannot be
+    checked, and its field light is NaN, so the caller checks the time on the
+    host first with ``observer.require_covers(scene.epoch, time_d, ...)``.
 
     The coronagraph renders only what its data hold. ``supported`` of shape
     (W, ny, nx) is False at a detector pixel whose footprint, with the reach of
@@ -1574,6 +1579,12 @@ def expected(
     reads beyond a product's data (see :func:`photon_rates`); the band-integrated
     planet, star leakage, local zodi and exozodi are zero there.
     ``static_supported`` is the same flag without the speckle field.
+
+    Field sources and galaxies are placed as seen from ``observatory.observer``
+    (see :func:`photon_rates`). The coverage check of the observer's trajectory
+    runs only on a concrete event time: a traced time outside a tabulated
+    observer's span gives NaN field light, so the caller checks it on the host
+    before the trace.
 
     Args:
         scene: The scene to render.

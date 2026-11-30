@@ -5,6 +5,8 @@ read by the same call, and its light lands in ``Rates.field_sources``. Scenes
 carry one massless planet at a fixed separation, so the star's reflex is zero.
 """
 
+import dataclasses
+
 import equinox as eqx
 import ineedvalidation as vv
 import jax
@@ -12,7 +14,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from conftest import (
-    FixedObserver,
     FlatContrast,
     GaussianCoronagraph,
     make_path,
@@ -23,6 +24,7 @@ from hwoutils.numerics import roundoff
 from optixstuff import ConstantThroughput, SourcePSFs
 from optixstuff.spectral import Band
 from orbix.observatory import GeocentricObserver, PrecomputedObserver
+from orbix.testing import FixedObserver
 from skyscapes.scene import FieldSources, FlatStar, Planet, Scene
 
 import coronagraphoto as cp
@@ -332,8 +334,10 @@ def test_the_field_source_is_placed_as_seen_from_the_observatory():
     tables, measured 5e-5 arcsec), and moves between the two renders by the
     difference of those reads, 16 mas (3.5 pixels), to 2e-4 arcsec: the
     centroid bias is common to the two renders (measured 3e-5 arcsec). An
-    observatory with no observer refuses a scene with field sources and
-    renders a planet-only scene.
+    observatory with no observer refuses a scene with field sources, naming
+    the remedy, and renders a planet-only scene; the remedy applied (the
+    geocentric observer set by ``dataclasses.replace``) gives the geocentric
+    render exactly (same inputs, same program).
     """
     time_d = 100.0
     exposure = cp.build_exposure(
@@ -358,11 +362,12 @@ def test_the_field_source_is_placed_as_seen_from_the_observatory():
     scene = source_at(*(np.array([0.02, 0.02]) - shift))
     earth = GEO.position_AU(J2000, times)[0]
     displaced = FixedObserver(earth + jnp.array([0.05, 0.2, 0.08]))
-    seen, predicted = [], []
+    seen, predicted, field_light = [], [], []
     for observer in (GEO, displaced):
         path = make_path(n=40, observer=observer)
         sampling = cp.build_sampling(path, exposure, scene=scene)
         rates = cp.photon_rates(scene, path, exposure, sampling=sampling)
+        field_light.append(rates.field_sources)
         weights = sampling.quadrature.weights_nm[..., None, None]
         image = np.asarray(jnp.sum(weights * rates.field_sources, axis=(0, 1)))
         seen.append(_sky_centroid(image, path))
@@ -373,8 +378,16 @@ def test_the_field_source_is_placed_as_seen_from_the_observatory():
     assert np.hypot(*moved) > 0.01
     np.testing.assert_allclose(seen[1] - seen[0], moved, rtol=0, atol=2e-4)
     unstated = make_path(n=40)
-    with pytest.raises(ValueError, match="observer"):
+    with pytest.raises(ValueError, match=r"dataclasses\.replace\(observatory, "):
         cp.photon_rates(scene, unstated, exposure, sampling=sampling)
+    remedied = dataclasses.replace(unstated, observer=GEO)
+    rates = cp.photon_rates(
+        scene,
+        remedied,
+        exposure,
+        sampling=cp.build_sampling(remedied, exposure, scene=scene),
+    )
+    np.testing.assert_array_equal(rates.field_sources, field_light[0])
     planet_only = _scene()
     rates = cp.photon_rates(
         planet_only,
