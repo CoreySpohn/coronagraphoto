@@ -47,7 +47,11 @@ pixels require no response.
 
 Photon quantities come directly from the scene. Photon `Rates` retains those
 four terms, a uniform thermal term from `Instrument.warm_emission` and the
-field-source term, zero without field sources or field galaxies. A resolved
+field-source term, zero without field sources or field galaxies. Field
+sources and galaxies move by parallax, so they are placed as seen from
+`observatory.observer` (an `orbix.observatory.AbstractObserver`, for example
+`L2HaloObserver.from_default()`); an observatory without one refuses a scene
+that has either, and renders any other scene. A resolved
 field galaxy takes the disk's path: its Sersic profile is point-sampled at the
 centres of cells four times finer than the scene operator's source cells,
 summed to source cells and applied through `render_scene`, and its light adds

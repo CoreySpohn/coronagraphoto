@@ -96,7 +96,7 @@ from optixstuff.grids import Frame, Image, Measure, PixelGrid, resample
 from optixstuff.optical_elements import TransmissiveElement
 from optixstuff.performance import PerformanceCurves, SampledProfile
 from optixstuff.spectral import Band, Resolution, Transmission
-from orbix.observatory import ecliptic_pointing
+from orbix.observatory import AbstractObserver, ecliptic_pointing
 from scipy.special import erf as scipy_erf
 from skyscapes.physical_model import AbstractPhysicalModel, GridPhysicalModel
 from skyscapes.scene import FlatStar, Planet, Scene, Star
@@ -131,6 +131,16 @@ def leinert_radiance(scene, wavelength_nm, time_d):
 def with_zodi(scene, zodi):
     """The scene with its local zodi replaced."""
     return eqx.tree_at(lambda s: s.local_zodi, scene, zodi, is_leaf=lambda x: x is None)
+
+
+class FixedObserver(AbstractObserver):
+    """An observer held at one barycentric ICRS position, in AU, at every time."""
+
+    at_AU: jax.Array
+
+    def position_AU(self, epoch, time_d):
+        """The fixed position, shape ``time_d.shape + (3,)``."""
+        return jnp.broadcast_to(self.at_AU, (*jnp.shape(time_d), 3))
 
 
 class GaussianCoronagraph(AbstractTableCoronagraph):
@@ -360,7 +370,9 @@ def exposure_for(
     return exposure, sampling
 
 
-def observatory_for(pupil, elements, coronagraph, detector, *, name="imager", **kw):
+def observatory_for(
+    pupil, elements, coronagraph, detector, *, name="imager", observer=None, **kw
+):
     """One telescope on ``pupil`` and one configuration named ``name`` on it."""
     return Observatory(
         Telescope(pupil),
@@ -373,6 +385,7 @@ def observatory_for(pupil, elements, coronagraph, detector, *, name="imager", **
                 **kw,
             ),
         ),
+        observer,
     )
 
 
@@ -445,9 +458,20 @@ def make_system(
 
 
 def make_path(
-    *, n=40, step=0.25, detector_n=None, detector_step=None, chromatic=False, cube=False
+    *,
+    n=40,
+    step=0.25,
+    detector_n=None,
+    detector_step=None,
+    chromatic=False,
+    cube=False,
+    observer=None,
 ):
-    """40 m2 collecting area, .4 optical throughput, separate spectral yield."""
+    """40 m2 collecting area, .4 optical throughput, separate spectral yield.
+
+    ``observer`` is the observatory's trajectory, which a scene with field
+    sources or galaxies needs.
+    """
     model = GaussianSceneCoronagraph if cube else GaussianCoronagraph
     coro = model(n, step, chromatic=chromatic)
     scale = float(coro.grid.frame.lod_to_arcsec(550.0))
@@ -463,6 +487,7 @@ def make_path(
         (ConstantThroughput(0.4),),
         coro,
         detector,
+        observer=observer,
     )
 
 

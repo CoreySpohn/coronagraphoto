@@ -11,11 +11,18 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from conftest import FlatContrast, GaussianCoronagraph, make_path, with_instrument
+from conftest import (
+    FixedObserver,
+    FlatContrast,
+    GaussianCoronagraph,
+    make_path,
+    with_instrument,
+)
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
 from optixstuff import ConstantThroughput, SourcePSFs
 from optixstuff.spectral import Band
+from orbix.observatory import GeocentricObserver
 from skyscapes.scene import FieldSources, FlatStar, Planet, Scene
 
 import coronagraphoto as cp
@@ -25,6 +32,7 @@ CONTRAST = 1e-10
 PLANET_FLUX = STAR_FLUX * CONTRAST
 HOST_PARALLAX_MAS = 100.0
 J2000 = Epoch(2451545.0)
+GEO = GeocentricObserver()
 
 
 def _scene(field=None, *, star_scale=1.0, host_pm=(0.0, 0.0)):
@@ -62,7 +70,7 @@ def _field(east, north, flux, *, capacity=None):
 
 
 def _setup(roll_deg=0.0):
-    path = make_path(n=40)
+    path = make_path(n=40, observer=GEO)
     scene = _scene()
     exposure = cp.build_exposure(
         (Band(500.0, 600.0),),
@@ -122,7 +130,7 @@ def test_field_rate_is_flux_times_area_bandwidth_and_source_fraction():
     scale leaves it bitwise unchanged while the star leakage doubles.
     """
     band = Band(500.0, 600.0)
-    path = make_path(n=40)
+    path = make_path(n=40, observer=GEO)
     path = with_instrument(
         path,
         coronagraph=GaussianCoronagraph(40, 0.25, bandpass=band, band_averaged=True),
@@ -268,7 +276,7 @@ def test_field_source_moves_with_the_exposure_time():
     0.09 pixel), far below the 0.5 arcsec that a time-blind or sign-flipped
     renderer would miss by.
     """
-    path = make_path(n=64, step=0.5)
+    path = make_path(n=64, step=0.5, observer=GEO)
     scale = float(path.instruments[0].detector.pixel_scale_arcsec)
     x = (jnp.arange(64) - 31.5) * scale
     scene = _scene(_field([0.25], [0.0], [1e-3]), host_pm=(500.0, 0.0))
@@ -292,6 +300,89 @@ def test_field_source_moves_with_the_exposure_time():
     start, end = centroids
     assert abs(abs(start) - 0.25) < 2e-3
     np.testing.assert_allclose(end - start, -np.sign(start) * 0.5, rtol=0, atol=2e-3)
+
+
+def _sky_centroid(image, path):
+    """Flux-weighted (east, north) of a detector image [arcsec], roll zero.
+
+    East is detector -x and north +y (the orientation of
+    ``test_detector_orientation``), about the geometric centre of the grid.
+    """
+    detector = path.instruments[0].detector
+    scale = float(detector.pixel_scale_arcsec)
+    rows, cols = np.indices(image.shape)
+    centre = (np.asarray(image.shape) - 1) / 2
+    total = image.sum()
+    x = (np.sum(cols * image) / total - centre[1]) * scale
+    y = (np.sum(rows * image) / total - centre[0]) * scale
+    return np.array([-x, y])
+
+
+@vv.seam("orbix", "coronagraphoto")
+@vv.case("field-sources", "code-verification", srq="observer seam")
+def test_the_field_source_is_placed_as_seen_from_the_observatory():
+    """Fails if the renderer places field sources from another observer, or needs none.
+
+    Truth: a zero-parallax source behind the 10 pc host (parallax difference
+    -100 mas), rendered through observatories that differ only in their
+    observer, the geocentric one and one held 0.22 AU from the Earth, with
+    the source seen near (0.02, 0.02) arcsec. The rendered centroid sits at
+    ``scene.field_offsets(t, observatory.observer)`` to 5e-4 arcsec (0.1
+    pixel; the centroid of a sampled Gaussian through the wavelength-scaled
+    tables, measured 5e-5 arcsec), and moves between the two renders by the
+    difference of those reads, 16 mas (3.5 pixels), to 2e-4 arcsec: the
+    centroid bias is common to the two renders (measured 3e-5 arcsec). An
+    observatory with no observer refuses a scene with field sources and
+    renders a planet-only scene.
+    """
+    time_d = 100.0
+    exposure = cp.build_exposure(
+        (Band(500.0, 600.0),), epoch=J2000, instrument="imager", time_d=time_d
+    )
+    times = jnp.atleast_1d(time_d)
+
+    def source_at(east, north):
+        return _scene(
+            FieldSources.from_sources(
+                east_arcsec=[east],
+                north_arcsec=[north],
+                parallax_mas=[0.0],
+                spectra=[FlatStar(1e-3)],
+            )
+        )
+
+    # Store the offset that the Earth sees at (0.02, 0.02) arcsec, so both
+    # renders stay well inside the 0.19 arcsec field after the ~0.1 arcsec
+    # parallax of the host.
+    shift = np.asarray(source_at(0.0, 0.0).field_offsets(times, GEO))[:, 0, 0]
+    scene = source_at(*(np.array([0.02, 0.02]) - shift))
+    earth = GEO.position_AU(J2000, times)[0]
+    displaced = FixedObserver(earth + jnp.array([0.05, 0.2, 0.08]))
+    seen, predicted = [], []
+    for observer in (GEO, displaced):
+        path = make_path(n=40, observer=observer)
+        sampling = cp.build_sampling(path, exposure, scene=scene)
+        rates = cp.photon_rates(scene, path, exposure, sampling=sampling)
+        weights = sampling.quadrature.weights_nm[..., None, None]
+        image = np.asarray(jnp.sum(weights * rates.field_sources, axis=(0, 1)))
+        seen.append(_sky_centroid(image, path))
+        predicted.append(np.asarray(scene.field_offsets(times, observer))[:, 0, 0])
+    for got, want in zip(seen, predicted, strict=True):
+        np.testing.assert_allclose(got, want, rtol=0, atol=5e-4)
+    moved = predicted[1] - predicted[0]
+    assert np.hypot(*moved) > 0.01
+    np.testing.assert_allclose(seen[1] - seen[0], moved, rtol=0, atol=2e-4)
+    unstated = make_path(n=40)
+    with pytest.raises(ValueError, match="observer"):
+        cp.photon_rates(scene, unstated, exposure, sampling=sampling)
+    planet_only = _scene()
+    rates = cp.photon_rates(
+        planet_only,
+        unstated,
+        exposure,
+        sampling=cp.build_sampling(unstated, exposure, scene=planet_only),
+    )
+    assert float(jnp.max(rates.planet)) > 0
 
 
 def test_a_hardware_image_offset_moves_a_field_source_with_the_planet():
