@@ -37,7 +37,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.epoch import Epoch
-from hwoutils.leaves import is_traced
+from hwoutils.leaves import as_float_leaf, is_traced
 from hwoutils.numerics import COARSEST, eps
 from hwoutils.precision import like, precision_of
 from hwoutils.provenance import (
@@ -228,9 +228,9 @@ class ApertureRecord(eqx.Module):
 
     sampling: SpectralSampling
     pointing: Pointing
-    build_time_d: Array
-    pixel_scale_arcsec: Array
-    separation_step_arcsec: Array
+    build_time_d: Array = eqx.field(converter=as_float_leaf)
+    pixel_scale_arcsec: Array = eqx.field(converter=as_float_leaf)
+    separation_step_arcsec: Array = eqx.field(converter=as_float_leaf)
     planet_response: Array
     star: Array
     star_leakage: Array
