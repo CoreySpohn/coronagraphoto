@@ -19,7 +19,7 @@ CORE_FLOORS = {
     "hwoutils": Version("4.0.0"),
     "optixstuff": Version("8.0.0"),
     "orbix": Version("7.0.0"),
-    "skyscapes": Version("6.0.1"),
+    "skyscapes": Version("7.0.0"),
 }
 TEST_FLOORS = {
     "jaxedith": Version("5.0.0"),

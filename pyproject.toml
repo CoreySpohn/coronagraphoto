@@ -24,7 +24,7 @@ dependencies = [
   "numpy>=2.1.2",
   "optixstuff>=8.0.0",
   "orbix>=7.0.0",
-  "skyscapes>=6.0.1",
+  "skyscapes>=7.0.0",
 ]
 [project.optional-dependencies]
 dev = ["pre-commit>=3.5.0"]

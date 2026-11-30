@@ -8,7 +8,7 @@ at their exact lower bounds using `--build-constraint`.
 `.github/sibling-pins.txt` lists sibling libraries that are installed from a pinned source
 commit while their release is pending; it is empty when PyPI covers every declared floor, and
 the canary uses the same overrides as CI. The hwoutils 4.0.0, optixstuff 8.0.0, orbix 7.0.0,
-skyscapes 6.0.1, jaxedith 5.0.0, physicaloptix 5.0.0 and yippy 5.0.0 floors name the next
+skyscapes 7.0.0, jaxedith 5.0.0, physicaloptix 5.0.0 and yippy 5.0.0 floors name the next
 releases of those libraries; they are pinned to their branches until PyPI carries them, and
 each pin is deleted once its release is published.
 
@@ -24,7 +24,7 @@ each pin is deleted once its release is published.
 | Runtime | hwoutils | 4.0.0 |
 | Runtime | optixstuff | 8.0.0 |
 | Runtime | orbix | 7.0.0 |
-| Runtime | skyscapes | 6.0.1 |
+| Runtime | skyscapes | 7.0.0 |
 | Dev | pre-commit | 3.5.0 |
 | Docs | sphinx | 7.2.6 |
 | Docs | myst-nb | 1.0.0 |
