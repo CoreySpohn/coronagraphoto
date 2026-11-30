@@ -13,11 +13,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from conftest import FlatContrast, make_path, with_instrument
+from conftest import FixedObserver, FlatContrast, make_path, with_instrument
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
 from optixstuff import ConstantThroughput
 from optixstuff.spectral import Band
+from orbix.observatory import GeocentricObserver
 from skyscapes.scene import FieldGalaxies, FieldSources, FlatStar, Planet, Scene
 
 import coronagraphoto as cp
@@ -25,6 +26,7 @@ import coronagraphoto as cp
 STAR_FLUX = 1e6
 HOST_PARALLAX_MAS = 100.0
 J2000 = Epoch(2451545.0)
+GEO = GeocentricObserver()
 BAND = Band(500.0, 600.0)
 # lambda/D at 550 nm over the 6 m circumscribed pupil, arcsec, and the 0.25
 # lambda/D detector step of ``make_path``.
@@ -79,7 +81,7 @@ def _points(east, north, flux):
 
 
 def _setup(roll_deg=0.0, time_d=0.0):
-    path = make_path(n=40, cube=True)
+    path = make_path(n=40, cube=True, observer=GEO)
     exposure = cp.build_exposure(
         (BAND,),
         epoch=J2000,
@@ -253,6 +255,55 @@ def test_centre_moves_like_a_point_source_across_two_epochs():
     )
 
 
+def test_galaxy_centres_are_seen_from_the_observatory_observer():
+    """Fails if the galaxy route places its centres from another observer.
+
+    Truth: a round zero-parallax galaxy (R_e = 0.015 arcsec) behind the 10 pc
+    host, rendered through observatories that differ only in their observer,
+    the geocentric one and one held 0.22 AU from the Earth. Its centroid moves
+    by ``scene.field_galaxy_offsets`` seen from each, a 16 mas (3.4 pixel)
+    displacement, to 0.12 pixel: twice the sub-cell phase error of the
+    undersampled cusp (see the two-epoch test); measured 0.014 pixel.
+    """
+    time_d = 100.0
+    exposure = cp.build_exposure(
+        (BAND,), epoch=J2000, instrument="imager", time_d=time_d
+    )
+    times = jnp.atleast_1d(time_d)
+
+    def galaxy_at(east, north):
+        return _scene(
+            FieldGalaxies.from_galaxies(
+                east_arcsec=[east],
+                north_arcsec=[north],
+                half_light_radius_arcsec=0.015,
+                parallax_mas=[0.0],
+                spectra=[FlatStar(1e-3)],
+            )
+        )
+
+    # Seen by the Earth at (0.015, 0) arcsec, inside the field after the host's
+    # ~0.1 arcsec parallax.
+    shift = np.asarray(galaxy_at(0.0, 0.0).field_galaxy_offsets(times, GEO))
+    scene = galaxy_at(*(np.array([0.015, 0.0]) - shift[:, 0, 0]))
+    earth = GEO.position_AU(J2000, times)[0]
+    displaced = FixedObserver(earth + jnp.array([0.05, 0.2, 0.08]))
+    centres, predicted = [], []
+    for observer in (GEO, displaced):
+        path = make_path(n=40, cube=True, observer=observer)
+        sampling = cp.build_sampling(path, exposure, scene=scene)
+        centre, _ = _moments(_field_image(scene, path, exposure, sampling)[0])
+        centres.append(centre)
+        predicted.append(
+            np.asarray(scene.field_galaxy_offsets(times, observer))[:, 0, 0]
+        )
+    east, north = predicted[1] - predicted[0]
+    # Rows run north and columns west at roll zero.
+    moved = np.array([north, -east]) / PIXEL
+    assert np.hypot(*moved) > 3.0
+    np.testing.assert_allclose(centres[1] - centres[0], moved, rtol=0, atol=0.12)
+
+
 def test_absent_or_padded_galaxies_leave_every_other_term_unchanged():
     """Fails if padded or absent galaxies alter an existing component.
 
@@ -349,7 +400,7 @@ def test_galaxies_need_a_scene_operator_and_the_aperture_reader_refuses_them():
     raises TypeError; the aperture record and its scene read do not model
     galaxy light, so both raise NotImplementedError naming the galaxies.
     """
-    path = make_path(n=40, cube=False)
+    path = make_path(n=40, cube=False, observer=GEO)
     exposure = cp.build_exposure((BAND,), epoch=J2000, instrument="imager", time_d=0.0)
     scene = _scene(_galaxies([0.0], [0.0], [1e-3], radius=0.01))
     sampling = cp.build_sampling(path, exposure, scene=scene)

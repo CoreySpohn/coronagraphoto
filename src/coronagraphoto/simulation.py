@@ -30,7 +30,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.epoch import Epoch
-from hwoutils.leaves import require_tree
+from hwoutils.leaves import is_traced, require_tree
 from hwoutils.numerics import COARSEST
 from hwoutils.precision import PrecisionError, like, precision_of
 from hwoutils.provenance import build_stamps, merge_stamps, qualify
@@ -418,16 +418,60 @@ def _planet_positions(system, time_d, ref):
     return ephemeris, like(system.positions(times, ephemeris=ephemeris), ref)
 
 
-def _galaxy_centres(system, time_d, ref, ephemeris):
+def _galaxy_centres(system, observer, time_d, ref, ephemeris):
     """Read the field galaxies' star-relative centres at one time, ``(2, G)``."""
     times = jnp.atleast_1d(time_d)
-    return like(system.field_galaxy_offsets(times, ephemeris=ephemeris)[:, :, 0], ref)
+    centres = system.field_galaxy_offsets(times, observer, ephemeris=ephemeris)
+    return like(centres[:, :, 0], ref)
 
 
-def _field_offsets(system, time_d, ref, ephemeris):
+def _field_offsets(system, observer, time_d, ref, ephemeris):
     """Read the field sources' star-relative offsets with the shared ephemeris."""
     times = jnp.atleast_1d(time_d)
-    return like(system.field_offsets(times, ephemeris=ephemeris), ref)
+    return like(system.field_offsets(times, observer, ephemeris=ephemeris), ref)
+
+
+def _require_covered(observer, scene, time_d):
+    """Refuse event times outside the observer's trajectory, on the host.
+
+    The observer's position there is NaN (a tabulated trajectory), so the field
+    light would be NaN and the support flags would not say so. Traced times are
+    left to the caller, who checks them before the trace.
+
+    Raises:
+        ValueError: A concrete event time lies outside the trajectory, for a
+            scene with field sources or galaxies.
+    """
+    if observer is None or is_traced(time_d):
+        return
+    if scene.field_sources is None and scene.field_galaxies is None:
+        return
+    observer.require_covers(scene.epoch, time_d, "the event time on the scene epoch")
+
+
+def _scene_observer(scene, observatory):
+    """The observatory's observer, refused when the scene's field needs one.
+
+    Field sources and field galaxies move by parallax, which depends on where
+    the telescope is; planets, the star and the disks do not. A scene without a
+    field renders with any observer, None included.
+
+    Raises:
+        ValueError: The scene has field sources or galaxies and the observatory
+            states no observer.
+    """
+    observer = observatory.observer
+    if observer is None and (
+        scene.field_sources is not None or scene.field_galaxies is not None
+    ):
+        raise ValueError(
+            "the scene has field sources or field galaxies, whose parallax "
+            "depends on where the telescope is, but the observatory states no "
+            "observer; build the Observatory with observer=, for example "
+            "orbix.observatory.L2HaloObserver.from_default() for a telescope at "
+            "L2 or GeocentricObserver() for Earth-orbit data"
+        )
+    return observer
 
 
 def _covering_models(models, wavelength_nm, xp):
@@ -715,7 +759,8 @@ def field_source_support(
     The field-source counterpart of :func:`planet_source_support`, with the same
     component selection, band-centre read and caveats. Entry ``[w, f, t]`` is
     True where slot ``f`` of ``scene.field_sources`` is a real slot (``valid``)
-    and its star-relative offset at time ``t`` (``Scene.field_offsets``) lies
+    and its star-relative offset at time ``t`` (``Scene.field_offsets`` seen from
+    ``observatory.observer``) lies
     inside the source domain of the component the renderer selects for band
     ``w``. A field source outside the domain is rendered as zero light, which
     is normal for a star far from the host; this function reports which slots
@@ -736,17 +781,21 @@ def field_source_support(
     Raises:
         NotImplementedError: The exposure has an explicit pointing offset.
         ValueError: A band center falls outside every multiband component the
-            renderer holds for the quadrature, or the instrument is not named
-            in the observatory.
+            renderer holds for the quadrature, the instrument is not named
+            in the observatory, or the scene has field sources and the
+            observatory states no observer or one whose trajectory misses the
+            event time.
         StampMismatchError: The sampling was built for other hardware.
     """
     field = scene.field_sources
+    observer = _scene_observer(scene, observatory)
 
     def read(time_d, centers):
         times = jnp.atleast_1d(time_d)
         if field is None:
             return jnp.zeros((2, 0, times.size), centers.dtype)
-        return _field_offsets(scene, times, centers, scene.ephemeris(times))
+        _require_covered(observer, scene, times)
+        return _field_offsets(scene, observer, times, centers, scene.ephemeris(times))
 
     support = _source_support(scene, observatory, exposure, sampling, read)
     if field is None:
@@ -841,6 +890,7 @@ def _real_nodes(quadrature):
 def _render(
     scene,
     sel,
+    observer,
     coro,
     pointing,
     time_d,
@@ -890,13 +940,17 @@ def _render(
         if scene.field_sources is not None:
             if ephemeris is None:
                 ephemeris = scene.ephemeris(jnp.atleast_1d(time_d))
-            offsets.append(_field_offsets(scene, time_d, centers, ephemeris)[:, :, 0])
+            offsets.append(
+                _field_offsets(scene, observer, time_d, centers, ephemeris)[:, :, 0]
+            )
         if offsets:
             positions = jnp.concatenate(offsets, axis=1)
         if scene.field_galaxies is not None:
             if ephemeris is None:
                 ephemeris = scene.ephemeris(jnp.atleast_1d(time_d))
-            galaxy_centres = _galaxy_centres(scene, time_d, centers, ephemeris)
+            galaxy_centres = _galaxy_centres(
+                scene, observer, time_d, centers, ephemeris
+            )
 
     node = _node_function(
         models,
@@ -1026,6 +1080,7 @@ def _run(
     sampling,
     kind,
     *,
+    observer=None,
     companions_and_field=True,
     uniform_sky=False,
     image_offset=True,
@@ -1034,7 +1089,9 @@ def _run(
     """Run the shared program for one scene, selected instrument and event.
 
     ``clocks`` is the pair ``(time_d, speckle_time_d)`` stated on the scene's
-    epoch and on the speckle field's epoch. The compiled stage receives leaves
+    epoch and on the speckle field's epoch. ``observer`` is the observatory's
+    trajectory, which places the field sources and galaxies (see
+    :func:`_scene_observer`). The compiled stage receives leaves
     and structure only, never the event or the sampling object.
     ``companions_and_field`` and ``image_offset`` are as in :func:`_render`.
 
@@ -1046,6 +1103,7 @@ def _run(
     values, static, speckle = _render(
         scene,
         sel,
+        observer,
         coro,
         exposure.pointing,
         *clocks,
@@ -1422,7 +1480,9 @@ def photon_rates(
     the scene's ``field_sources`` and ``field_galaxies``, zero without them.
 
     The scene is read at ``exposure.on_epoch(scene.epoch).time_d`` and the
-    speckle field at the event stated on the field's own epoch.
+    speckle field at the event stated on the field's own epoch. Field sources
+    and field galaxies are placed as seen from ``observatory.observer``, which a
+    scene with either requires.
 
     The coronagraph renders only what its data hold. ``supported`` of shape
     (W, ny, nx) is False at a detector pixel whose footprint, with the reach of
@@ -1466,12 +1526,16 @@ def photon_rates(
         NotImplementedError: The exposure has an explicit pointing offset, or a
             hardware image offset meets resolved field galaxies or a disk
             render that takes no shift.
-        ValueError: The event bands differ from the sampling bands, or the
-            instrument is not named in the observatory.
+        ValueError: The event bands differ from the sampling bands, the
+            instrument is not named in the observatory, or the scene has field
+            sources or galaxies and the observatory states no observer or an
+            observer whose trajectory misses the event time.
         StampMismatchError: The sampling was built for other hardware.
         PrecisionError: A float32 event time would lose an epoch difference.
     """
+    observer = _scene_observer(scene, observatory)
     sel, coro, *clocks = _host_stage(scene, observatory, exposure, sampling)
+    _require_covered(observer, scene, clocks[0])
     return _run(
         scene,
         sel,
@@ -1480,6 +1544,7 @@ def photon_rates(
         clocks,
         sampling,
         "photons",
+        observer=observer,
         static_beyond_speckle=static_beyond_speckle,
     )
 
@@ -1536,12 +1601,16 @@ def expected(
 
     Raises:
         NotImplementedError: The exposure has an explicit pointing offset.
-        ValueError: The event bands differ from the sampling bands, or the
-            instrument is not named in the observatory.
+        ValueError: The event bands differ from the sampling bands, the
+            instrument is not named in the observatory, or the scene has field
+            sources or galaxies and the observatory states no observer or an
+            observer whose trajectory misses the event time.
         StampMismatchError: The sampling was built for other hardware.
         PrecisionError: A float32 event time would lose an epoch difference.
     """
+    observer = _scene_observer(scene, observatory)
     sel, coro, *clocks = _host_stage(scene, observatory, exposure, sampling)
+    _require_covered(observer, scene, clocks[0])
     return _run(
         scene,
         sel,
@@ -1550,6 +1619,7 @@ def expected(
         clocks,
         sampling,
         "electrons",
+        observer=observer,
         static_beyond_speckle=static_beyond_speckle,
     )
 
@@ -1586,8 +1656,10 @@ def observe(
     Raises:
         NotImplementedError: The exposure has an explicit pointing offset.
         ValueError: The exposure has no frame plan, the event bands differ from
-            the sampling bands, or the instrument is not named in the
-            observatory.
+            the sampling bands, the instrument is not named in the
+            observatory, or the scene has field sources or galaxies and the
+            observatory states no observer or one whose trajectory misses the
+            event time.
         StampMismatchError: The sampling was built for other hardware.
     """
     _require_on_axis(exposure)
