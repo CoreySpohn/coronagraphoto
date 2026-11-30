@@ -14,7 +14,7 @@ import pytest
 from conftest import FlatContrast, GaussianCoronagraph, make_path, with_instrument
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
-from optixstuff import ConstantThroughput
+from optixstuff import ConstantThroughput, SourcePSFs
 from optixstuff.spectral import Band
 from skyscapes.scene import FieldSources, FlatStar, Planet, Scene
 
@@ -137,7 +137,7 @@ def test_field_rate_is_flux_times_area_bandwidth_and_source_fraction():
     total = float(jnp.sum(weights * rates.field_sources))
     truth = flux * 40.0 * 0.4 * 100.0 * 0.3
     assert total == pytest.approx(
-        truth, rel=roundoff(1, n_ops=64, dtype=rates.field_sources.dtype)
+        truth, rel=float(roundoff(1, n_ops=64, dtype=rates.field_sources.dtype))
     )
     doubled = eqx.tree_at(
         lambda s: s.field_sources.spectrum.flux_scale, scene, jnp.asarray([2.0])
@@ -336,3 +336,101 @@ def test_a_hardware_image_offset_moves_a_field_source_with_the_planet():
         atol=roundoff(before.max(), n_ops=64, dtype=before.dtype),
     )
     assert np.abs(after - before).max() > 0.1 * before.max()
+
+
+class _BoundedGaussian(GaussianCoronagraph):
+    """Gaussian PSFs whose source domain is the native square grid."""
+
+    def _native_source_psfs(self, x_lod, y_lod):
+        psfs = super()._native_source_psfs(x_lod, y_lod)
+        half = self.grid.shape[0] * self.grid.step / 2
+        return SourcePSFs(
+            psfs.image, (jnp.abs(x_lod) <= half) & (jnp.abs(y_lod) <= half)
+        )
+
+
+@vv.case("field-sources", "code-verification")
+def test_field_source_support_reports_slots_outside_the_source_domain():
+    """Fails if a field source outside the source domain is not reported.
+
+    Truth: the bounded Gaussian tables admit sources within +-5 lambda/D (40
+    cells of 0.25), about +-0.095 arcsec at 550 nm for the 6 m pupil. A slot
+    on the planet's offset reads the planet's own flag (True), a slot 0.5
+    arcsec out reads False and renders no light, and a padded slot reads
+    False. A scene without field
+    sources gives F = 0. Boolean flags and an exact zero; no tolerance.
+    """
+    path, exposure, sampling = _setup(roll_deg=23.0)
+    path = with_instrument(path, coronagraph=_BoundedGaussian(40, 0.25))
+    east, north = _planet_position()
+    field = _field([east, 0.5], [north, 0.0], [PLANET_FLUX] * 2, capacity=3)
+    scene = _scene(field)
+    support = cp.field_source_support(scene, path, exposure, sampling=sampling)
+    planet = cp.planet_source_support(scene, path, exposure, sampling=sampling)
+    assert support.shape == (1, 3, 1) and support.dtype == bool
+    np.testing.assert_array_equal(support[:, 0], planet[:, 0])
+    np.testing.assert_array_equal(support[0, :, 0], [True, False, False])
+    outside = _scene(_field([0.5], [0.0], [PLANET_FLUX]))
+    rates = cp.photon_rates(outside, path, exposure, sampling=sampling)
+    np.testing.assert_array_equal(rates.field_sources, 0.0)
+    bare = cp.field_source_support(_scene(), path, exposure, sampling=sampling)
+    assert bare.shape == (1, 0, 1)
+
+
+def test_aperture_route_refuses_lit_field_sources_and_reads_padded_ones():
+    """Fails if the aperture record or its scene read drops field light silently.
+
+    Truth: the record and ``scene_aperture_rates`` do not model field light, so
+    a lit field source is refused by both, naming the component. A field whose
+    only slot is padded carries no light: its record equals the record of the
+    scene without field sources, bitwise, and the scene read runs. No
+    tolerance.
+    """
+    path, exposure, sampling = _setup()
+    response = cp.aperture_response(
+        path.select("imager"),
+        sampling.quadrature,
+        n_separations=3,
+        n_angles=2,
+        max_separation_arcsec=0.06,
+    )
+    lit = _scene(_field([0.03], [0.01], [PLANET_FLUX]))
+    with pytest.raises(NotImplementedError, match=r"aperture_record.*field_sources"):
+        cp.aperture_record(lit, path, exposure, response, sampling=sampling)
+    bare = cp.aperture_record(_scene(), path, exposure, response, sampling=sampling)
+    with pytest.raises(NotImplementedError, match=r"scene_aperture_rates.*field_sour"):
+        cp.scene_aperture_rates(bare, lit, jnp.zeros(1))
+    padded = _field([0.03], [0.01], [PLANET_FLUX])
+    padded = _scene(eqx.tree_at(lambda f: f.valid, padded, jnp.zeros(1, bool)))
+    record = cp.aperture_record(padded, path, exposure, response, sampling=sampling)
+    for name in ("planet_response", "star_leakage", "uniform_sky", "exozodi"):
+        np.testing.assert_array_equal(getattr(record, name), getattr(bare, name))
+    cp.scene_aperture_rates(record, padded, jnp.zeros(1))
+
+
+def test_a_traced_field_mask_counts_as_lit_on_the_aperture_route():
+    """Fails if a field mask traced under jit is read as padded, or concretized.
+
+    Truth: under ``jax.jit`` the slot mask is a tracer, so the aperture record cannot
+    know the slot is padded and must refuse it as lit (NotImplementedError naming
+    the component), not raise a concretization error. No tolerance.
+    """
+    path, exposure, sampling = _setup()
+    response = cp.aperture_response(
+        path.select("imager"),
+        sampling.quadrature,
+        n_separations=3,
+        n_angles=2,
+        max_separation_arcsec=0.06,
+    )
+    scene = _scene(_field([0.03], [0.01], [PLANET_FLUX]))
+
+    @jax.jit
+    def build(valid):
+        traced = eqx.tree_at(lambda s: s.field_sources.valid, scene, valid)
+        return cp.aperture_record(
+            traced, path, exposure, response, sampling=sampling
+        ).star_leakage
+
+    with pytest.raises(NotImplementedError, match="field_sources"):
+        build(jnp.zeros(1, bool))

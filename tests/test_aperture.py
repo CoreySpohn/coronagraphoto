@@ -274,6 +274,68 @@ def test_background_lattice_matches_image_sums(sloped):
     assert np.all(abs(first / second - 1) > 0.05)
 
 
+_RECORD_TABLES = (
+    "planet_response",
+    "star",
+    "star_leakage",
+    "uniform_sky",
+    "exozodi",
+    "n_pix",
+    "unsupported",
+    "planet_unsupported",
+    "thermal",
+)
+
+
+@vv.case("aperture-photon-budget", "code-verification")
+def test_image_offset_keeps_the_record_and_the_planet_co_registered(sloped):
+    """Fails if the record shifts its backgrounds but not its planet table.
+
+    A detector registration of +3 pixels along x moves the planet and every
+    background by the same pixels, so nothing moves under the aperture. Truth
+    (a): the record built with the offset equals the record built without it,
+    bitwise in every table (the record is defined in the unshifted frame, so
+    the two builds run one program on the same values). Truth (b): the shifted
+    image itself. The star leakage summed under the rule's weights at the
+    planet's shifted detector position equals the record's read at the
+    planet's sky offset; the leakage slopes by 1.5 percent per pixel, so a
+    background left one offset away from the planet misses by about 4
+    percent. Basis for (b): spike. The 0.3 lambda/D pixels resample the
+    0.25 lambda/D tables, so a 3-pixel shift is 3.6 table cells, not a whole
+    cell, and the shifted image differs from a translation by its
+    reconstruction error: measured 7.4e-4 relative in both lanes. The
+    tolerance 2e-3 is 20 times below the misregistration it must catch.
+    """
+    scene, observatory, exposure, sampling, response, record = sloped
+    pitch = float(_sel(observatory).detector.pixel_scale_arcsec)
+    detector = eqx.tree_at(
+        lambda d: d.registration_mas,
+        _sel(observatory).detector,
+        jnp.array([3.0 * pitch * 1e3, 0.0]),
+        is_leaf=lambda x: x is None,
+    )
+    moved = with_instrument(observatory, detector=detector)
+    shifted = cp.aperture_record(scene, moved, exposure, response, sampling=sampling)
+    for name in _RECORD_TABLES:
+        np.testing.assert_array_equal(
+            getattr(shifted, name), getattr(record, name), err_msg=name
+        )
+
+    image = np.asarray(
+        cp.photon_rates(scene, moved, exposure, sampling=sampling).star_leakage
+    )
+    east, north = scene.positions(jnp.array([0.0]))[:2, 0, 0]
+    x, y = SkyOrientation(0.0).sky_to_detector(east, north)
+    weights = _image_weights(moved, float(x) + 3 * pitch, y)
+    assert weights.sum() > 0 and weights[:, :3].sum() == 0
+    truth = np.einsum("wqyx,yx->wq", image, weights)
+    read = cp.aperture_rates(shifted, east, north, contrast=1e-10, time_d=0.0)
+    # tol: algorithm, 2e-3 relative reconstruction error of a sub-cell shift
+    np.testing.assert_allclose(read.star_leakage, truth, rtol=2e-3, atol=0)
+    beside = np.einsum("wqyx,yx->wq", image, _image_weights(moved, x, y))
+    assert np.all(abs(beside / truth - 1) > 0.02)
+
+
 @vv.case("aperture-photon-budget", "code-verification")
 def test_planet_table_matches_image_sums(sloped):
     """Fails if the planet table loses the star spectrum, gain or a PSF factor.

@@ -343,13 +343,30 @@ def test_galaxy_values_do_not_retrace():
 
 
 def test_galaxies_need_a_scene_operator_and_the_aperture_reader_refuses_them():
-    """Fails if a galaxy is silently dropped by a path that cannot render it."""
+    """Fails if a galaxy is silently dropped by a path that cannot render it.
+
+    Truth: an imaging-only coronagraph has no scene render, so the image path
+    raises TypeError; the aperture record and its scene read do not model
+    galaxy light, so both raise NotImplementedError naming the galaxies.
+    """
     path = make_path(n=40, cube=False)
     exposure = cp.build_exposure((BAND,), epoch=J2000, instrument="imager", time_d=0.0)
     scene = _scene(_galaxies([0.0], [0.0], [1e-3], radius=0.01))
     sampling = cp.build_sampling(path, exposure, scene=scene)
     with pytest.raises(TypeError, match="AbstractSceneCoronagraph"):
         cp.photon_rates(scene, path, exposure, sampling=sampling)
+    response = cp.aperture_response(
+        path.select("imager"),
+        sampling.quadrature,
+        n_separations=3,
+        n_angles=2,
+        max_separation_arcsec=0.06,
+    )
+    with pytest.raises(NotImplementedError, match=r"aperture_record.*field_galaxies"):
+        cp.aperture_record(scene, path, exposure, response, sampling=sampling)
+    record = cp.aperture_record(_scene(), path, exposure, response, sampling=sampling)
+    with pytest.raises(NotImplementedError, match="field_galaxies"):
+        cp.scene_aperture_rates(record, scene, jnp.zeros(1))
 
 
 def test_galaxies_with_a_hardware_image_offset_are_refused():

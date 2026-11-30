@@ -885,6 +885,26 @@ def _lattice(maps, kernels, radius_pix):
     return jnp.stack(bands, axis=1)
 
 
+def _refuse_field_light(scene, reader):
+    """Refuse a scene whose field point sources or galaxies carry light.
+
+    The aperture route models the star, the planets, the zodi and the disk only,
+    so it would drop the field light. A component whose slots are all padded
+    (``valid`` False) carries none and is read; a traced ``valid`` counts as lit.
+    """
+    lit = [
+        name
+        for name in ("field_sources", "field_galaxies")
+        if (component := getattr(scene, name)) is not None
+        and (is_traced(component.valid) or bool(np.any(np.asarray(component.valid))))
+    ]
+    if lit:
+        raise NotImplementedError(
+            f"{reader} does not model the scene's {' and '.join(lit)}, so it would "
+            "drop their light; read the scene's images with photon_rates or expected"
+        )
+
+
 def aperture_record(
     scene: Scene,
     observatory: Observatory,
@@ -911,6 +931,17 @@ def aperture_record(
     collecting area, independent of the star. A planet enters the read as an
     east offset, a north offset and a photon flux density, or a contrast
     hypothesis relative to the stellar photon flux density stored at build.
+
+    The record is defined in the unshifted detector frame, as the planet table
+    is: a hardware image offset (``image_offset_mas`` on an element or
+    ``registration_mas`` on the detector) moves the planet and every background
+    by the same pixels, so the backgrounds are rendered without it and each
+    aperture is read where the planet's own image is. The detector edge is the
+    exception: the record flags an aperture that leaves the unshifted image, so
+    within the offset of the edge its flag can differ from the shifted image's.
+    A scene whose field point sources or field
+    galaxies carry light is refused, because the record does not model them
+    and would drop their light.
 
     ``response`` must have been built for this instrument and for
     ``sampling.quadrature``. A static stage first compares the response's build
@@ -964,11 +995,13 @@ def aperture_record(
         exposure's quadrature, ready to read with :func:`aperture_rates`.
 
     Raises:
-        NotImplementedError: The exposure has an explicit pointing offset.
+        NotImplementedError: The exposure has an explicit pointing offset, or the
+            scene has lit field point sources or field galaxies.
         StampMismatchError: The response or the sampling was built for other
             hardware, or a cached read of a coronagraph is stale.
         ValueError: The response does not match the instrument or quadrature.
     """
+    _refuse_field_light(scene, "aperture_record")
     sel, coro, time_d, speckle_time_d = _host_stage(
         scene, observatory, exposure, sampling
     )
@@ -985,8 +1018,11 @@ def aperture_record(
         (time_d, speckle_time_d),
         sampling,
         "photons",
-        planets=False,
+        companions_and_field=False,
         uniform_sky=True,
+        # The record is defined in the unshifted detector frame, as the planet
+        # table is: an image offset moves the planet and its backgrounds alike.
+        image_offset=False,
     )
     maps = jnp.stack(
         [getattr(images, name) for name in ("star_leakage", "local_zodi", "exozodi")],
@@ -1383,7 +1419,8 @@ def scene_aperture_rates(
     ``supported`` has shape ``(W, K, T)``: False where the read is outside what
     the coronagraph data hold (see :func:`aperture_rates`), with zero fields.
     A scene with a batch of systems is not read; map this function over them. A
-    scene with field sources is refused: this reader does not model their light.
+    scene whose field point sources or field galaxies carry light (any ``valid``
+    slot) raises NotImplementedError: this reader does not model their light.
 
     Args:
         record: The aperture record built for the scene's target.
@@ -1412,12 +1449,7 @@ def scene_aperture_rates(
         raise ValueError("time_d must have shape (T,)")
     if scene.batch_shape:
         raise ValueError("scene_aperture_rates reads one system; vmap it over a batch")
-    if scene.field_sources is not None or scene.field_galaxies is not None:
-        raise NotImplementedError(
-            "the aperture reader does not model field sources or galaxies, so it "
-            "would drop their light; read the scene's images with photon_rates or "
-            "expected"
-        )
+    _refuse_field_light(scene, "scene_aperture_rates")
     if scene.epoch != record.epoch:
         raise ValueError(
             "the scene's epoch differs from the epoch the record's clock counts "

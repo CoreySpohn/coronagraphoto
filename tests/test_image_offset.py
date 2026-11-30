@@ -5,6 +5,7 @@ does not turn with the roll and one value serves every product and node.
 """
 
 import equinox as eqx
+import ineedvalidation as vv
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -54,6 +55,7 @@ def _with_element_offset(path, offset_mas):
     )
 
 
+@vv.seam("optixstuff", "coronagraphoto")
 @pytest.mark.parametrize("roll_deg", [0.0, 40.0])
 def test_element_offset_rolls_the_planet_by_whole_pixels(roll_deg):
     """Fails on a wrong sign, unit or axis, or an offset that turns with the roll.
@@ -84,6 +86,7 @@ def test_element_offset_rolls_the_planet_by_whole_pixels(roll_deg):
     assert np.abs(moved - base).max() > 0.1 * base.max()
 
 
+@vv.seam("optixstuff", "coronagraphoto")
 def test_detector_registration_adds_to_the_element_offset():
     """Fails if the detector owner is not summed with the element owner.
 
