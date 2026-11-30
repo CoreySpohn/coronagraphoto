@@ -109,8 +109,9 @@ with field sources or field galaxies when it is None.
 - Use `L2HaloObserver.from_default()` for a telescope at L2 and `GeocentricObserver()` for
   data taken from Earth orbit, whose positions include the barycentric offset of the Sun.
 - For a scene with a field, a concrete event time outside a tabulated observer raises
-  `ValueError`, but a traced event time is not checked. Check it on the host with
-  `observer.require_covers(scene.epoch, time_d, what)` before tracing.
+  `ValueError`, but a traced event time or a traced observer is not checked. Check the
+  time on the host with `observer.require_covers(scene.epoch, time_d, what)` before
+  tracing.
 
 ```python
 import dataclasses

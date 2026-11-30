@@ -419,6 +419,41 @@ def test_an_event_outside_the_observer_table_is_refused():
             read(scene, path, exposure, sampling=sampling)
 
 
+def test_a_traced_observer_table_renders_a_concrete_event():
+    """Fails if a traced observer table reaches the host coverage check.
+
+    Truth: under ``eqx.filter_jit`` with the observatory as the argument and the
+    exposure closed over, the observer's table is traced while the event time
+    stays concrete. The table cannot be read on the host, so the coverage check
+    is skipped (as for a traced time) and the render matches the eager one, to
+    32 rounding operations on the field peak (the compiled and eager reductions
+    are ordered differently).
+    """
+    nodes = jnp.arange(-100.0, 101.0, 5.0)
+    table = PrecomputedObserver(nodes, GEO.position_AU(J2000, nodes), epoch=J2000)
+    path = make_path(n=40, observer=table)
+    scene = _scene(_field([0.02], [0.02], [1e-3]))
+    exposure = cp.build_exposure(
+        (Band(500.0, 600.0),), epoch=J2000, instrument="imager", time_d=0.0
+    )
+    sampling = cp.build_sampling(path, exposure, scene=scene)
+
+    def field(observatory):
+        return cp.photon_rates(
+            scene, observatory, exposure, sampling=sampling
+        ).field_sources
+
+    eager = field(path)
+    peak = float(jnp.max(jnp.abs(eager)))
+    assert peak > 0
+    np.testing.assert_allclose(
+        np.asarray(eqx.filter_jit(field)(path)),
+        np.asarray(eager),
+        rtol=0,
+        atol=roundoff(peak, n_ops=32, dtype=eager.dtype),
+    )
+
+
 def test_a_hardware_image_offset_moves_a_field_source_with_the_planet():
     """Fails if field sources miss the shift the planets receive.
 
