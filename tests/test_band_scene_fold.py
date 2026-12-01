@@ -9,7 +9,6 @@ Regenerate one lane's images by running ``test_expected_images_match_stored``
 under that lane with ``CORONAGRAPHOTO_REGEN_GOLDEN=1``.
 """
 
-import os
 import warnings
 from dataclasses import replace
 from pathlib import Path
@@ -28,7 +27,7 @@ from conftest import (
     with_instrument,
     with_zodi,
 )
-from hwoutils.testing import ulps
+from hwoutils.testing import PeakUlps, stored_reference, ulps
 from optixstuff import MultiBandCoronagraph
 from optixstuff.coronagraph import SceneRender
 from optixstuff.grids import Frame, Image, Measure, PixelGrid
@@ -229,7 +228,8 @@ def test_expected_images_match_stored(tmp_path, precision):
     """Fails if the band render drifts from the stored per-node render.
 
     Each component is compared with the image stored from the per-node
-    renderer, to ``ulps(STORED_ULPS, peak)`` of that component's peak. Basis:
+    renderer, to ``STORED_ULPS`` rounding operations at that component's peak
+    (``hwoutils.testing.stored_reference``). Basis:
     the per-node and the folded render apply one linear operator to the same
     weighted sum, so only round-off of a reordered sum remains, plus the
     platform's own round-off in the stored images. The macOS maxima are 9.67e-16
@@ -237,21 +237,16 @@ def test_expected_images_match_stored(tmp_path, precision):
     the earlier bounds of 1e-14 and 5e-6, so the Linux difference is below
     those.
     """
-    lane = np.dtype(precision).name
     images = expected_images(tmp_path)
-    if os.environ.get("CORONAGRAPHOTO_REGEN_GOLDEN") == "1":
-        merged = dict(np.load(STORED)) if STORED.exists() else {}
-        merged.update({f"{lane}_{name}": images[name] for name in COMPONENTS})
-        STORED.parent.mkdir(exist_ok=True)
-        np.savez_compressed(STORED, **merged)
-    stored = np.load(STORED)
-    for name in COMPONENTS:
-        reference = stored[f"{lane}_{name}"]
-        assert images[name].dtype == reference.dtype
-        peak = np.max(np.abs(reference))
-        error = np.max(np.abs(images[name] - reference))
-        print(f"{lane} {name} max |difference| / peak = {error / peak:.3e}")
-        assert error <= ulps(STORED_ULPS, peak), name
+    ratios = stored_reference(
+        STORED,
+        precision,
+        {name: images[name] for name in COMPONENTS},
+        PeakUlps(STORED_ULPS),
+        "CORONAGRAPHOTO_REGEN_GOLDEN",
+    )
+    for name, ratio in ratios.items():
+        print(f"{np.dtype(precision).name} {name} difference = {ratio:.3e} bounds")
 
 
 def _per_node_electrons(directory, coronagraph=None, **problem):
