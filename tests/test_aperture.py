@@ -2548,3 +2548,29 @@ def test_concreteness_check_treats_numbers_and_arrays_as_concrete():
 
     jax.jit(probe)(array)
     assert seen == [False, False, False, False, False, True]
+
+
+def test_ring_sampler_compiles_once_for_every_ring_and_separation(caplog):
+    """Fails if a ring, a separation value or a ring count compiles the sampler again.
+
+    Truth: the ring sampler is traced on the ring's array shapes, so a response
+    on more rings and other separations, with the same sources per ring, reuses
+    the sampler programs of an earlier build and compiles none (an exact count,
+    read from the compile log after the first build has warmed its own).
+    """
+    observatory = _instrument(PlateauCoronagraph(40, 0.25))
+    scene = make_system(separation_arcsec=0.03)
+    _, sampling = _build(scene, observatory, _BANDS, field_lod=0.0)
+    selected = _sel(observatory)
+    cp.aperture_response(selected, sampling.quadrature, n_separations=3, n_angles=2)
+    with jax.log_compiles(True), caplog.at_level("WARNING"):
+        wide = cp.aperture_response(
+            selected,
+            sampling.quadrature,
+            n_separations=9,
+            n_angles=2,
+            max_separation_arcsec=0.05,
+        )
+        jax.block_until_ready(wide)
+    assert wide.throughput.shape[-1] == 9
+    assert not [r for r in caplog.records if "Compiling jit(_sample_ring)" in r.message]
