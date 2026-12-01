@@ -2,8 +2,8 @@
 # Each pins the sibling's release head; delete a pin once PyPI carries that version.
 hwoutils @ git+https://github.com/CoreySpohn/hwoutils@cc5c60a2db1b61dd89209aaec5bc6c872b1d9766
 orbix @ git+https://github.com/CoreySpohn/orbix@3af8cd9f5d2e567d11514a18872fc92164d06cad
-optixstuff @ git+https://github.com/CoreySpohn/optixstuff@c1bd898818c7715d1e929fdb6dd97b839c788973
-yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@b96ad39bba02a58d23bca6e45c2e18f6c129d842
+optixstuff @ git+https://github.com/CoreySpohn/optixstuff@8f028784608e4e267e5acf26942bbdd13929035e
+yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@dd08134c1bf7e4609e3ed05485c1d598fdbfa218
 skyscapes @ git+https://github.com/CoreySpohn/skyscapes@095f3443d48415e29af16ea801e11c92d1f6e053
 jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@826091359f7d3ddc352153a9e33c19bb0a8608c7
 physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@2f66b3f421d7a705a9c57d7c140f150b87f78d35

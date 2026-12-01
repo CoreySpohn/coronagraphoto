@@ -280,6 +280,7 @@ class _GaussianSceneOperator(eqx.Module):
 class GaussianSceneCoronagraph(GaussianCoronagraph, AbstractSceneCoronagraph):
     """Dense scene operator built from the same synthetic off-axis PSFs."""
 
+    scene_operator_achromatic = True
     operator: object
 
     def __init__(self, n=40, step=0.25, *, chromatic=False):

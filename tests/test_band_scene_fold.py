@@ -19,8 +19,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from conftest import (
+    GaussianSceneCoronagraph,
     GridPhysicalModel,
     Planet,
+    PlateauCoronagraph,
     make_path,
     make_system,
     with_instrument,
@@ -208,6 +210,8 @@ class TiltedSceneCoronagraph(SceneCoronagraph):
     curvature does not.
     """
 
+    scene_operator_achromatic = False
+
     def render_scene(self, scene, wavelength_nm, *, grid, shift_pix=None):
         """Render through the stored operators, scaled by the quadratic tilt."""
         rendered = super().render_scene(
@@ -325,6 +329,105 @@ def test_wavelength_dependent_operator_renders_every_node(
     change = np.max(np.abs(images["exozodi"] - flat)) / peak
     print(f"tilted - flat exozodi max |difference| / peak = {change:.3e}")
     assert change > 0.02
+
+
+class UndeclaredSceneCoronagraph(SceneCoronagraph):
+    """The flat operator of the stored problem, without the declaration."""
+
+    scene_operator_achromatic = False
+
+
+@pytest.mark.medium(reason="two 256 by 256 renders of twelve nodes")
+def test_undeclared_operator_renders_every_node(tmp_path, precision, operator_calls):
+    """Fails if an operator that does not declare itself achromatic is folded.
+
+    The operator here is the flat one, so the per-node render and the fold
+    agree; only the declaration differs, and the operator is applied per node.
+    """
+    base = band_scene_coronagraph(tmp_path)
+    undeclared = UndeclaredSceneCoronagraph(base, base.operators, base.scene_grid)
+    images = expected_images(tmp_path, undeclared)
+    assert operator_calls == []
+    reference = expected_images(tmp_path)
+    assert len(operator_calls) == 1
+    for name in COMPONENTS:
+        peak = np.max(np.abs(reference[name]))
+        error = np.max(np.abs(images[name] - reference[name]))
+        assert error <= TOLERANCE[np.dtype(precision).name] * peak, name
+
+
+def operator_ignores_wavelength(model, dtype):
+    """Whether tracing ``render_scene`` shows no operation reading the wavelength.
+
+    This is the oracle for the ``scene_operator_achromatic`` declaration. A model
+    that cannot be traced without a concrete wavelength counts as wavelength
+    dependent.
+    """
+    sources = model.scene_grid
+
+    def render(wavelength_nm, data):
+        image = Image(data, sources, (), Measure.integral(), "ph s^-1 nm^-1")
+        return model.render_scene(image, wavelength_nm, grid=model.grid)
+
+    try:
+        jaxpr = jax.make_jaxpr(render)(
+            jax.ShapeDtypeStruct((), dtype), jax.ShapeDtypeStruct(sources.shape, dtype)
+        ).jaxpr
+    except (TypeError, ValueError, NotImplementedError):
+        return False
+    wavelength = jaxpr.invars[0]
+    return wavelength not in jaxpr.outvars and not any(
+        wavelength in eqn.invars for eqn in jaxpr.eqns
+    )
+
+
+def _implementors(tmp_path):
+    """One instance of every scene coronagraph the stack and these tests build."""
+    base = band_scene_coronagraph(tmp_path)
+    operators = (base.operators, base.scene_grid)
+    return {
+        "yippy.SceneCoronagraph": base,
+        "undeclared": UndeclaredSceneCoronagraph(base, *operators),
+        "tilted": TiltedSceneCoronagraph(base, *operators),
+        "GaussianSceneCoronagraph": GaussianSceneCoronagraph(),
+        "PlateauCoronagraph": PlateauCoronagraph(),
+    }
+
+
+@pytest.mark.medium(reason="writes and opens one 128 by 128 product")
+def test_every_achromatic_declaration_is_honest(tmp_path, precision):
+    """Fails if a model declares its scene operator achromatic and reads the wavelength.
+
+    The declaration lets the simulation sum the scenes of a band before one
+    render, which is wrong for an operator that reads the wavelength. A model
+    that does not declare it is never checked, since the per-node render is
+    correct for any operator.
+    """
+    dtype = jnp.dtype(precision)
+    models = _implementors(tmp_path)
+    for name, model in models.items():
+        if model.scene_operator_achromatic:
+            assert operator_ignores_wavelength(model, dtype), name
+    assert models["yippy.SceneCoronagraph"].scene_operator_achromatic
+    assert operator_ignores_wavelength(models["undeclared"], dtype)
+    assert not operator_ignores_wavelength(models["tilted"], dtype)
+
+
+@pytest.mark.medium(reason="writes and opens one 128 by 128 product")
+def test_oracle_fails_a_wrong_declaration(tmp_path, precision):
+    """Fails if the oracle accepts an operator that reads the wavelength.
+
+    The tilted operator scales its image by a function of the wavelength; a
+    declaration of True on it is dishonest and the trace must show it.
+    """
+    base = band_scene_coronagraph(tmp_path)
+
+    class WrongTilt(TiltedSceneCoronagraph):
+        scene_operator_achromatic = True
+
+    wrong = WrongTilt(base, base.operators, base.scene_grid)
+    assert wrong.scene_operator_achromatic
+    assert not operator_ignores_wavelength(wrong, jnp.dtype(precision))
 
 
 # Two disjoint bands inside the detector's 500 to 600 nm quantum-efficiency table.

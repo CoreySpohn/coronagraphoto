@@ -180,7 +180,7 @@ def _node_rates(
     ``exozodi`` is zero and ``field_sources`` holds the point sources only. The
     caller sums those Images over the band's nodes and applies the operator
     once to the sum, which is the same result because the operator is linear
-    and the same at every node (see :func:`_operator_ignores_wavelength`).
+    and the same at every node (the model's ``scene_operator_achromatic``).
     """
     speckle = sel.speckle
     # A band average already includes the chromatic blur across its band.
@@ -925,37 +925,6 @@ def _real_nodes(quadrature):
     return jnp.asarray(bands), jnp.asarray(nodes), jnp.asarray(source)
 
 
-def _operator_ignores_wavelength(model, center_nm, detector_grid, dtype):
-    """Whether the model's scene operator is the same at every wavelength.
-
-    Traces ``render_scene`` with the wavelength as an argument and checks that
-    no operation reads it. A model whose operator reads the wavelength, or one
-    that cannot be traced without a concrete wavelength, is reported as
-    wavelength dependent, so its extended sources keep the per-node render.
-    ``center_nm`` is a host float and ``detector_grid`` a concrete detector
-    grid, so the probe is independent of the event.
-    """
-    sources = model.scene_grid
-    native = model.at_wavelength(center_nm).source_grid
-    scale_nm = model.scale_wavelength_nm(center_nm, center_nm)
-    out = _detector_pixels(detector_grid, scale_nm, native)
-
-    def render(wavelength_nm, data):
-        image = Image(data, sources, (), Measure.integral(), "ph s^-1 nm^-1")
-        return model.render_scene(image, wavelength_nm, grid=out)
-
-    abstract = jax.ShapeDtypeStruct((), dtype)
-    flux = jax.ShapeDtypeStruct(sources.shape, dtype)
-    try:
-        jaxpr = jax.make_jaxpr(render)(abstract, flux).jaxpr
-    except (TypeError, ValueError, NotImplementedError):
-        return False
-    wavelength = jaxpr.invars[0]
-    return wavelength not in jaxpr.outvars and not any(
-        wavelength in eqn.invars for eqn in jaxpr.eqns
-    )
-
-
 def _apply_scene_operator(total, model, center, grid, shift_pix):
     """Pass a band's summed scene electrons through the operator, once.
 
@@ -1047,22 +1016,15 @@ def _render(
 
     # A band-averaged product places the disk and galaxies through one fixed
     # operator, so their flux is summed over a band's nodes (with the node
-    # weights and yield) and the operator applied once. A wavelength-dependent
-    # operator, and photon rates, which keep their nodes, render per node.
+    # weights and yield) and the operator applied once. An operator that does
+    # not declare itself achromatic, and photon rates, which keep their nodes,
+    # render per node.
     owners = (0,) * len(quadrature.bands) if band_branches is None else band_branches
-    probes = {}
-    for band_index, owner in enumerate(owners):
-        probes.setdefault(owner, quadrature.bands[band_index].center_nm)
     fold = (
         kind == "electrons"
         and coro.band_averaged
         and (scene.disk is not None or galaxy_centres is not None)
-        and all(
-            _operator_ignores_wavelength(
-                models[owner], center_nm, _detector_grid(sel, None), centers.dtype
-            )
-            for owner, center_nm in probes.items()
-        )
+        and all(models[owner].scene_operator_achromatic for owner in set(owners))
     )
     node = _node_function(
         models,
