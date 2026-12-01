@@ -38,6 +38,7 @@ import jax.numpy as jnp
 import numpy as np
 from hwoutils.epoch import Epoch
 from hwoutils.leaves import as_float_leaf, is_concrete, is_traced
+from hwoutils.model_paths import resolve
 from hwoutils.numerics import COARSEST, eps
 from hwoutils.precision import like, precision_of
 from hwoutils.provenance import (
@@ -48,6 +49,7 @@ from hwoutils.provenance import (
     prefix_stamps,
     qualify,
     require_stamps,
+    stamp_tree,
 )
 from jax.typing import ArrayLike
 from jaxtyping import Array
@@ -958,7 +960,10 @@ def aperture_record(
     the selected configuration's speckle field, warm emission and flux scale.
     From the event: ``exposure.time_d`` and ``exposure.pointing.roll_deg``. From
     the sampling: its own reads. ``built_at`` holds the response's and the
-    sampling's stamps under those prefixes. A coronagraph that defines
+    sampling's stamps under those prefixes, and under ``scene`` one digest of
+    the leaves of each scene path above (``scene.star``, ``scene.dynamics.frame``
+    and so on; ``unknown`` when built under a trace), which
+    :func:`check_record` compares at the read. A coronagraph that defines
     ``require_fresh_calibration`` is asked, once on the host, about the cached
     readers the record uses (``uniform_sky_map``).
 
@@ -1058,23 +1063,7 @@ def aperture_record(
     reads = tuple(
         dict.fromkeys(
             (
-                *qualify(
-                    "scene",
-                    (
-                        "star",
-                        "dynamics.frame",
-                        *(() if scene.local_zodi is None else ("local_zodi",)),
-                        *(
-                            ()
-                            if scene.disk is None
-                            else (
-                                "disk",
-                                "midplane_inc_deg",
-                                "midplane_position_angle_deg",
-                            )
-                        ),
-                    ),
-                ),
+                *qualify("scene", _scene_reads(scene)),
                 *response.reads,
                 *qualify(
                     "observatory",
@@ -1094,6 +1083,7 @@ def aperture_record(
     built_at = merge_stamps(
         prefix_stamps("response", response.built_at),
         prefix_stamps("sampling", sampling.built_at),
+        prefix_stamps("scene", _scene_stamps(scene)),
         build_stamps(
             producer="coronagraphoto.aperture_record", producer_version=__version__
         ),
@@ -1119,6 +1109,89 @@ def aperture_record(
         reads,
         _separation_limit_words=response._separation_limit_words,
         built_at=built_at,
+    )
+
+
+# Scene paths a record freezes, each with the scene field that must be set for
+# the record to read it (None: always read). One tuple gives both the record's
+# ``reads`` and its scene stamps.
+_SCENE_PATHS = (
+    ("star", None),
+    ("dynamics.frame", None),
+    ("local_zodi", "local_zodi"),
+    ("disk", "disk"),
+    ("midplane_inc_deg", "disk"),
+    ("midplane_position_angle_deg", "disk"),
+)
+
+
+def _scene_reads(scene):
+    """The scene paths the record reads: the star, the frame, and any zodi or disk."""
+    return tuple(
+        path
+        for path, needs in _SCENE_PATHS
+        if needs is None or getattr(scene, needs) is not None
+    )
+
+
+def _scene_stamps(scene) -> Stamps:
+    """One digest per frozen scene path, sorted by path.
+
+    A path the scene does not read (no local zodi, no disk) is digested as an
+    empty tree, so a scene that gains one differs from the record. A digest is
+    ``UNKNOWN`` when a leaf under it is traced.
+    """
+    read = _scene_reads(scene)
+    return tuple(
+        sorted(
+            (
+                path,
+                stamp_tree(resolve(scene, path) if path in read else None, label=path),
+            )
+            for path, _ in _SCENE_PATHS
+        )
+    )
+
+
+def check_record(record: ApertureRecord, scene: Scene) -> tuple[str, ...]:
+    """Refuse a scene that is not the one a record was built from.
+
+    The record froze the scene's star, ``dynamics.frame``, local zodi, disk and
+    the two midplane angles (``record.reads`` names them) and stamped a digest
+    of each at the build. This compares the epoch, then recomputes the digests
+    on ``scene`` and compares them bit for bit, so a scene rebuilt from the same
+    inputs passes and a changed listed value is refused with the path named. The
+    planets and their orbits are not compared: they are what the read varies.
+
+    A digest needs concrete leaves, so under ``jax.jit`` or ``jax.vmap`` a
+    traced scene (or a record built under a trace, or built before the stamps
+    existed) is reported instead of refused: call this on the host before a
+    traced program, as with :func:`check_response`.
+
+    Args:
+        record: The aperture record to read.
+        scene: The scene it will be read with.
+
+    Returns:
+        The scene labels that could not be verified, sorted, for example
+        ``"scene.star"``.
+
+    Raises:
+        ValueError: The scene's epoch differs from the record's.
+        StampMismatchError: A frozen scene path differs; the message names it.
+    """
+    if scene.epoch != record.epoch:
+        raise ValueError(
+            "the scene's epoch differs from the epoch the record's clock counts "
+            f"from ({scene.epoch!r} vs {record.epoch!r}); rebuild the record"
+        )
+    current = prefix_stamps("scene", _scene_stamps(scene))
+    built = tuple((k, v) for k, v in record.built_at if k.startswith("scene."))
+    return require_stamps(
+        built,
+        current,
+        what="aperture record (stale for this scene)",
+        labels=[label for label, _ in current],
     )
 
 
@@ -1391,8 +1464,10 @@ def scene_aperture_rates(
     times: positions come from ``scene.positions(time_d)`` and each planet's
     photon flux density from ``Sources.planets`` on the record's quadrature
     and resolution. No division by the stellar flux enters the planet read.
-    Nothing is rebuilt. The scene should be the one the record was built from
-    (``record.reads`` lists what the record holds fixed).
+    Nothing is rebuilt. The scene must be the one the record was built from:
+    :func:`check_record` compares the paths the record froze (``record.reads``
+    lists them) and raises naming a stale one; under a trace it cannot refuse by
+    value, so call it on the host first.
 
     ``time_d`` has shape ``(T,)``, days from the scene's epoch, which must equal
     the record's epoch (a different epoch is refused, not reinterpreted);
@@ -1420,6 +1495,13 @@ def scene_aperture_rates(
     Returns:
         The rates of every planet at every time in photons/s/nm, with the
         shapes given above.
+
+    Raises:
+        ValueError: ``time_d`` is not one-dimensional, the scene holds a batch of
+            systems, or the scene's epoch differs from the record's.
+        NotImplementedError: The scene's field light is not modeled.
+        StampMismatchError: A scene path the record froze has changed (see
+            :func:`check_record`).
     """
     # The scene owns its sample origin and must subtract it from host dates
     # before they reach JAX. Lists of traced dates instead follow JAX promotion.
@@ -1437,11 +1519,7 @@ def scene_aperture_rates(
     if scene.batch_shape:
         raise ValueError("scene_aperture_rates reads one system; vmap it over a batch")
     _refuse_field_light(scene, "scene_aperture_rates")
-    if scene.epoch != record.epoch:
-        raise ValueError(
-            "the scene's epoch differs from the epoch the record's clock counts "
-            f"from ({scene.epoch!r} vs {record.epoch!r}); rebuild the record"
-        )
+    check_record(record, scene)
     east, north = scene.positions(time_d)
     planet = scene.sources(record.quadrature, record.resolution, time_d).planets
 

@@ -7,6 +7,7 @@ from coronagraphoto.aperture import (
     aperture_rates,
     aperture_record,
     aperture_response,
+    check_record,
     check_response,
     scene_aperture_rates,
 )
@@ -29,6 +30,7 @@ __all__ = [
     "aperture_response",
     "build_exposure",
     "build_sampling",
+    "check_record",
     "check_response",
     "expected",
     "field_source_support",

@@ -1031,10 +1031,11 @@ def test_records_of_two_targets_stack_and_read_under_vmap(sloped):
     """Fails if a record carries static per-target data a stack cannot hold.
 
     Basis: two targets of one shape differ only in sky position, so their
-    records stack leaf by leaf and one ``vmap`` over the stack equals the two
-    separate reads within 64 rounding steps for the position, bilinear
-    background reads and local-zodi coordinates and interpolation. The local zodi
-    follows the pointing, so the two reads must also differ.
+    records stack leaf by leaf (once the static scene stamps are equalised) and
+    one ``vmap`` over the stack equals the two separate reads within 64
+    rounding steps for the position, bilinear background reads and local-zodi
+    coordinates and interpolation. The local zodi follows the pointing, so the
+    two reads must also differ.
     """
     scene, observatory, exposure, sampling, response, _ = sloped
     scene = with_zodi(scene, LeinertZodi())
@@ -1047,7 +1048,13 @@ def test_records_of_two_targets_stack_and_read_under_vmap(sloped):
         cp.aperture_record(target, observatory, exposure, response, sampling=sampling)
         for target in (scene, other)
     ]
-    stacked = jax.tree_util.tree_map(lambda *leaves: jnp.stack(leaves), *records)
+    # The scene digests are static build facts and differ between targets, so a
+    # stack names one target's: give both records the first one's stamps.
+    stacked = jax.tree_util.tree_map(
+        lambda *leaves: jnp.stack(leaves),
+        records[0],
+        dataclasses.replace(records[1], built_at=records[0].built_at),
+    )
     east, north = _offsets(0.04, 60.0)
 
     def read(record):
@@ -1116,8 +1123,13 @@ def test_record_builds_under_jit_and_jit_vmap_with_the_instrument_closed_over(sl
             )
     # Static facts equal the eager ones, no tracer reached the record, and the view is
     # not a field.
+    # The pointing is traced here, so its digest is unknown; every other fact,
+    # the digests of the closed-over star and zodi included, equals the eager one.
+    unknown = ("scene.dynamics.frame", "unknown")
     for record in (jitted, batched):
-        assert record.built_at == eager[0].built_at
+        assert unknown in record.built_at
+        assert set(record.built_at) - {unknown} < set(eager[0].built_at)
+        assert len(record.built_at) == len(eager[0].built_at)
         assert record.reads == eager[0].reads
         assert record.epoch == eager[0].epoch
         assert not any(
