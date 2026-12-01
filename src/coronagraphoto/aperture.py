@@ -1019,12 +1019,11 @@ def aperture_record(
     n_bands = nodes.shape[0]
     shape = maps.shape[-2:]
     # Sum the real nodes of each band only; a padded slot repeats the first.
+    counts = _real_counts(quadrature)
     background = jnp.stack(
         [
             _lattice(
-                maps[w : w + 1, :, : _real_counts(quadrature)[w]].reshape(
-                    1, -1, *shape
-                ),
+                maps[w : w + 1, :, : counts[w]].reshape(1, -1, *shape),
                 response.kernels[:, w : w + 1],
                 response.radius_pix[w : w + 1],
             ).reshape(2, 3, -1, 2 * shape[0], 2 * shape[1])[:, :, slots]
