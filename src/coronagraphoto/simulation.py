@@ -965,7 +965,7 @@ def _apply_scene_operator(total, model, center, grid, shift_pix):
     to ``field_sources``.
     """
     total = dict(total)
-    scenes = total.pop("scenes")
+    scenes = total.pop("scenes", {})
     native = model.at_wavelength(center).source_grid
     pixels = _detector_pixels(grid, model.scale_wavelength_nm(center, center), native)
     if "exozodi" in scenes:
