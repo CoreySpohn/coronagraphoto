@@ -5,12 +5,11 @@ local zodi and an exozodi disk, read through a band-averaged product whose
 extended sources go through the scene operator. The stored images were made by
 the per-node renderer, which applies the operator once per spectral node.
 
-Regenerate one lane's images with
-``JAX_ENABLE_X64=<0|1> python tests/test_band_scene_fold.py``.
+Regenerate one lane's images by running ``test_expected_images_match_stored``
+under that lane with ``CORONAGRAPHOTO_REGEN_GOLDEN=1``.
 """
 
-import sys
-import tempfile
+import os
 import warnings
 from dataclasses import replace
 from pathlib import Path
@@ -221,10 +220,6 @@ class TiltedSceneCoronagraph(SceneCoronagraph):
         return SceneRender(scaled, rendered.valid)
 
 
-def _lane():
-    return "float64" if jax.config.jax_enable_x64 else "float32"
-
-
 @pytest.mark.medium(reason="one 256 by 256 render of twelve nodes")
 def test_expected_images_match_stored(tmp_path, precision):
     """Fails if the band render drifts from the stored per-node render.
@@ -238,9 +233,14 @@ def test_expected_images_match_stored(tmp_path, precision):
     the earlier bounds of 1e-14 and 5e-6, so the Linux difference is below
     those.
     """
-    stored = np.load(STORED)
     lane = np.dtype(precision).name
     images = expected_images(tmp_path)
+    if os.environ.get("CORONAGRAPHOTO_REGEN_GOLDEN") == "1":
+        merged = dict(np.load(STORED)) if STORED.exists() else {}
+        merged.update({f"{lane}_{name}": images[name] for name in COMPONENTS})
+        STORED.parent.mkdir(exist_ok=True)
+        np.savez_compressed(STORED, **merged)
+    stored = np.load(STORED)
     for name in COMPONENTS:
         reference = stored[f"{lane}_{name}"]
         assert images[name].dtype == reference.dtype
@@ -413,17 +413,3 @@ def test_scene_operator_is_additive_in_flux(tmp_path, precision):
     total = render(both)
     error = jnp.max(jnp.abs(total - render(a) - render(b)))
     assert error <= ulps(64, jnp.max(jnp.abs(total)))
-
-
-if __name__ == "__main__":
-    lane = _lane()
-    with tempfile.TemporaryDirectory() as directory:
-        images = expected_images(directory)
-    merged = dict(np.load(STORED)) if STORED.exists() else {}
-    merged.update({f"{lane}_{name}": images[name] for name in COMPONENTS})
-    STORED.parent.mkdir(exist_ok=True)
-    np.savez_compressed(STORED, **merged)
-    print(
-        f"wrote {lane} lane to {STORED} ({STORED.stat().st_size} bytes)",
-        file=sys.stderr,
-    )
