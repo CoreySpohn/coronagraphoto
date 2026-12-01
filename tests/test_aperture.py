@@ -2499,3 +2499,52 @@ def test_a_path_coronagraph_response_carries_calibration_and_refuses_when_stale(
         max_separation_arcsec=0.5 * scale,
     )
     assert live.kernels.shape == response.kernels.shape
+
+
+class _Holder(eqx.Module):
+    """A Module with an array leaf, a number leaf and a static field."""
+
+    array: jax.Array
+    number: float
+    tag: str = eqx.field(static=True)
+
+
+def test_concreteness_check_treats_numbers_and_arrays_as_concrete():
+    """Fails if the host-readable check calls a tracer concrete or a plain leaf traced.
+
+    Truth: a leaf is traced only when it is a JAX tracer, wherever it sits (a
+    tuple, a dict, a Module). Arrays, NumPy values, Python numbers, strings and
+    ``None`` are concrete, and so is an empty call. Exact (a boolean).
+    """
+    from coronagraphoto import aperture
+
+    check = getattr(aperture, "is_concrete", None) or aperture._concrete
+    array = jnp.ones(3)
+    holder = _Holder(array, 2.0, "a")
+    concrete = [
+        (array,),
+        (np.ones(2), 3, 2.5, True, "name", None),
+        ({"a": array, "b": (1, 2.0)},),
+        (holder, array),
+        (),
+    ]
+    for trees in concrete:
+        assert check(*trees) is True
+
+    seen = []
+
+    def probe(x):
+        seen.extend(
+            [
+                check(x),
+                check((x, 1.0)),
+                check({"k": [x]}),
+                check(_Holder(x, 2.0, "a")),
+                check(holder, x),
+                check(holder),
+            ]
+        )
+        return x
+
+    jax.jit(probe)(array)
+    assert seen == [False, False, False, False, False, True]
