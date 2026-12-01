@@ -889,15 +889,9 @@ def _refuse_field_light(scene, reader):
     """Refuse a scene whose field point sources or galaxies carry light.
 
     The aperture route models the star, the planets, the zodi and the disk only,
-    so it would drop the field light. A component whose slots are all padded
-    (``valid`` False) carries none and is read; a traced ``valid`` counts as lit.
+    so it would drop the field light.
     """
-    lit = [
-        name
-        for name in ("field_sources", "field_galaxies")
-        if (component := getattr(scene, name)) is not None
-        and (is_traced(component.valid) or bool(np.any(np.asarray(component.valid))))
-    ]
+    lit = scene.field_light_components()
     if lit:
         raise NotImplementedError(
             f"{reader} does not model the scene's {' and '.join(lit)}, so it would "
