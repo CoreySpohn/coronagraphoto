@@ -12,6 +12,7 @@ Regenerate one lane's images with
 import sys
 import tempfile
 import warnings
+from dataclasses import replace
 from pathlib import Path
 
 import jax
@@ -26,19 +27,27 @@ from conftest import (
     with_instrument,
     with_zodi,
 )
+from optixstuff.coronagraph import SceneRender
 from optixstuff.grids import Frame, PixelGrid
 from optixstuff.spectral import Band
 from skyscapes import PrecomputedZodi
 from skyscapes.disk import AYOExozodi
-from yippy import open_yip
+from yippy import SceneCoronagraph, open_yip
 from yippy.testing import write_synthetic_yip
 from yippy.writer import yip_header
 
 import coronagraphoto as cp
+from coronagraphoto import simulation
 
 STORED = Path(__file__).parent / "data" / "band_scene_expected.npz"
 COMPONENTS = ("planet", "star_leakage", "local_zodi", "exozodi")
 BAND = Band(522.5, 577.5)
+
+# Fraction of a component's peak. Basis: the observed maximum difference of the
+# folded render from the per-node render was 9.7e-16 (float64) and 4.5e-7
+# (float32), round-off of a reordered sum of twelve nodes; the bound is ten
+# times that.
+TOLERANCE = {"float64": 1e-14, "float32": 5e-6}
 
 # Native table: 128 pixels of 0.25 lambda/D; detector: 256 pixels of 0.125.
 _STEP, _N, _REACH, _SIGMA = 0.25, 128, 3, 0.7
@@ -82,6 +91,16 @@ def write_band_yip(path):
     return str(path)
 
 
+def band_scene_coronagraph(directory):
+    """The band-averaged synthetic product with its scene operator."""
+    yip = write_band_yip(Path(directory) / "yip")
+    with warnings.catch_warnings():
+        # One stored wavelength under a declared band is the point of the
+        # synthetic table: it stands in for a band-averaged delivery.
+        warnings.filterwarnings("ignore", message="N_LAM = 1 contradicts")
+        return open_yip(yip).prepare().with_scene_operator()
+
+
 def band_scene_problem(directory, coronagraph=None):
     """Return ``(scene, observatory, exposure, sampling)`` of the stored problem.
 
@@ -89,12 +108,7 @@ def band_scene_problem(directory, coronagraph=None):
     synthetic table's grids).
     """
     if coronagraph is None:
-        yip = write_band_yip(Path(directory) / "yip")
-        with warnings.catch_warnings():
-            # One stored wavelength under a declared band is the point of the
-            # synthetic table: it stands in for a band-averaged delivery.
-            warnings.filterwarnings("ignore", message="N_LAM = 1 contradicts")
-            coronagraph = open_yip(yip).prepare().with_scene_operator()
+        coronagraph = band_scene_coronagraph(directory)
     path = with_instrument(
         make_path(n=_N, step=_STEP, detector_n=256, detector_step=_STEP / 2),
         coronagraph=coronagraph,
@@ -126,6 +140,19 @@ def expected_images(directory, coronagraph=None):
     return {name: np.asarray(getattr(rates, name))[0] for name in COMPONENTS}
 
 
+class TiltedSceneCoronagraph(SceneCoronagraph):
+    """A scene operator whose response scales with the node wavelength."""
+
+    def render_scene(self, scene, wavelength_nm, *, grid, shift_pix=None):
+        """Render through the stored operators, scaled by wavelength over 550 nm."""
+        rendered = super().render_scene(
+            scene, wavelength_nm, grid=grid, shift_pix=shift_pix
+        )
+        image = rendered.image
+        scaled = replace(image, data=image.data * (wavelength_nm / 550.0))
+        return SceneRender(scaled, rendered.valid)
+
+
 def _lane():
     return "float64" if jax.config.jax_enable_x64 else "float32"
 
@@ -141,7 +168,7 @@ def test_expected_images_match_stored(tmp_path, precision):
     """
     stored = np.load(STORED)
     lane = np.dtype(precision).name
-    tolerance = {"float64": 1e-10, "float32": 1e-4}[lane]
+    tolerance = TOLERANCE[lane]
     images = expected_images(tmp_path)
     for name in COMPONENTS:
         reference = stored[f"{lane}_{name}"]
@@ -150,6 +177,79 @@ def test_expected_images_match_stored(tmp_path, precision):
         error = np.max(np.abs(images[name] - reference))
         print(f"{lane} {name} max |difference| / peak = {error / peak:.3e}")
         assert error <= tolerance * peak, name
+
+
+def _per_node_electrons(directory, coronagraph=None):
+    """Electron images from the photon reader, which renders every node.
+
+    ``photon_rates`` keeps the nodes apart, and the detector's own yield turns
+    them into electrons, so this reference never takes the band fold.
+    """
+    scene, path, exposure, sampling = band_scene_problem(directory, coronagraph)
+    photons = cp.photon_rates(scene, path, exposure, sampling=sampling)
+    electrons = path.instruments[0].detector.electrons(photons)
+    return {name: np.asarray(getattr(electrons, name))[0] for name in COMPONENTS}
+
+
+@pytest.fixture
+def operator_calls(monkeypatch):
+    """Count the once-per-band operator applications of a render."""
+    calls = []
+    real = simulation._apply_scene_operator
+
+    def counted(*args):
+        calls.append(1)
+        return real(*args)
+
+    monkeypatch.setattr(simulation, "_apply_scene_operator", counted)
+    return calls
+
+
+@pytest.mark.medium(reason="two 256 by 256 renders of twelve nodes")
+def test_wavelength_independent_operator_folds_the_band(
+    tmp_path, precision, operator_calls
+):
+    """Fails if the band fold differs from rendering every node.
+
+    The scene operator of a band-averaged product is one fixed linear map, so
+    summing the weighted node fluxes before it equals summing the node
+    renders; only round-off of the reordered sum remains. The fold is applied
+    once for the band.
+    """
+    images = expected_images(tmp_path)
+    assert len(operator_calls) == 1
+    reference = _per_node_electrons(tmp_path)
+    tolerance = TOLERANCE[np.dtype(precision).name]
+    for name in COMPONENTS:
+        peak = np.max(np.abs(reference[name]))
+        error = np.max(np.abs(images[name] - reference[name]))
+        print(f"{name} max |difference| / peak = {error / peak:.3e}")
+        assert error <= tolerance * peak, name
+
+
+@pytest.mark.medium(reason="three 256 by 256 renders of twelve nodes")
+def test_wavelength_dependent_operator_renders_every_node(
+    tmp_path, precision, operator_calls
+):
+    """Fails if an operator that reads the wavelength is folded over the band.
+
+    The response is scaled by wavelength over 550 nm, about 5 percent across the
+    band, so a fold at one wavelength would miss the per-node sum by a few
+    percent of the disk. The render keeps the nodes and equals the photon
+    reader's, to the same round-off as the fold.
+    """
+    base = band_scene_coronagraph(tmp_path)
+    tilted = TiltedSceneCoronagraph(base, base.operators, base.scene_grid)
+    images = expected_images(tmp_path, tilted)
+    assert operator_calls == []
+    reference = _per_node_electrons(tmp_path, tilted)
+    tolerance = TOLERANCE[np.dtype(precision).name]
+    peak = np.max(np.abs(reference["exozodi"]))
+    error = np.max(np.abs(images["exozodi"] - reference["exozodi"]))
+    print(f"tilted exozodi max |difference| / peak = {error / peak:.3e}")
+    assert error <= tolerance * peak
+    flat = expected_images(tmp_path)["exozodi"]
+    assert np.max(np.abs(images["exozodi"] - flat)) > 1e-3 * peak
 
 
 if __name__ == "__main__":

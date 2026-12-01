@@ -149,6 +149,7 @@ def _node_rates(
     node,
     samples,
     shift_pix=None,
+    defer_scenes=False,
 ):
     """Render the photon rates at one node.
 
@@ -171,6 +172,15 @@ def _node_rates(
     ``resample`` performs, and the coverage of the speckle field's grid (all
     True without a field). Nothing is reflected or extrapolated, so the light
     at an uncovered pixel is not modeled; the caller zeroes it.
+
+    With ``defer_scenes`` the disk and the galaxies are not passed through the
+    scene operator here. Their node flux, times the node gain, is returned as
+    cell-integral Images on the operator's source grid under
+    ``components["scenes"]`` (keys ``exozodi`` and ``field_sources``), and
+    ``exozodi`` is zero and ``field_sources`` holds the point sources only. The
+    caller sums those Images over the band's nodes and applies the operator
+    once to the sum, which is the same result because the operator is linear
+    and the same at every node (see :func:`_operator_ignores_wavelength`).
     """
     speckle = sel.speckle
     # A band average already includes the chromatic blur across its band.
@@ -281,6 +291,7 @@ def _node_rates(
         )
 
     disk = zero
+    deferred = {}
     if system.disk is not None:
         # The scene operator places each source cell's flux at the cell centre,
         # so it needs the cell integral of the disk, not a midpoint sample.
@@ -300,13 +311,16 @@ def _node_rates(
         scene = integrate_footprints(
             replace(radiance.integrated(), grid=fine), footprint_overlap(fine, sources)
         )
-        rendered = coro.render_scene(
-            scene,
-            wavelength_nm,
-            grid=detector_pixels(native),
-            **_shift_keyword(shift_pix),
-        )
-        disk = gain * rendered.image.data
+        if defer_scenes:
+            deferred["exozodi"] = replace(scene, data=gain * scene.data)
+        else:
+            rendered = coro.render_scene(
+                scene,
+                wavelength_nm,
+                grid=detector_pixels(native),
+                **_shift_keyword(shift_pix),
+            )
+            disk = gain * rendered.image.data
         supported = supported & coverage(
             native, detector_pixels(native), shift_pix=shift_pix
         )
@@ -333,8 +347,13 @@ def _node_rates(
         scene = integrate_footprints(
             replace(radiance.integrated(), grid=fine), footprint_overlap(fine, sources)
         )
-        rendered = coro.render_scene(scene, wavelength_nm, grid=detector_pixels(native))
-        field = field + gain * rendered.image.data
+        if defer_scenes:
+            deferred["field_sources"] = replace(scene, data=gain * scene.data)
+        else:
+            rendered = coro.render_scene(
+                scene, wavelength_nm, grid=detector_pixels(native)
+            )
+            field = field + gain * rendered.image.data
         supported = supported & coverage(
             native, detector_pixels(native), shift_pix=shift_pix
         )
@@ -360,6 +379,8 @@ def _node_rates(
         thermal=thermal,
         field_sources=field,
     )
+    if deferred:
+        components["scenes"] = deferred
     return components, supported, speckle_covered
 
 
@@ -555,6 +576,7 @@ def _node_function(
     uniform_sky,
     band_branches,
     shift_pix=None,
+    defer_scenes=False,
 ):
     """Return the checkpointed function for one node's rates and pixel support.
 
@@ -581,6 +603,10 @@ def _node_function(
     evaluation and forward-mode differentiation are unchanged. Under
     ``jax.disable_jit()`` the wrapper is skipped, because a checkpoint traces its
     body even eagerly and eager debugging then loses concrete values.
+
+    With ``defer_scenes`` the node leaves the disk and galaxies in front of the
+    scene operator (see :func:`_node_rates`). Each band then picks its child on
+    the host, so the node function must be called with a Python band index.
     """
     system, zodi = scene, scene.local_zodi
 
@@ -647,6 +673,7 @@ def _node_function(
             row(w, i, j),
             samples,
             shift_pix,
+            defer_scenes,
         )
 
     remat = _identity if jax.config.jax_disable_jit else jax.checkpoint
@@ -655,6 +682,12 @@ def _node_function(
         return remat(with_model(models[0]))
 
     branches = [with_model(m) for m in models]
+    if band_branches is not None and defer_scenes:
+        # The children's source grids may differ, so their results cannot share
+        # one switch; the band index is a Python int here.
+        return remat(
+            lambda w, i, j, samples=None: branches[band_branches[i]](w, i, j, samples)
+        )
     if band_branches is not None:
         indices = jnp.asarray(band_branches)
         return remat(
@@ -891,6 +924,60 @@ def _real_nodes(quadrature):
     return jnp.asarray(bands), jnp.asarray(nodes), jnp.asarray(source)
 
 
+def _operator_ignores_wavelength(model, center_nm, detector_grid, dtype):
+    """Whether the model's scene operator is the same at every wavelength.
+
+    Traces ``render_scene`` with the wavelength as an argument and checks that
+    no operation reads it. A model whose operator reads the wavelength, or one
+    that cannot be traced without a concrete wavelength, is reported as
+    wavelength dependent, so its extended sources keep the per-node render.
+    ``center_nm`` is a host float and ``detector_grid`` a concrete detector
+    grid, so the probe is independent of the event.
+    """
+    sources = model.scene_grid
+    native = model.at_wavelength(center_nm).source_grid
+    scale_nm = model.scale_wavelength_nm(center_nm, center_nm)
+    out = _detector_pixels(detector_grid, scale_nm, native)
+
+    def render(wavelength_nm, data):
+        image = Image(data, sources, (), Measure.integral(), "ph s^-1 nm^-1")
+        return model.render_scene(image, wavelength_nm, grid=out)
+
+    abstract = jax.ShapeDtypeStruct((), dtype)
+    flux = jax.ShapeDtypeStruct(sources.shape, dtype)
+    try:
+        jaxpr = jax.make_jaxpr(render)(abstract, flux).jaxpr
+    except (TypeError, ValueError, NotImplementedError):
+        return False
+    wavelength = jaxpr.invars[0]
+    return wavelength not in jaxpr.outvars and not any(
+        wavelength in eqn.invars for eqn in jaxpr.eqns
+    )
+
+
+def _apply_scene_operator(total, model, center, grid, shift_pix):
+    """Pass a band's summed scene electrons through the operator, once.
+
+    ``total`` holds the band's electron rates and, under ``scenes``, the summed
+    cell-integral disk and galaxy Images in front of the operator. Returns the
+    rates with the rendered disk in ``exozodi`` and the rendered galaxies added
+    to ``field_sources``.
+    """
+    total = dict(total)
+    scenes = total.pop("scenes")
+    native = model.at_wavelength(center).source_grid
+    pixels = _detector_pixels(grid, model.scale_wavelength_nm(center, center), native)
+    if "exozodi" in scenes:
+        rendered = model.render_scene(
+            scenes["exozodi"], center, grid=pixels, **_shift_keyword(shift_pix)
+        )
+        total["exozodi"] = total["exozodi"] + rendered.image.data
+    if "field_sources" in scenes:
+        rendered = model.render_scene(scenes["field_sources"], center, grid=pixels)
+        total["field_sources"] = total["field_sources"] + rendered.image.data
+    return total
+
+
 @eqx.filter_jit
 def _render(
     scene,
@@ -957,6 +1044,25 @@ def _render(
                 scene, observer, time_d, centers, ephemeris
             )
 
+    # A band-averaged product places the disk and galaxies through one fixed
+    # operator, so their flux is summed over a band's nodes (with the node
+    # weights and yield) and the operator applied once. A wavelength-dependent
+    # operator, and photon rates, which keep their nodes, render per node.
+    owners = (0,) * len(quadrature.bands) if band_branches is None else band_branches
+    probes = {}
+    for band_index, owner in enumerate(owners):
+        probes.setdefault(owner, quadrature.bands[band_index].center_nm)
+    fold = (
+        kind == "electrons"
+        and coro.band_averaged
+        and (scene.disk is not None or galaxy_centres is not None)
+        and all(
+            _operator_ignores_wavelength(
+                models[owner], center_nm, _detector_grid(sel, None), centers.dtype
+            )
+            for owner, center_nm in probes.items()
+        )
+    )
     node = _node_function(
         models,
         scene,
@@ -974,6 +1080,7 @@ def _render(
         uniform_sky,
         band_branches,
         shift_pix,
+        fold,
     )
     reuse_samples = positions is not None and coro.band_averaged
 
@@ -1027,12 +1134,28 @@ def _render(
         def read_node(node_and_weight):
             w, weight, j = node_and_weight
             components, static_node, speckle_node = band_node(w, i, j)
+            components = dict(components)
+            scenes = components.pop("scenes", {})
             single = Quadrature(row.bands, w[None, None], weight[None, None])
             photons = Rates(
                 single, "photon", **jax.tree.map(lambda x: x[None, None], components)
             )
             electrons = sel.detector.electrons(photons)
             values = {name: getattr(electrons, name)[0] for name in components}
+            if scenes:
+                # The detector yield and the node weight are linear, so they
+                # apply to the scene flux in front of the operator.
+                yielded = sel.detector.electrons(
+                    Rates(
+                        single,
+                        "photon",
+                        **{k: image.data[None, None] for k, image in scenes.items()},
+                    )
+                )
+                values["scenes"] = {
+                    k: replace(image, data=getattr(yielded, k)[0])
+                    for k, image in scenes.items()
+                }
             return values, static_node, speckle_node
 
         def step(carry, node_and_weight):
@@ -1059,6 +1182,14 @@ def _render(
         total, static, speckle = jax.lax.scan(
             step, (initial, everywhere, everywhere), xs
         )[0]
+        if fold:
+            total = _apply_scene_operator(
+                total,
+                models[0 if band_branches is None else band_branches[i]],
+                centers[i],
+                grid,
+                shift_pix,
+            )
         kept = static if static_beyond_speckle else static & speckle
         return _zero_unsupported(total, kept), static, speckle
 
