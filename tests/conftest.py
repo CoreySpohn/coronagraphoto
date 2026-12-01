@@ -398,8 +398,12 @@ def make_system(
     smooth_planet=False,
     wavelengths_nm=(400.0, 500.0, 600.0, 700.0),
     host=False,
+    **scene_kwargs,
 ):
     """Real static-spectrum photometry with a circular orbit at its node.
+
+    ``scene_kwargs`` go to ``Scene.from_classical`` (field sources, galaxies,
+    proper motion).
 
     The planet's contrast is tabulated on ``wavelengths_nm`` unless
     ``smooth_planet``, which uses a model with no knots. With ``host`` the
@@ -444,6 +448,7 @@ def make_system(
         M0_rad=xp.zeros(1),
         epoch_d=epoch_d,
         disk=disk,
+        **scene_kwargs,
     )
 
 

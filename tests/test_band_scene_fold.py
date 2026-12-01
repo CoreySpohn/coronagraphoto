@@ -27,12 +27,15 @@ from conftest import (
     with_instrument,
     with_zodi,
 )
+from hwoutils.testing import ulps
 from optixstuff import MultiBandCoronagraph
 from optixstuff.coronagraph import SceneRender
-from optixstuff.grids import Frame, PixelGrid
+from optixstuff.grids import Frame, Image, Measure, PixelGrid
 from optixstuff.spectral import Band
+from orbix.observatory import GeocentricObserver
 from skyscapes import PrecomputedZodi
 from skyscapes.disk import AYOExozodi
+from skyscapes.scene import FieldGalaxies, FieldSources, FlatStar
 from yippy import SceneCoronagraph, open_yip
 from yippy.testing import write_synthetic_yip
 from yippy.writer import yip_header
@@ -44,11 +47,16 @@ STORED = Path(__file__).parent / "data" / "band_scene_expected.npz"
 COMPONENTS = ("planet", "star_leakage", "local_zodi", "exozodi")
 BAND = Band(522.5, 577.5)
 
-# Fraction of a component's peak. Basis: the observed maximum difference of the
-# folded render from the per-node render was 9.7e-16 (float64) and 4.5e-7
-# (float32), round-off of a reordered sum of twelve nodes; the bound is ten
-# times that.
+# Fraction of a component's peak for two renders made on one machine. Basis: the
+# observed maximum difference of the folded render from the per-node render was
+# 9.7e-16 (float64) and 4.5e-7 (float32), round-off of a reordered sum of
+# twelve nodes; the bound is ten times that.
 TOLERANCE = {"float64": 1e-14, "float32": 5e-6}
+
+# Rounding operations allowed against the stored images, as a multiple of the
+# component's peak times machine epsilon: 64 epsilon is 1.4e-14 (float64) and
+# 7.6e-6 (float32), 15 and 17 times the macOS maxima of 9.67e-16 and 4.45e-7.
+STORED_ULPS = 64
 
 # Native table: 128 pixels of 0.25 lambda/D; detector: 256 pixels of 0.125.
 _STEP, _N, _REACH, _SIGMA = 0.25, 128, 3, 0.7
@@ -104,11 +112,39 @@ def band_scene_coronagraph(directory, band=BAND):
         return open_yip(yip).prepare().with_scene_operator()
 
 
-def band_scene_problem(directory, coronagraph=None, *, bands=(BAND,)):
+def field_sky():
+    """Two Sersic galaxies and one point source inside the detector field."""
+    parallax = [100.0, 100.0]
+    galaxies = FieldGalaxies.from_galaxies(
+        east_arcsec=[0.10, -0.08],
+        north_arcsec=[-0.05, 0.12],
+        half_light_radius_arcsec=[0.03, 0.02],
+        sersic_index=[1.0, 2.0],
+        axis_ratio=[1.0, 0.6],
+        position_angle_deg=[0.0, 40.0],
+        parallax_mas=parallax,
+        spectra=[FlatStar(3e-3), FlatStar(2e-3)],
+    )
+    point = FieldSources.from_sources(
+        east_arcsec=[-0.12],
+        north_arcsec=[-0.10],
+        parallax_mas=[100.0],
+        spectra=[FlatStar(5e-3)],
+    )
+    return dict(
+        field_galaxies=galaxies,
+        field_sources=point,
+        pm_east_mas_per_yr=0.0,
+        pm_north_mas_per_yr=0.0,
+    )
+
+
+def band_scene_problem(directory, coronagraph=None, *, bands=(BAND,), field=False):
     """Return ``(scene, observatory, exposure, sampling)`` of the stored problem.
 
     ``coronagraph`` replaces the scene-operator product (it must share the
-    synthetic table's grids). ``bands`` are the observed bands.
+    synthetic table's grids). ``bands`` are the observed bands, and ``field``
+    adds two Sersic galaxies and a point source to the scene (the host does not move).
     """
     if coronagraph is None:
         coronagraph = band_scene_coronagraph(directory)
@@ -118,6 +154,7 @@ def band_scene_problem(directory, coronagraph=None, *, bands=(BAND,)):
             step=_STEP,
             detector_n=256,
             detector_step=_STEP / 2,
+            observer=GeocentricObserver() if field else None,
         ),
         coronagraph=coronagraph,
     )
@@ -131,6 +168,7 @@ def band_scene_problem(directory, coronagraph=None, *, bands=(BAND,)):
         separation_arcsec=jnp.array([1.0, 1.8, 2.6]) * lod,
         disk=AYOExozodi(level_zodis=3.0),
         planet_groups=(Planet(jnp.array([1.0, 2.5, 11.0]), model),),
+        **(field_sky() if field else {}),
     )
     zodi = PrecomputedZodi(jnp.array([400.0, 700.0]), jnp.full(2, 1e12))
     scene = with_zodi(scene, zodi)
@@ -141,8 +179,12 @@ def band_scene_problem(directory, coronagraph=None, *, bands=(BAND,)):
     return scene, path, exposure, sampling
 
 
-def _images(rates):
-    arrays = {name: np.asarray(getattr(rates, name)) for name in COMPONENTS}
+def _names(problem):
+    return (*COMPONENTS, "field_sources") if problem.get("field") else COMPONENTS
+
+
+def _images(rates, names=COMPONENTS):
+    arrays = {name: np.asarray(getattr(rates, name)) for name in names}
     return {k: v[0] if v.shape[0] == 1 else v for k, v in arrays.items()}
 
 
@@ -155,19 +197,27 @@ def expected_images(directory, coronagraph=None, **problem):
         directory, coronagraph, **problem
     )
     rates = cp.expected(scene, path, exposure, sampling=sampling)
-    return _images(rates)
+    return _images(rates, _names(problem))
 
 
 class TiltedSceneCoronagraph(SceneCoronagraph):
-    """A scene operator whose response scales with the node wavelength."""
+    """A scene operator whose response scales with the node wavelength.
+
+    The scale is ``1 + ((wavelength - 550) / 27.5) ** 2``: 1 at the center of
+    the band and 2 at its edges. The nodes and weights are symmetric about the
+    center, so a linear tilt would average back to its center value; the
+    curvature does not.
+    """
 
     def render_scene(self, scene, wavelength_nm, *, grid, shift_pix=None):
-        """Render through the stored operators, scaled by wavelength over 550 nm."""
+        """Render through the stored operators, scaled by the quadratic tilt."""
         rendered = super().render_scene(
             scene, wavelength_nm, grid=grid, shift_pix=shift_pix
         )
         image = rendered.image
-        scaled = replace(image, data=image.data * (wavelength_nm / 550.0))
+        scaled = replace(
+            image, data=image.data * (1.0 + ((wavelength_nm - 550.0) / 27.5) ** 2)
+        )
         return SceneRender(scaled, rendered.valid)
 
 
@@ -180,13 +230,16 @@ def test_expected_images_match_stored(tmp_path, precision):
     """Fails if the band render drifts from the stored per-node render.
 
     Each component is compared with the image stored from the per-node
-    renderer, as a fraction of that component's peak. Basis: the per-node and
-    the folded render apply one linear operator to the same weighted sum, so
-    only round-off of a reordered sum remains.
+    renderer, to ``ulps(STORED_ULPS, peak)`` of that component's peak. Basis:
+    the per-node and the folded render apply one linear operator to the same
+    weighted sum, so only round-off of a reordered sum remains, plus the
+    platform's own round-off in the stored images. The macOS maxima are 9.67e-16
+    (float64) and 4.45e-7 (float32) of peak. Linux CI run 46718314399 passed at
+    the earlier bounds of 1e-14 and 5e-6, so the Linux difference is below
+    those.
     """
     stored = np.load(STORED)
     lane = np.dtype(precision).name
-    tolerance = TOLERANCE[lane]
     images = expected_images(tmp_path)
     for name in COMPONENTS:
         reference = stored[f"{lane}_{name}"]
@@ -194,7 +247,7 @@ def test_expected_images_match_stored(tmp_path, precision):
         peak = np.max(np.abs(reference))
         error = np.max(np.abs(images[name] - reference))
         print(f"{lane} {name} max |difference| / peak = {error / peak:.3e}")
-        assert error <= tolerance * peak, name
+        assert error <= ulps(STORED_ULPS, peak), name
 
 
 def _per_node_electrons(directory, coronagraph=None, **problem):
@@ -207,7 +260,7 @@ def _per_node_electrons(directory, coronagraph=None, **problem):
         directory, coronagraph, **problem
     )
     photons = cp.photon_rates(scene, path, exposure, sampling=sampling)
-    return _images(path.instruments[0].detector.electrons(photons))
+    return _images(path.instruments[0].detector.electrons(photons), _names(problem))
 
 
 @pytest.fixture
@@ -252,10 +305,11 @@ def test_wavelength_dependent_operator_renders_every_node(
 ):
     """Fails if an operator that reads the wavelength is folded over the band.
 
-    The response is scaled by wavelength over 550 nm, about 5 percent across the
-    band, so a fold at one wavelength would miss the per-node sum by a few
-    percent of the disk. The render keeps the nodes and equals the photon
-    reader's, to the same round-off as the fold.
+    The response doubles from the center of the band to its edges, so a fold at
+    the center wavelength would miss the per-node sum by about a quarter of the
+    peak. The render keeps the nodes and equals the photon reader's, to the same
+    round-off as the fold, and differs from the flat operator by more than 0.02
+    of the peak (measured 0.25, 12 times the margin).
     """
     base = band_scene_coronagraph(tmp_path)
     tilted = TiltedSceneCoronagraph(base, base.operators, base.scene_grid)
@@ -268,20 +322,30 @@ def test_wavelength_dependent_operator_renders_every_node(
     print(f"tilted exozodi max |difference| / peak = {error / peak:.3e}")
     assert error <= tolerance * peak
     flat = expected_images(tmp_path)["exozodi"]
-    assert np.max(np.abs(images["exozodi"] - flat)) > 1e-3 * peak
+    change = np.max(np.abs(images["exozodi"] - flat)) / peak
+    print(f"tilted - flat exozodi max |difference| / peak = {change:.3e}")
+    assert change > 0.02
 
 
 # Two disjoint bands inside the detector's 500 to 600 nm quantum-efficiency table.
 BANDS = (Band(505.0, 545.0), Band(555.0, 595.0))
 
 
-def _assert_matches_per_node(images, reference, tolerance, names=COMPONENTS):
+# Rounding operations allowed between two renders on one machine in the
+# multi-band and field-source comparisons, which add a second band's nodes and
+# the galaxy cells. Basis: the largest observed difference was 5.4e-15
+# (float64) and 1.22e-6 (float32) of peak; 256 epsilon is 5.7e-14 and 3.1e-5,
+# 10 and 25 times those.
+BAND_FOLD_ULPS = 256
+
+
+def _assert_matches_per_node(images, reference, names=COMPONENTS):
     for name in names:
         peak = np.max(np.abs(reference[name]))
         assert peak > 0, name
         error = np.max(np.abs(images[name] - reference[name]))
         print(f"{name} max |difference| / peak = {error / peak:.3e}")
-        assert error <= tolerance * peak, name
+        assert error <= ulps(BAND_FOLD_ULPS, peak), name
 
 
 @pytest.mark.medium(reason="two 256 by 256 renders of two bands")
@@ -303,7 +367,52 @@ def test_multiband_product_folds_each_band_under_jit(
     reference = _per_node_electrons(tmp_path, multiband, **problem)
     for band in range(2):
         assert np.max(np.abs(reference["exozodi"][band])) > 0
-    _assert_matches_per_node(images, reference, TOLERANCE[np.dtype(precision).name])
+    _assert_matches_per_node(images, reference)
+
+
+@pytest.mark.medium(reason="two 256 by 256 renders of twelve nodes")
+def test_galaxies_and_field_sources_fold_with_the_disk(
+    tmp_path, precision, operator_calls
+):
+    """Fails if the folded galaxies or field point source differ from per-node.
+
+    The scene adds two Sersic galaxies and a point source to the stored
+    problem. Galaxies and the point source share the field-source image, and
+    the disk is the exozodi image; both go through one operator application.
+    """
+    images = expected_images(tmp_path, field=True)
+    assert len(operator_calls) == 1
+    reference = _per_node_electrons(tmp_path, field=True)
+    assert np.max(np.abs(reference["field_sources"])) > 0
+    _assert_matches_per_node(images, reference, images.keys())
+
+
+@pytest.mark.medium(reason="three operator calls on the 128 by 128 table")
+def test_scene_operator_is_additive_in_flux(tmp_path, precision):
+    """Fails if the operator is not linear in the scene flux.
+
+    The fold sums fluxes in front of the operator, so it needs
+    ``render(a + b) == render(a) + render(b)``, here for two random Images of
+    the scene grid, to round-off of the operator's own sums.
+    """
+    operator = band_scene_coronagraph(tmp_path)
+    grid = operator.scene_grid
+    dtype = jnp.zeros(()).dtype
+    quantity = "ph s^-1 nm^-1"
+
+    def image(key):
+        data = jax.random.uniform(key, grid.shape, dtype)
+        return Image(data, grid, (), Measure.integral(), quantity)
+
+    a, b = (image(k) for k in jax.random.split(jax.random.key(0), 2))
+    both = replace(a, data=a.data + b.data)
+
+    def render(scene):
+        return operator.render_scene(scene, 550.0, grid=operator.grid).image.data
+
+    total = render(both)
+    error = jnp.max(jnp.abs(total - render(a) - render(b)))
+    assert error <= ulps(64, jnp.max(jnp.abs(total)))
 
 
 if __name__ == "__main__":
