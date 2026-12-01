@@ -2518,7 +2518,7 @@ def test_concreteness_check_treats_numbers_and_arrays_as_concrete():
     """
     from coronagraphoto import aperture
 
-    check = getattr(aperture, "is_concrete", None) or aperture._concrete
+    check = aperture.is_concrete
     array = jnp.ones(3)
     holder = _Holder(array, 2.0, "a")
     concrete = [

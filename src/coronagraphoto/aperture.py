@@ -37,7 +37,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.epoch import Epoch
-from hwoutils.leaves import as_float_leaf, is_traced
+from hwoutils.leaves import as_float_leaf, is_concrete, is_traced
 from hwoutils.numerics import COARSEST, eps
 from hwoutils.precision import like, precision_of
 from hwoutils.provenance import (
@@ -467,12 +467,6 @@ def _padded_slots(quadrature):
     ]
 
 
-def _concrete(*trees):
-    """True when no array leaf of the trees is traced."""
-    leaves = jax.tree_util.tree_leaves(eqx.filter(trees, eqx.is_array))
-    return not any(isinstance(leaf, jax.core.Tracer) for leaf in leaves)
-
-
 def _units(selected, quadrature):
     """Per coronagraph model a product reads: its owner path, label prefix and model.
 
@@ -551,7 +545,7 @@ def _require_fresh(units, readers):
     """
     for _, _, model in units:
         fresh = getattr(model, "require_fresh_calibration", None)
-        if fresh is not None and _concrete(model):
+        if fresh is not None and is_concrete(model):
             for reader in readers:
                 fresh(reader=reader)
 
@@ -606,7 +600,7 @@ def check_response(
             labels=[label for label, _ in current],
         )
     )
-    if not _concrete(selected, quadrature, response):
+    if not is_concrete(selected, quadrature, response):
         return tuple(sorted(unverified | {"values"}))
     with jax.ensure_compile_time_eval():
         _compare_response(selected, quadrature, response)
@@ -1297,7 +1291,7 @@ def aperture_rates(
     elif (
         not isinstance(east_arcsec, jax.Array)
         and not isinstance(north_arcsec, jax.Array)
-        and _concrete(record.separation_step_arcsec, record._separation_limit_words)
+        and is_concrete(record.separation_step_arcsec, record._separation_limit_words)
     ):
         position = record.prepare_position(east_arcsec, north_arcsec)
     else:
