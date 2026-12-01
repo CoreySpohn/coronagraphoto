@@ -759,6 +759,8 @@ def test_disk_reaches_the_operator_on_its_scene_grid():
     seen = {}
 
     class Wide(GaussianSceneCoronagraph):
+        scene_operator_achromatic = True
+
         @property
         def scene_grid(self):
             g = self.grid
@@ -774,6 +776,8 @@ def test_disk_reaches_the_operator_on_its_scene_grid():
             return super().render_scene(scene, wavelength_nm, grid=grid)
 
     class Stamp(GaussianSceneCoronagraph):
+        scene_operator_achromatic = True
+
         def render_scene(self, scene, wavelength_nm, *, grid):
             seen.setdefault(type(self).__name__, scene)
             return super().render_scene(scene, wavelength_nm, grid=grid)
