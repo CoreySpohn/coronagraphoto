@@ -2588,3 +2588,31 @@ def test_ring_sampler_compiles_once_for_every_ring_and_separation():
     assert wide.throughput.shape[-1] == 9
     assert narrow.throughput.shape[-1] == 3
     assert testbudget_compiles.compile_count() - before == 0
+
+
+def test_aperture_weights_of_many_sources_share_one_program():
+    """Fails if every source offset of a grid compiles its own eager programs.
+
+    Truth: the source-centred disk weights are one compiled program per grid
+    shape, so the weights of 30 sources at other offsets cost a handful of
+    compiles on cleared caches, and a second set of offsets costs none.
+    """
+    from coronagraphoto.aperture import _weights
+
+    frame = Frame(500, 6, "circumscribed")
+    radius = 3.5
+    shape = (13, 13)
+    rng = np.random.default_rng(5)
+
+    def sweep(n):
+        for dx, dy in rng.uniform(-6, 6, (n, 2)):
+            _weights(_RULE, frame, shape, radius, dx, dy)
+
+    testbudget_compiles.install()
+    jax.clear_caches()
+    before = testbudget_compiles.compile_count()
+    sweep(30)
+    assert testbudget_compiles.compile_count() - before <= 4
+    before = testbudget_compiles.compile_count()
+    sweep(30)
+    assert testbudget_compiles.compile_count() - before == 0
