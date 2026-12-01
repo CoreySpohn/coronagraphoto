@@ -27,6 +27,7 @@ from conftest import (
     with_instrument,
     with_zodi,
 )
+from optixstuff import MultiBandCoronagraph
 from optixstuff.coronagraph import SceneRender
 from optixstuff.grids import Frame, PixelGrid
 from optixstuff.spectral import Band
@@ -53,8 +54,8 @@ TOLERANCE = {"float64": 1e-14, "float32": 5e-6}
 _STEP, _N, _REACH, _SIGMA = 0.25, 128, 3, 0.7
 
 
-def write_band_yip(path):
-    """Write a band-averaged Gaussian YIP with 16 off-axis nodes."""
+def write_band_yip(path, band=BAND):
+    """Write a band-averaged Gaussian YIP of one band with 16 off-axis nodes."""
     yy, xx = np.indices((_N, _N))
     xx, yy = (xx - (_N - 1) / 2) * _STEP, (yy - (_N - 1) / 2) * _STEP
     offsets = np.array(
@@ -69,13 +70,15 @@ def write_band_yip(path):
             for x, y in offsets
         ]
     )
-    grid = PixelGrid.focal(_N, _STEP, Frame(550.0, 6.0, "circumscribed"))
+    grid = PixelGrid.focal(
+        _N, _STEP, Frame(0.5 * (band.low_nm + band.high_nm), 6.0, "circumscribed")
+    )
     diameters = np.array([0.0, 0.1, 0.2])
     metadata = dict(
         inscribed_diameter_m=4.7,
         obscured=0.2,
-        low_nm=BAND.low_nm,
-        high_nm=BAND.high_nm,
+        low_nm=band.low_nm,
+        high_nm=band.high_nm,
         n_wavelengths=1,
         n_pointings=3,
     )
@@ -91,9 +94,9 @@ def write_band_yip(path):
     return str(path)
 
 
-def band_scene_coronagraph(directory):
-    """The band-averaged synthetic product with its scene operator."""
-    yip = write_band_yip(Path(directory) / "yip")
+def band_scene_coronagraph(directory, band=BAND):
+    """The band-averaged synthetic product of one band with its scene operator."""
+    yip = write_band_yip(Path(directory) / f"yip_{band.low_nm:g}", band)
     with warnings.catch_warnings():
         # One stored wavelength under a declared band is the point of the
         # synthetic table: it stands in for a band-averaged delivery.
@@ -101,19 +104,24 @@ def band_scene_coronagraph(directory):
         return open_yip(yip).prepare().with_scene_operator()
 
 
-def band_scene_problem(directory, coronagraph=None):
+def band_scene_problem(directory, coronagraph=None, *, bands=(BAND,)):
     """Return ``(scene, observatory, exposure, sampling)`` of the stored problem.
 
     ``coronagraph`` replaces the scene-operator product (it must share the
-    synthetic table's grids).
+    synthetic table's grids). ``bands`` are the observed bands.
     """
     if coronagraph is None:
         coronagraph = band_scene_coronagraph(directory)
     path = with_instrument(
-        make_path(n=_N, step=_STEP, detector_n=256, detector_step=_STEP / 2),
+        make_path(
+            n=_N,
+            step=_STEP,
+            detector_n=256,
+            detector_step=_STEP / 2,
+        ),
         coronagraph=coronagraph,
     )
-    lod = float(coronagraph.grid.frame.lod_to_arcsec(550.0))
+    lod = float(coronagraph.frame.lod_to_arcsec(550.0))
     nodes = jnp.array([400.0, 500.0, 600.0, 700.0])
     contrast = jnp.broadcast_to(
         jnp.array([1e-10, 2e-10, 1.5e-10, 1e-10])[None, :, None], (3, 4, 3)
@@ -127,17 +135,27 @@ def band_scene_problem(directory, coronagraph=None):
     zodi = PrecomputedZodi(jnp.array([400.0, 700.0]), jnp.full(2, 1e12))
     scene = with_zodi(scene, zodi)
     exposure = cp.build_exposure(
-        (BAND,), epoch=scene.epoch, instrument="imager", time_d=0.0
+        bands, epoch=scene.epoch, instrument="imager", time_d=0.0
     )
     sampling = cp.build_sampling(path, exposure, order=4, scene=scene)
     return scene, path, exposure, sampling
 
 
-def expected_images(directory, coronagraph=None):
-    """The component images of the problem, as host arrays."""
-    scene, path, exposure, sampling = band_scene_problem(directory, coronagraph)
+def _images(rates):
+    arrays = {name: np.asarray(getattr(rates, name)) for name in COMPONENTS}
+    return {k: v[0] if v.shape[0] == 1 else v for k, v in arrays.items()}
+
+
+def expected_images(directory, coronagraph=None, **problem):
+    """The component images of the problem, as host arrays.
+
+    One observed band gives 2-D images; several give a leading band axis.
+    """
+    scene, path, exposure, sampling = band_scene_problem(
+        directory, coronagraph, **problem
+    )
     rates = cp.expected(scene, path, exposure, sampling=sampling)
-    return {name: np.asarray(getattr(rates, name))[0] for name in COMPONENTS}
+    return _images(rates)
 
 
 class TiltedSceneCoronagraph(SceneCoronagraph):
@@ -179,16 +197,17 @@ def test_expected_images_match_stored(tmp_path, precision):
         assert error <= tolerance * peak, name
 
 
-def _per_node_electrons(directory, coronagraph=None):
+def _per_node_electrons(directory, coronagraph=None, **problem):
     """Electron images from the photon reader, which renders every node.
 
     ``photon_rates`` keeps the nodes apart, and the detector's own yield turns
     them into electrons, so this reference never takes the band fold.
     """
-    scene, path, exposure, sampling = band_scene_problem(directory, coronagraph)
+    scene, path, exposure, sampling = band_scene_problem(
+        directory, coronagraph, **problem
+    )
     photons = cp.photon_rates(scene, path, exposure, sampling=sampling)
-    electrons = path.instruments[0].detector.electrons(photons)
-    return {name: np.asarray(getattr(electrons, name))[0] for name in COMPONENTS}
+    return _images(path.instruments[0].detector.electrons(photons))
 
 
 @pytest.fixture
@@ -250,6 +269,41 @@ def test_wavelength_dependent_operator_renders_every_node(
     assert error <= tolerance * peak
     flat = expected_images(tmp_path)["exozodi"]
     assert np.max(np.abs(images["exozodi"] - flat)) > 1e-3 * peak
+
+
+# Two disjoint bands inside the detector's 500 to 600 nm quantum-efficiency table.
+BANDS = (Band(505.0, 545.0), Band(555.0, 595.0))
+
+
+def _assert_matches_per_node(images, reference, tolerance, names=COMPONENTS):
+    for name in names:
+        peak = np.max(np.abs(reference[name]))
+        assert peak > 0, name
+        error = np.max(np.abs(images[name] - reference[name]))
+        print(f"{name} max |difference| / peak = {error / peak:.3e}")
+        assert error <= tolerance * peak, name
+
+
+@pytest.mark.medium(reason="two 256 by 256 renders of two bands")
+def test_multiband_product_folds_each_band_under_jit(
+    tmp_path, precision, operator_calls
+):
+    """Fails if a multi-band product with a disk cannot fold each band.
+
+    Two band-averaged children, one per observed band, both lit by the star,
+    planets, zodi and the exozodi disk. The render is jitted, each band's
+    operator is applied once, and both bands equal the per-node reference.
+    """
+    multiband = MultiBandCoronagraph(
+        tuple(band_scene_coronagraph(tmp_path, band) for band in BANDS)
+    )
+    problem = dict(bands=BANDS)
+    images = expected_images(tmp_path, multiband, **problem)
+    assert operator_calls == [1, 1]
+    reference = _per_node_electrons(tmp_path, multiband, **problem)
+    for band in range(2):
+        assert np.max(np.abs(reference["exozodi"][band])) > 0
+    _assert_matches_per_node(images, reference, TOLERANCE[np.dtype(precision).name])
 
 
 if __name__ == "__main__":

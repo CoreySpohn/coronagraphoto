@@ -684,9 +684,10 @@ def _node_function(
     branches = [with_model(m) for m in models]
     if band_branches is not None and defer_scenes:
         # The children's source grids may differ, so their results cannot share
-        # one switch; the band index is a Python int here.
-        return remat(
-            lambda w, i, j, samples=None: branches[band_branches[i]](w, i, j, samples)
+        # one switch. The band index is a Python int when the node is called, so
+        # the owning child is picked before the checkpoint traces its arguments.
+        return lambda w, i, j, samples=None: remat(branches[band_branches[i]])(
+            w, i, j, samples
         )
     if band_branches is not None:
         indices = jnp.asarray(band_branches)
