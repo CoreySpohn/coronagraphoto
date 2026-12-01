@@ -30,6 +30,7 @@ from hwoutils.leaves import canonical
 from hwoutils.numerics import eps, roundoff, sum_roundoff
 from hwoutils.precision import PrecisionError
 from hwoutils.provenance import StampMismatchError, bind_reads, stale_reads
+from hwoutils.testbudget import compiles as testbudget_compiles
 from hwoutils.testing import precision_pair, ulps
 from optixstuff import (
     ConstantThroughput,
@@ -2550,27 +2551,40 @@ def test_concreteness_check_treats_numbers_and_arrays_as_concrete():
     assert seen == [False, False, False, False, False, True]
 
 
-def test_ring_sampler_compiles_once_for_every_ring_and_separation(caplog):
-    """Fails if a ring, a separation value or a ring count compiles the sampler again.
+def test_ring_sampler_compiles_once_for_every_ring_and_separation():
+    """Fails if a ring or a separation value compiles the sampler again.
 
     Truth: the ring sampler is traced on the ring's array shapes, so a response
-    on more rings and other separations, with the same sources per ring, reuses
-    the sampler programs of an earlier build and compiles none (an exact count,
-    read from the compile log after the first build has warmed its own).
+    at other separations, with the same ring counts and sources per ring, reuses
+    every program of an earlier build and compiles none. The compile counter
+    reads real XLA compiles. The warm-up builds, run on cleared caches, must
+    count at least one so a counter that stopped counting cannot pass.
     """
     observatory = _instrument(PlateauCoronagraph(40, 0.25))
     scene = make_system(separation_arcsec=0.03)
     _, sampling = _build(scene, observatory, _BANDS, field_lod=0.0)
     selected = _sel(observatory)
-    cp.aperture_response(selected, sampling.quadrature, n_separations=3, n_angles=2)
-    with jax.log_compiles(True), caplog.at_level("WARNING"):
-        wide = cp.aperture_response(
+
+    def response(n_separations, max_separation_arcsec):
+        out = cp.aperture_response(
             selected,
             sampling.quadrature,
-            n_separations=9,
+            n_separations=n_separations,
             n_angles=2,
-            max_separation_arcsec=0.05,
+            max_separation_arcsec=max_separation_arcsec,
         )
-        jax.block_until_ready(wide)
+        jax.block_until_ready(out)
+        return out
+
+    testbudget_compiles.install()
+    jax.clear_caches()
+    before = testbudget_compiles.compile_count()
+    response(3, 0.04)
+    response(9, 0.04)
+    assert testbudget_compiles.compile_count() - before >= 1
+    before = testbudget_compiles.compile_count()
+    wide = response(9, 0.05)
+    narrow = response(3, 0.045)
     assert wide.throughput.shape[-1] == 9
-    assert not [r for r in caplog.records if "Compiling jit(_sample_ring)" in r.message]
+    assert narrow.throughput.shape[-1] == 3
+    assert testbudget_compiles.compile_count() - before == 0
