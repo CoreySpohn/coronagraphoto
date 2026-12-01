@@ -30,7 +30,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.epoch import Epoch
-from hwoutils.leaves import is_traced, require_tree
+from hwoutils.leaves import is_concrete, is_traced, require_tree
 from hwoutils.numerics import COARSEST
 from hwoutils.precision import PrecisionError, like, precision_of
 from hwoutils.provenance import build_stamps, merge_stamps, qualify
@@ -400,9 +400,7 @@ def _routed_children(coro, quadrature):
         return tuple(
             indices[id(coro.coronagraph_for_band(band))] for band in quadrature.bands
         )
-    if isinstance(coro, MultiBandCoronagraph) and not isinstance(
-        nodes, jax.core.Tracer
-    ):
+    if isinstance(coro, MultiBandCoronagraph) and not is_traced(nodes):
         return _node_child_ids(models, quadrature)
     return tuple(range(len(models)))
 
@@ -466,7 +464,7 @@ def _require_covered(observer, scene, time_d):
     """
     if observer is None or is_traced(time_d):
         return
-    if any(is_traced(leaf) for leaf in jax.tree.leaves(observer)):
+    if not is_concrete(observer):
         return
     if scene.field_sources is None and scene.field_galaxies is None:
         return
@@ -1331,7 +1329,7 @@ def _require_servable(scene, coro, quadrature):
         return
     diameter = scene.star.angular_diameter_arcsec(scene.dist_pc)
     nodes = quadrature.nodes_nm
-    if not isinstance(nodes, jax.core.Tracer):
+    if not is_traced(nodes):
         nodes = np.concatenate(
             [np.asarray(nodes)[i, :n] for i, n in enumerate(_real_counts(quadrature))]
         )
