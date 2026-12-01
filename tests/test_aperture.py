@@ -2595,17 +2595,19 @@ def test_aperture_weights_of_many_sources_share_one_program():
 
     Truth: the source-centred disk weights are one compiled program per grid
     shape, so the weights of 30 sources at other offsets cost a handful of
-    compiles on cleared caches, and a second set of offsets costs none.
+    compiles on cleared caches, and a second set of offsets costs none. The
+    grid is larger than the source window, so the sources move the window
+    origin and a window start that became static would compile per source.
     """
     from coronagraphoto.aperture import _weights
 
     frame = Frame(500, 6, "circumscribed")
     radius = 3.5
-    shape = (13, 13)
+    shape = (61, 61)
     rng = np.random.default_rng(5)
 
     def sweep(n):
-        for dx, dy in rng.uniform(-6, 6, (n, 2)):
+        for dx, dy in rng.uniform(-20, 20, (n, 2)):
             _weights(_RULE, frame, shape, radius, dx, dy)
 
     testbudget_compiles.install()
