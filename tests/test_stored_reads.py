@@ -37,7 +37,8 @@ from skyscapes.scene import FieldGalaxies, FieldSources, FlatStar
 import coronagraphoto as cp
 
 STORED = Path(__file__).parent / "data" / "stored_reads.npz"
-STORED_ULPS = 8
+# tol: algorithm, per lane: max(4x the Linux maximum, 4) peak ulps (see the test)
+STORED_ULPS = {"float64": 33, "float32": 4}
 _TERMS = ("planet", "star_leakage", "local_zodi", "exozodi", "thermal")
 
 
@@ -158,10 +159,16 @@ def test_render_entry_points_match_stored(precision):
 
     Each array is compared with the stored value to ``STORED_ULPS`` rounding
     operations at its own peak (``hwoutils.testing.stored_reference``); the
-    boolean flags compare exactly. Basis: the stored arrays come from the code
-    before the entry points shared one read, which changes no arithmetic, so
-    the macOS difference is zero in both lanes and the bound leaves room for
-    the platform's own round-off in the stored arrays.
+    boolean flags compare exactly. Basis: the stored arrays were made on macOS,
+    where the difference is zero in both lanes. The Linux runner (CI on the
+    commit that introduced the shared read) differed by 8.08 peak ulps in
+    float64, on ``photons_local_zodi`` (5.08e-20 against a bound of 8 ulps, 5.03e-20),
+    and every other key of the first problem stayed within 8 ulps; in float32
+    the largest difference was 3.1e-16 of an 8-ulp bound, that is zero. The
+    float64 bound is therefore four times 8.08, rounded up to 33. The float32
+    bound is the floor of 4, because four times the measured maximum is below
+    one ulp. The ``rich_`` keys have no Linux measurement yet; they take the
+    lane's bound, and the first CI run on them states their margin.
     """
     scene, path, exposure, sampling = _problem()
     photons = cp.photon_rates(scene, path, exposure, sampling=sampling)
@@ -203,7 +210,11 @@ def test_render_entry_points_match_stored(precision):
     rich = cp.observe(jax.random.key(7), scene, path, exposure, sampling=sampling)
     values["rich_observe_image"] = np.asarray(rich.image.data)
     ratios = stored_reference(
-        STORED, precision, values, PeakUlps(STORED_ULPS), "CORONAGRAPHOTO_REGEN_GOLDEN"
+        STORED,
+        precision,
+        values,
+        PeakUlps(STORED_ULPS[np.dtype(precision).name]),
+        "CORONAGRAPHOTO_REGEN_GOLDEN",
     )
     for name, ratio in ratios.items():
         print(f"{np.dtype(precision).name} {name} difference = {ratio:.3e} bounds")
