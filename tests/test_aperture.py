@@ -2765,21 +2765,58 @@ def test_the_response_and_the_event_check_judge_a_pupil_form_alike(
     assert (label in by_response) == (label in by_event) == (outcome == "unverified")
 
 
-def test_an_unverifiable_event_warns_on_a_concrete_read_and_is_silent_when_staged(
-    plateau,
-):
-    """Fails if a read drops the sampling's unverified labels or warns under a trace.
+_UNVERIFIED_READS = {
+    "photon_rates": (
+        "spectral sampling",
+        lambda a, hand: cp.photon_rates(*a, sampling=hand),
+    ),
+    "expected": ("spectral sampling", lambda a, hand: cp.expected(*a, sampling=hand)),
+    "planet_source_support": (
+        "spectral sampling",
+        lambda a, hand: cp.planet_source_support(*a, sampling=hand),
+    ),
+    "field_source_support": (
+        "spectral sampling",
+        lambda a, hand: cp.field_source_support(*a, sampling=hand),
+    ),
+}
 
-    Basis: exact. A hand-built sampling carries no stamps, so every checked
-    fact is unverified. The eager read warns ``UnverifiedWarning`` about the
-    sampling and points at the caller; the same read under ``jax.jit`` cannot
-    know the values and stays silent.
+
+@pytest.mark.parametrize(
+    "reader", [*_UNVERIFIED_READS, "aperture_record", "scene_aperture_rates"]
+)
+def test_an_unverifiable_event_warns_on_a_concrete_read_and_is_silent_when_staged(
+    plateau, reader
+):
+    """Fails if a read drops the unverified labels, blames the library, or warns staged.
+
+    Basis: exact. A hand-built sampling or record carries no stamps, so every
+    checked fact is unverified. Each eager reader warns ``UnverifiedWarning`` and
+    points at the caller's line; ``photon_rates`` under ``jax.jit`` cannot know the
+    values and stays silent.
     """
-    scene, observatory, exposure, sampling, _, _ = plateau
+    scene, observatory, exposure, sampling, response, record = plateau
     hand = replace(sampling, built_at=())
-    with pytest.warns(UnverifiedWarning, match="spectral sampling") as seen:
-        cp.photon_rates(scene, observatory, exposure, sampling=hand)
+    args = (scene, observatory, exposure)
+    if reader == "aperture_record":
+        what, read = (
+            "spectral sampling",
+            lambda: cp.aperture_record(*args, response, sampling=hand),
+        )
+    elif reader == "scene_aperture_rates":
+        bare = replace(record, scene_digests=jnp.zeros_like(record.scene_digests))
+        what, read = (
+            "aperture record",
+            lambda: cp.scene_aperture_rates(bare, scene, jnp.array([0.0])),
+        )
+    else:
+        what, call = _UNVERIFIED_READS[reader]
+        read = lambda: call(args, hand)  # noqa: E731
+    with pytest.warns(UnverifiedWarning, match=what) as seen:
+        read()
     assert seen[0].filename == __file__
+    if reader != "photon_rates":
+        return
 
     def staged(exposure):
         return cp.photon_rates(scene, observatory, exposure, sampling=hand)
