@@ -139,7 +139,8 @@ observatory.observer.require_covers(
 ## Unverified reads warn
 
 `scene_aperture_rates` and `aperture_record`, and every read that renders an image
-(`photon_rates`, `expected`, `observe`, `planet_source_support`), now emit
+(`photon_rates`, `expected`, `observe`, `planet_source_support`,
+`field_source_support`), now emit
 `hwoutils.provenance.UnverifiedWarning` when their inputs are concrete and a build
 fact could not be verified. The causes that remain are:
 
