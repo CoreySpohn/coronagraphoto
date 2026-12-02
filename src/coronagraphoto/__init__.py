@@ -19,6 +19,7 @@ from coronagraphoto.simulation import (
     observe,
     photon_rates,
     planet_source_support,
+    routed_coronagraphs,
 )
 
 __all__ = [
@@ -37,5 +38,6 @@ __all__ = [
     "observe",
     "photon_rates",
     "planet_source_support",
+    "routed_coronagraphs",
     "scene_aperture_rates",
 ]

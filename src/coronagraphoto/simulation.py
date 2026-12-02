@@ -40,6 +40,7 @@ from optixstuff import (
     SpectralSampling,
 )
 from optixstuff.coronagraph import (
+    AbstractCoronagraph,
     MultiBandCoronagraph,
 )
 from optixstuff.grids import (
@@ -243,6 +244,38 @@ def field_source_support(
     if field is None:
         return support
     return support & np.asarray(field.valid, dtype=bool)[None, :, None]
+
+
+def routed_coronagraphs(
+    coronagraph: AbstractCoronagraph, scene: Scene, sampling: SpectralSampling
+) -> tuple[int, ...]:
+    """Name the coronagraph components the render reads for a sampling.
+
+    A multiband coronagraph holds several components and the render reads only
+    the ones its route selects: for a band average, the component covering each
+    observing band; for single-wavelength products, the components the
+    quadrature's nodes can reach, in dispatch order (all of them when the nodes
+    are traced). A caller that needs the same components as the render (to read
+    or differentiate the hardware the render actually uses) takes the indices
+    here instead of repeating the route.
+
+    Args:
+        coronagraph: A coronagraph product, multiband or single.
+        scene: The unbatched scene. A scene with a disk or field galaxies needs
+            components that can render a scene.
+        sampling: The wavelength rule built for the event.
+
+    Returns:
+        Indices into ``coronagraph.coronagraphs`` in the render's order, with
+        repeats where two bands share a component; ``(0,)`` for a single
+        coronagraph.
+
+    Raises:
+        TypeError: A selected component cannot form images, or the scene has a
+            disk or field galaxies and a selected component cannot render a
+            scene.
+    """
+    return _band_ids(coronagraph, scene, sampling.quadrature)
 
 
 def _source_support(scene, observatory, exposure, sampling, read_positions):

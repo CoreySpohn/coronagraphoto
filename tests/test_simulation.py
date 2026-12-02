@@ -448,6 +448,42 @@ def test_planet_source_support_selects_each_component(
     )
 
 
+def test_routed_coronagraphs_names_the_components_the_render_reads(
+    multiband_source_domain,
+):
+    """Fails if the public route differs from the components the render reads.
+
+    Truth: with the red component first and the blue second, the bands name
+    the components that cover them, a rule with only a red band names red
+    alone, and a single product names its one component. The listed indices
+    are the ones ``planet_source_support`` reads, so the selection is the
+    render's own.
+    """
+    from conftest import exposure_for, make_path, make_system
+    from optixstuff.spectral import Band, Quadrature
+
+    import coronagraphoto as cp
+
+    path = multiband_source_domain
+    scene = make_system(separation_arcsec=0.06, smooth_planet=True)
+    coronagraph = path.select("imager").coronagraph
+
+    def routed(bands):
+        _, sampling = exposure_for(
+            scene, Quadrature.build(bands, path.select("imager"), order=1)
+        )
+        return cp.routed_coronagraphs(coronagraph, scene, sampling)
+
+    assert routed((Band(570.0, 580.0),)) == (0,)
+    assert routed((Band(520.0, 530.0),)) == (1,)
+    assert set(routed((Band(570.0, 580.0), Band(520.0, 530.0)))) == {0, 1}
+    single = make_path(n=16, detector_n=8)
+    _, one = exposure_for(scene, Quadrature.monochromatic(550.0))
+    assert cp.routed_coronagraphs(single.select("imager").coronagraph, scene, one) == (
+        0,
+    )
+
+
 @pytest.mark.medium(
     reason="One- and two-node queries through both the image and aperture tables"
 )
