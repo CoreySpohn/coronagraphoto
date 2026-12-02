@@ -39,8 +39,8 @@ from skyscapes.scene import FieldGalaxies, FieldSources, FlatStar
 import coronagraphoto as cp
 
 STORED = Path(__file__).parent / "data" / "stored_reads.npz"
-# tol: algorithm, per lane: max(4x the Linux maximum, 4) peak ulps (see the test)
-STORED_ULPS = {"float64": 33, "float32": 4}
+# tol: algorithm, per lane: 4x the Linux maximum (9.44 and 1.86 ulps) peak ulps
+STORED_ULPS = {"float64": 38, "float32": 8}
 _TERMS = ("planet", "star_leakage", "local_zodi", "exozodi", "thermal")
 
 
@@ -163,18 +163,12 @@ def test_render_entry_points_match_stored(precision):
     Each array is compared with the stored value to ``STORED_ULPS`` rounding
     operations at its own peak (``hwoutils.testing.stored_reference``); the
     boolean flags compare exactly. Basis: the stored arrays were made on macOS,
-    where the difference is zero in both lanes. The Linux runner (CI on the
-    commit that introduced the shared read) differed by 8.08 peak ulps in
-    float64, on ``photons_local_zodi`` (5.08e-20 against a bound of 8 ulps, 5.03e-20),
-    and every other key of the first problem stayed within 8 ulps; in float32
-    the largest difference was 3.1e-16 of an 8-ulp bound, that is zero. The
-    float64 bound is therefore four times 8.08, rounded up to 33. The float32
-    bound is the floor of 4, because four times the measured maximum is below
-    one ulp. The ``rich_`` keys passed on the Linux runner at the lane's bound
-    (all 37 within it) in the first run that held them; their per-key Linux
-    maxima were not logged, because the failing key below ended that run before
-    any margin printed, so they keep the lane's bound until a run that prints
-    them.
+    where the difference is zero in both lanes. The Linux runner (CI quick tier)
+    differs by at most 9.44 peak ulps in float64 (key ``rich_default_planet``,
+    0.286 of the earlier bound of 33) and by at most 1.86 peak ulps in float32
+    (key ``rich_default_exozodi``, 0.466 of the earlier bound of 4). Each bound
+    is four times its lane's Linux maximum, rounded up: 38 in float64 and 8 in
+    float32, so the Linux maximum is 0.25 of the bound or less in both lanes.
 
     The seeded noisy image of the first problem is stored: its counts are
     below 4, where ``jax.random.poisson`` multiplies uniforms, and it matched
@@ -184,17 +178,34 @@ def test_render_entry_points_match_stored(precision):
     logarithm and a log-gamma that nearly cancel). The Linux run drew different
     integers than the Mac reference in both lanes, by up to 26 counts, although
     all 37 rate keys matched: a rejection test that lands within float32
-    rounding of its threshold redraws that pixel from a fresh key. On the
-    Mac, perturbing the rates by 1e-8 changed none of 12800 pixels, 1e-6
-    changed one (by 12), and 1e-4 changed 153 (by up to 30), so a stored
+    rounding of its threshold redraws that pixel from a fresh key, so a stored
     integer image protects the rate no better than the rate keys do and fails
-    on a platform draw. The test instead checks the draw against the stored
-    rates: whole nonnegative counts, a total within 5 standard deviations of the
-    Poisson total, and the mean squared standardized residual within 0.3 to 1.7
-    (it is 0.78 for this seed, with a standard deviation of 0.18 over 64
-    pixels, and one redrawn pixel moves it by at most 0.15). A wrong live time,
-    a rate fed to the draw from another path or a missing term moves the total
-    or the residual out of that range.
+    on a platform draw.
+
+    The test instead checks the draw against the live expected rates of the
+    same run (``cp.expected``, summed and multiplied by the live time; the
+    stored rate keys guard the rates themselves). The image has 64 pixels
+    (8 by 8, one band) and an expected total of about 4600 counts. The checks are whole
+    nonnegative counts, a total within 5 standard deviations of the Poisson
+    total, and the mean squared standardized residual within 0.3 to 1.7 (for
+    this seed the total is 1.19 standard deviations from the mean and the
+    residual is 0.777; its standard deviation over 64 pixels is 0.18, and one
+    redrawn pixel moves it by at most 0.15). Measured on 20000 fresh Poisson
+    draws of the same means, the false rejection rate is 5.5e-4 per draw.
+    Measured detection power (4000 draws each): a rate or frame-time error of
+    5 percent is caught 5 percent of the time, 10 percent about 97 percent, 20
+    percent always; a frame count wrong by one moves the total by 50 percent
+    and is always caught. A missing term below about 6 percent of the total is
+    not caught here, and frame time enters only the draw, so a 5 percent
+    frame-time error passes this problem; the stored first-problem
+    ``observe_image`` is the other guard for it. The lower bound of 0.3 rejects
+    a deterministic or rounded draw, and the upper bound rejects read noise or
+    a doubled variance.
+
+    The expected mean assumes the test detector has zero dark current, clock
+    induced charge and read noise (the ``make_path`` defaults). Adding any of
+    them to the fixture fails the total or residual check; compute the mean
+    with ``detector.mean_and_variance`` in that case.
     """
     scene, path, exposure, sampling = _problem()
     photons = cp.photon_rates(scene, path, exposure, sampling=sampling)
