@@ -1,5 +1,6 @@
 """A record refuses a scene other than the one it froze, and names the path."""
 
+import copy
 import dataclasses
 
 import equinox as eqx
@@ -8,11 +9,13 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from conftest import PlateauCoronagraph, make_path, make_system, with_zodi
+from hwoutils.numerics import roundoff
 from hwoutils.provenance import StampMismatchError
-from optixstuff.spectral import Band
+from optixstuff.spectral import Band, Knots
 from skyscapes import LeinertZodi
-from skyscapes.disk import AYOExozodi
-from skyscapes.scene import FlatStar
+from skyscapes.disk import AYOExozodi, GraterDisk
+from skyscapes.scene import FlatStar, Star
+from zodi import SurfaceBrightnessDust
 
 import coronagraphoto as cp
 
@@ -57,6 +60,97 @@ def built():
         scene, observatory, exposure, response, sampling=sampling
     )
     return scene, record
+
+
+def _static_scene(star_knots=(400.0, 550.0, 700.0), **disk_static):
+    """A tabulated star and a parametric disk whose calibration is static data."""
+    star = Star(
+        wavelengths_nm=jnp.asarray(star_knots),
+        times_d=jnp.array([0.0]),
+        flux_density_jy=jnp.array([[1.0], [2.0], [1.5]]),
+    )
+    disk = GraterDisk(
+        amplitude=SurfaceBrightnessDust(level=jnp.asarray(3.0)),
+        n_slices_los=8,
+        rmin_AU=jnp.asarray(0.1),
+        rmax_AU=jnp.asarray(3.0),
+        wavelengths_nm=jnp.array([500.0, 650.0]),
+        Ag_grid=jnp.array([0.5, 0.5]),
+        sma_AU=jnp.asarray(1.0),
+        alpha_in=jnp.asarray(5.0),
+        alpha_out=jnp.asarray(-5.0),
+        ksi0_AU=jnp.asarray(0.03),
+        gamma=jnp.asarray(2.0),
+        beta=jnp.asarray(1.0),
+        g_HG_grid=jnp.array([0.0, 0.0]),
+        **disk_static,
+    )
+    return with_zodi(
+        make_system(star=star, separation_arcsec=0.03, disk=disk), LeinertZodi()
+    )
+
+
+@pytest.fixture(scope="module")
+def built_static():
+    """The record of a scene whose frozen paths carry static fields."""
+    path = make_path(detector_n=48, detector_step=0.3)
+    observatory = eqx.tree_at(
+        lambda p: p.instruments[0].coronagraph, path, PlateauCoronagraph(40, 0.25)
+    )
+    scene = _static_scene()
+    exposure = cp.build_exposure(
+        _BANDS, epoch=scene.epoch, instrument="imager", time_d=0.0
+    )
+    sampling = cp.build_sampling(observatory, exposure, scene=scene, field_lod=0.0)
+    response = cp.aperture_response(
+        observatory.select("imager"),
+        sampling.quadrature,
+        n_separations=5,
+        n_angles=4,
+        max_separation_arcsec=0.04,
+    )
+    record = cp.aperture_record(
+        scene, observatory, exposure, response, sampling=sampling
+    )
+    return scene, record
+
+
+def _with_static(scene, where, **fields):
+    """The scene with static fields of ``scene.<where>`` replaced, leaves untouched."""
+    node = copy.copy(getattr(scene, where))
+    for name, value in fields.items():
+        object.__setattr__(node, name, value)  # knots are init=False
+    return eqx.tree_at(lambda s: getattr(s, where), scene, node)
+
+
+@pytest.mark.parametrize(
+    ("label", "edit"),
+    [
+        (
+            "scene.disk",
+            lambda s: _with_static(s, "disk", calibration_band=Band(480.0, 620.0)),
+        ),
+        ("scene.disk", lambda s: _with_static(s, "disk", zero_point_jy=3600.0)),
+        (
+            "scene.star",
+            lambda s: _with_static(s, "star", knots=Knots([400.0, 560.0, 700.0])),
+        ),
+    ],
+    ids=["calibration-band", "zero-point", "star-knots"],
+)
+def test_a_changed_static_field_of_a_frozen_path_is_stale(built_static, label, edit):
+    """Fails if a scene that differs only in static data passes the record.
+
+    Truth: the leaves of the edited scene are the record's own (a disk's
+    calibration band and zero point, and a tabulated star's wavelength knots,
+    are static fields), yet the frozen sums were made under the old values, so
+    ``check_record`` raises naming the path.
+    """
+    scene, record = built_static
+    assert cp.check_record(record, _static_scene()) == ()
+    stale = edit(scene)
+    with pytest.raises(StampMismatchError, match=rf"{label.replace('.', r'\.')} \("):
+        cp.check_record(record, stale)
 
 
 def test_record_stamps_every_frozen_scene_path(built):
@@ -119,6 +213,14 @@ def test_a_matching_scene_is_unchanged_and_verified(built):
             "scene.midplane_inc_deg",
             lambda s: eqx.tree_at(
                 lambda x: x.midplane_inc_deg, s, s.midplane_inc_deg + 1.0
+            ),
+        ),
+        (
+            "scene.midplane_position_angle_deg",
+            lambda s: eqx.tree_at(
+                lambda x: x.midplane_position_angle_deg,
+                s,
+                s.midplane_position_angle_deg + 1.0,
             ),
         ),
     ],
@@ -208,3 +310,33 @@ def test_a_batched_scene_is_refused_and_a_stack_needs_a_list(built):
     with pytest.raises(ValueError, match="3 scenes"):
         cp.check_record(stacked, [scene, scene, scene])
     assert cp.check_record(stacked, [scene, _scene()]) == ()
+
+
+def test_a_vmapped_read_of_a_stacked_record_is_unverified_not_refused(built):
+    """Fails if a read under ``vmap`` over a stacked record raises or changes.
+
+    Truth: inside the ``vmap`` the digest leaf is traced, so every label is
+    unverified and nothing is refused, even for a scene the record did not
+    freeze (the host call before the trace is where the check belongs); each
+    row of the mapped read equals the plain read of that record.
+    """
+    scene, record = built
+    stacked = jax.tree.map(lambda leaf: jnp.stack([leaf, leaf]), record)
+    stale = eqx.tree_at(lambda x: x.disk, scene, AYOExozodi(level_zodis=4.0))
+
+    def read(target):
+        return jax.vmap(lambda r: cp.scene_aperture_rates(r, target, _TIMES))(stacked)
+
+    plain = cp.scene_aperture_rates(record, scene, _TIMES)
+    mapped = read(scene)
+    for single, many in zip(
+        jax.tree.leaves(plain), jax.tree.leaves(mapped), strict=True
+    ):
+        if np.issubdtype(single.dtype, np.floating):
+            rtol = roundoff(1, n_ops=64, dtype=single.dtype)
+            np.testing.assert_allclose(many[0], single, rtol=rtol, atol=0)
+        else:
+            np.testing.assert_array_equal(many[0], single)
+    read(stale)
+    with pytest.raises(StampMismatchError, match=r"scene\.disk"):
+        cp.check_record(record, stale)
