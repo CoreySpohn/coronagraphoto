@@ -219,7 +219,6 @@ scalar = detector.electrons(
         position.east_arcsec,
         position.north_arcsec,
         contrast=contrast,
-        time_d=0.0,
         sources=scene.sources(quad, sampling.resolution, 0.0),
     )
 )

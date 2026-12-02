@@ -55,9 +55,11 @@ cp.aperture_record(scene, observatory, exposure, other, sampling=sampling)
 The record remembers what it was built from. `record.reads` lists
 owner-qualified paths (`scene.star`, `observatory.instruments[imager].coronagraph`,
 `exposure.time_d`, `sampling.quadrature.nodes_nm`), `record.built_at` holds the
-build facts including the producer version, and `record.build_time_d` counts
-days from `record.epoch`. A scene on another epoch is refused by
-`scene_aperture_rates`.
+build facts of the hardware and layout including the producer version,
+`record.scene_digests` holds a digest of each frozen scene path, and
+`record.build_time_d` counts days from `record.epoch`. A scene on another epoch
+or with a changed frozen path is refused by `scene_aperture_rates` and
+`check_record`; for a stack of records pass `check_record` one scene per record.
 
 **Read.** A planet is an east and a north offset from the star and a photon flux
 density, observed at a time. The planet response is read linearly between rings
