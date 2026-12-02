@@ -1332,6 +1332,57 @@ def test_planet_beyond_the_hull_reads_zero_and_unsupported(tmp_path):
         np.testing.assert_array_equal(getattr(outer, name), 0.0)
 
 
+@pytest.mark.medium(reason="YIP load and a one-node, 12-ring response")
+def test_a_yip_that_omits_design_jitter_zernike_and_wfe_reads_verified(tmp_path):
+    """Fails if an undeclared YIP header fact is read as unknown or refused.
+
+    A synthetic YIP whose header carries no DESIGN, JITTER, ZERNIKE or WFE card
+    is prepared, turned into a response and a record, and read. The product
+    stamps each of those facts as ``absent`` (a fact the product does not have,
+    not one that could not be read), the response and record carry the same
+    stamps, ``check_record`` and ``check_response`` return no unverified label,
+    and the suite's warnings-as-errors filter makes the read prove that no
+    ``UnverifiedWarning`` fires. Basis: exact.
+    """
+    coro = open_yip(write_yip(tmp_path / "yip", declared=False)).prepare(
+        rules=(_RULE,), leakage_rule="aperture_mean"
+    )
+    stamps = dict(coro.built_at)
+    absent = [label for label, value in stamps.items() if value == "absent"]
+    for fact in ("design", "jitter_mas", "zernike", "wfe_pm"):
+        assert f"offaxis.{fact}" in absent, (fact, stamps)
+    assert "unknown" not in stamps.values()
+    scale = float(coro.frame.lod_to_arcsec(550.0))
+    observatory = observatory_for(
+        SimplePupil(
+            circumscribed_diameter_m=coro.frame.diameter_m,
+            collecting_area_m2=10.0,
+        ),
+        (ConstantThroughput(throughput=1.0),),
+        coro,
+        Detector(pixel_scale_arcsec=0.2 * scale, shape=(64, 64), qe=1.0),
+    )
+    scene = make_system(separation_arcsec=2.6 * scale)
+    exposure, sampling = _build(
+        scene, observatory, (Band(549.0, 551.0),), field_lod=0.0, order=1
+    )
+    response = cp.aperture_response(
+        _sel(observatory),
+        sampling.quadrature,
+        n_separations=12,
+        n_angles=8,
+        max_separation_arcsec=5.5 * scale,
+    )
+    assert "absent" in dict(response.built_at).values()
+    record = cp.aperture_record(
+        scene, observatory, exposure, response, sampling=sampling
+    )
+    assert cp.check_record(record, scene) == ()
+    assert cp.check_response(response, _sel(observatory), sampling.quadrature) == ()
+    inner = cp.aperture_rates(record, 2.6 * scale, 0.0, contrast=1e-10, time_d=0.0)
+    assert bool(inner.supported.all()) and np.all(np.asarray(inner.planet) > 0)
+
+
 @pytest.mark.medium(reason="one 21-ring response on a 48 pixel detector, 6 s cold")
 @vv.case("aperture-photon-budget", "code-verification")
 def test_curves_and_record_routes_agree_on_the_flag_across_the_stamp_edge():

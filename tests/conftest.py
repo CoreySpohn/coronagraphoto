@@ -689,7 +689,13 @@ YIP_PITCH_LOD, YIP_SIGMA_LOD = 0.5, 0.7
 
 
 def write_yip(
-    path, *, distinct_products=False, stellar_profile=None, reach=3, half_width=6
+    path,
+    *,
+    distinct_products=False,
+    stellar_profile=None,
+    reach=3,
+    half_width=6,
+    declared=True,
 ):
     """Single-wavelength Gaussian YIP with SI-labelled headers and even centre.
 
@@ -699,6 +705,8 @@ def write_yip(
     square of nodes at 1 lambda/D) and ``half_width`` that of the image tables;
     a closure that reads apertures up to a separation ``s`` needs both above
     ``s`` plus the aperture radius, since nothing outside them is rendered.
+    ``declared=False`` leaves the design, jitter, Zernike and wavefront-error
+    cards out of the headers, as a delivery that does not declare them does.
     """
     from yippy.testing import write_synthetic_yip
     from yippy.writer import yip_header
@@ -725,11 +733,13 @@ def write_yip(
     if stellar_profile is not None:
         stellar *= stellar_profile(np.hypot(xx, yy))
     sky = np.full((n, n), 0.3)
+    optics = (
+        dict(design="test-design", jitter_mas=0.0, zernike="none", wfe_nm=0.0)
+        if declared
+        else {}
+    )
     metadata = dict(
-        design="test-design",
-        jitter_mas=0.0,
-        zernike="none",
-        wfe_nm=0.0,
+        **optics,
         inscribed_diameter_m=4.7,
         obscured=0.2,
         low_nm=550.0,
