@@ -2779,6 +2779,16 @@ _UNVERIFIED_READS = {
         "spectral sampling",
         lambda a, hand: cp.field_source_support(*a, sampling=hand),
     ),
+    "observe": (
+        "spectral sampling",
+        lambda a, hand: cp.observe(
+            jax.random.key(0),
+            a[0],
+            a[1],
+            replace(a[2], plan=FramePlan(10.0, 2.0)),
+            sampling=hand,
+        ),
+    ),
 }
 
 

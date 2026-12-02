@@ -4,6 +4,7 @@ The public readers in :mod:`coronagraphoto.simulation` and the aperture tables
 in :mod:`coronagraphoto.aperture` both run the program through :func:`_run`.
 """
 
+import os
 from dataclasses import replace
 from functools import partial
 
@@ -90,6 +91,10 @@ def _planet_samples(
 
 # Disk sub-samples per source-cell side; see ``_refined``.
 _DISK_SUBSAMPLE = 4
+
+# The unverified-stamp warning blames the first frame outside this package, the
+# caller's line, however many internal layers a public reader has.
+_OWN_FRAMES = (os.path.join(os.path.dirname(__file__), ""),)
 
 
 def _refined(grid, factor):
@@ -1061,7 +1066,7 @@ def _require_servable(scene, coro, quadrature):
         model.require_servable(nodes, diameter)
 
 
-def _host_stage(scene, observatory, exposure, sampling, *, stacklevel=4):
+def _host_stage(scene, observatory, exposure, sampling):
     """Run the host checks and translations that precede every render.
 
     Selects the configuration, binds its coronagraph once, checks the event
@@ -1075,8 +1080,6 @@ def _host_stage(scene, observatory, exposure, sampling, *, stacklevel=4):
         observatory: The observatory the exposure is rendered with.
         exposure: The commanded event.
         sampling: The wavelength rule built for the event.
-        stacklevel: Frame the unverified-stamp warning points at; the default
-            is the caller of a public function that calls this one directly.
 
     Returns:
         ``(sel, coronagraph, time_d, speckle_time_d)``; the last is None
@@ -1093,7 +1096,11 @@ def _host_stage(scene, observatory, exposure, sampling, *, stacklevel=4):
         )
     unverified = sampling.check_event(exposure, selected=sel, scene=scene)
     if is_concrete(scene, observatory, exposure, sampling):
-        warn_unverified(unverified, what="spectral sampling", stacklevel=stacklevel)
+        warn_unverified(
+            unverified,
+            what="spectral sampling",
+            skip_file_prefixes=_OWN_FRAMES,
+        )
     time_d = _on_epoch(
         exposure,
         scene.epoch,
