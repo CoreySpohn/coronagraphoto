@@ -24,6 +24,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import optixstuff as ox
+import pytest
 from conftest import make_path, make_system, with_zodi
 from hwoutils.epoch import Epoch
 from hwoutils.testing import PeakUlps, stored_reference
@@ -155,6 +156,7 @@ def _record_values(prefix, rates, names, flags):
     return values
 
 
+@pytest.mark.medium(reason="three entry points on two problems, one compile each")
 def test_render_entry_points_match_stored(precision):
     """Fails if a render entry point drifts from the stored arrays.
 

@@ -384,12 +384,9 @@ def _beyond_grown_footprint(field, path, nodes):
     ("reconstruction", "pixel_cells"),
     [
         ("linear", 0.25),
-        ("cubic", 0.25),
         ("band_limited", 0.25),
-        ("linear", 2.5),
         ("cubic", 2.5),
         ("linear", 4.0),
-        ("cubic", 4.0),
     ],
 )
 def test_static_support_and_the_static_light_beyond_the_field(

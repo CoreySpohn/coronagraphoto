@@ -170,6 +170,7 @@ def test_record_stamps_every_frozen_scene_path(built):
     assert reads - {"scene.planets[0].physical_model"} == set(_PATHS)
 
 
+@pytest.mark.medium(reason="first compile of the record read on the 48-pixel detector")
 def test_a_matching_scene_is_unchanged_and_verified(built):
     """Fails if a scene rebuilt from the same inputs is refused or reads differently.
 
@@ -312,6 +313,7 @@ def test_a_batched_scene_is_refused_and_a_stack_needs_a_list(built):
     assert cp.check_record(stacked, [scene, _scene()]) == ()
 
 
+@pytest.mark.medium(reason="one plain and one vmapped compile of the record read")
 def test_a_vmapped_read_of_a_stacked_record_is_unverified_not_refused(built):
     """Fails if a read under ``vmap`` over a stacked record raises or changes.
 
@@ -337,7 +339,7 @@ def test_a_vmapped_read_of_a_stacked_record_is_unverified_not_refused(built):
             np.testing.assert_allclose(many[0], single, rtol=rtol, atol=0)
         else:
             np.testing.assert_array_equal(many[0], single)
-    read(stale)
+    jax.eval_shape(lambda: read(stale))  # traces the staleness check, no compile
     with pytest.raises(StampMismatchError, match=r"scene\.disk"):
         cp.check_record(record, stale)
 

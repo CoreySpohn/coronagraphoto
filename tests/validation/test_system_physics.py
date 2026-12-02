@@ -25,6 +25,7 @@ from skyscapes.disk import ExovistaDisk
 from coronagraphoto import photon_rates
 
 
+@pytest.mark.medium(reason="the same closure at two detector samplings, two compiles")
 def test_aperture_closure_two_samplings():
     """Fails on area/unit/throughput errors in any of the four image terms.
 
