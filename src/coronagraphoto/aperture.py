@@ -222,7 +222,8 @@ class ApertureRecord(eqx.Module):
             differ between targets, so they are a leaf and a stack of records
             holds one row set per target. :func:`check_record` compares them.
             An integer leaf, not differentiated; arithmetic on it makes the
-            record read as stale.
+            record read as stale, or as unverified where a row becomes zero,
+            and a float array is refused.
         local_zodi: The scene's local-zodi model, or None for no local zodi.
         sky_frame: The scene's ``SkyFrame``: its right ascension and
             declination (None for an unplaced scene) and the epoch, which is
@@ -973,9 +974,9 @@ def aperture_record(
     the selected configuration's speckle field, warm emission and flux scale.
     From the event: ``exposure.time_d`` and ``exposure.pointing.roll_deg``. From
     the sampling: its own reads. ``built_at`` holds the response's and the
-    sampling's stamps under those prefixes, and under ``scene`` one digest of
-    the leaves of each scene path above (``scene.star``, ``scene.dynamics.frame``
-    and so on; ``unknown`` when built under a trace), which
+    sampling's stamps under those prefixes; the scene's digests are the
+    ``scene_digests`` leaf (one row per path above, ``scene.star``,
+    ``scene.dynamics.frame`` and so on, zero when built under a trace), which
     :func:`check_record` compares at the read. A coronagraph that defines
     ``require_fresh_calibration`` is asked, once on the host, about the cached
     readers the record uses (``uniform_sky_map``).
@@ -1185,7 +1186,11 @@ def check_record(
     each in ``record.scene_digests``. This compares the epoch, then recomputes
     the digests on ``scene`` and compares them bit for bit, so a scene rebuilt
     from the same inputs passes and a changed listed value is refused with the
-    path named. The planets and their orbits are not compared: they are what
+    path named. A digest covers a path's leaves and its static fields (a
+    disk's calibration band, a star's knots). It is dtype sensitive: a record
+    built from a scene with Python-float leaves is refused for the same scene
+    canonicalized to float32, so read a record with a scene at the precision it
+    was built at. The planets and their orbits are not compared: they are what
     the read varies.
 
     A stack of records (``scene_digests`` of shape (N, 6, 8)) is checked
