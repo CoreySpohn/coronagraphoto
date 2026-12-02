@@ -1219,6 +1219,11 @@ def check_record(
     """
     digests = record.scene_digests
     if digests.ndim == 2:
+        if not isinstance(scene, Scene):
+            raise ValueError(
+                "the record is for one target; pass one unbatched scene, not "
+                f"a {type(scene).__name__}"
+            )
         scenes = (scene,)
     elif digests.ndim == 3:
         if isinstance(scene, Scene):
@@ -1233,7 +1238,9 @@ def check_record(
                 "scenes were given"
             )
     else:
-        raise ValueError(f"scene_digests has shape {digests.shape}; expected (6, 8)")
+        raise ValueError(
+            f"scene_digests has shape {digests.shape}; expected (6, 8) or (N, 6, 8)"
+        )
     for one in scenes:
         if one.batch_shape:
             raise ValueError(

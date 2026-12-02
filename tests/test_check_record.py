@@ -340,3 +340,19 @@ def test_a_vmapped_read_of_a_stacked_record_is_unverified_not_refused(built):
     read(stale)
     with pytest.raises(StampMismatchError, match=r"scene\.disk"):
         cp.check_record(record, stale)
+
+
+def test_a_single_record_refuses_a_list_of_scenes(built):
+    """Fails if a list given for one record raises anything but a ValueError.
+
+    Truth: one record is for one target, so a list is refused with the same
+    kind of error the stacked branch raises, and a stack of stacks names both
+    accepted shapes.
+    """
+    scene, record = built
+    with pytest.raises(ValueError, match="one unbatched scene"):
+        cp.check_record(record, [scene])
+    nested = jax.tree.map(lambda leaf: jnp.stack([leaf, leaf]), record)
+    nested = jax.tree.map(lambda leaf: jnp.stack([leaf, leaf]), nested)
+    with pytest.raises(ValueError, match=r"\(6, 8\) or \(N, 6, 8\)"):
+        cp.check_record(nested, [scene, scene])
