@@ -62,14 +62,16 @@ def built():
 def test_record_stamps_every_frozen_scene_path(built):
     """Fails if a frozen scene path has no stamp or the stamps leave the reads.
 
-    Truth: the scene's reads in the record and the ``scene.*`` stamp labels
-    name the same six paths, and each digest is concrete.
+    Truth: the scene's reads in the record and the digest rows name the same
+    six paths, each row is concrete (not zero), the leaf is a ``(6, 8)``
+    ``uint32`` array, and no scene fact is left in the static stamps.
     """
     _, record = built
-    stamps = dict(record.built_at)
-    scene_labels = tuple(sorted(k for k in stamps if k.startswith("scene.")))
-    assert scene_labels == _PATHS
-    assert all(stamps[k].startswith("tree:") for k in scene_labels)
+    digests = np.asarray(record.scene_digests)
+    assert digests.shape == (6, 8) and digests.dtype == np.uint32
+    assert digests.any(axis=-1).all()
+    assert cp.aperture._SCENE_LABELS == _PATHS
+    assert not [k for k, _ in record.built_at if k.startswith("scene.")]
     reads = {r for r in record.reads if r.startswith("scene.")}
     assert reads - {"scene.planets[0].physical_model"} == set(_PATHS)
 
@@ -184,5 +186,25 @@ def test_a_trace_reports_what_it_cannot_verify_and_does_not_raise(built):
 
     staged(stale)
     assert seen == [_PATHS]
-    bare = dataclasses.replace(record, built_at=())
+    bare = dataclasses.replace(record, scene_digests=jnp.zeros((6, 8), jnp.uint32))
     assert cp.check_record(bare, stale) == _PATHS
+
+
+def test_a_batched_scene_is_refused_and_a_stack_needs_a_list(built):
+    """Fails if a stacked scene is digested, or a stack is read against one scene.
+
+    Truth: a digest covers leaf shapes, so a ``Scene`` with a batch axis raises
+    ``ValueError`` asking for a list; a record stack given a bare scene, or a
+    list of the wrong length, raises ``ValueError`` too.
+    """
+    scene, record = built
+    batched = jax.tree.map(lambda *x: jnp.stack(x), scene, scene)
+    assert batched.batch_shape == (2,)
+    with pytest.raises(ValueError, match="list"):
+        cp.check_record(record, batched)
+    stacked = jax.tree.map(lambda *x: jnp.stack(x), record, record)
+    with pytest.raises(ValueError, match="list"):
+        cp.check_record(stacked, scene)
+    with pytest.raises(ValueError, match="3 scenes"):
+        cp.check_record(stacked, [scene, scene, scene])
+    assert cp.check_record(stacked, [scene, _scene()]) == ()

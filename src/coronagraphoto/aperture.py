@@ -30,6 +30,7 @@ every field with ``Rates.supported`` False, never NaN, so a sum or a gradient
 through it stays finite.
 """
 
+from collections.abc import Sequence
 from dataclasses import fields, replace
 
 import equinox as eqx
@@ -48,8 +49,10 @@ from hwoutils.provenance import (
     merge_stamps,
     prefix_stamps,
     qualify,
+    require_stamp_words,
     require_stamps,
     stamp_tree,
+    stamp_words,
 )
 from jax.typing import ArrayLike
 from jaxtyping import Array
@@ -212,6 +215,14 @@ class ApertureRecord(eqx.Module):
         thermal: The warm telescope's emission per detector pixel at each
             node, shape (W, Q); zero without ``warm_emission``. The emission
             is uniform, so a read is this times the aperture's ``n_pix``.
+        scene_digests: Digest words of the six scene paths the record froze,
+            shape (6, 8), ``uint32``, one row per ``_SCENE_LABELS`` entry
+            (the star, the frame, the local zodi, the disk and the two
+            midplane angles), zero where a digest was not available. They
+            differ between targets, so they are a leaf and a stack of records
+            holds one row set per target. :func:`check_record` compares them.
+            An integer leaf, not differentiated; arithmetic on it makes the
+            record read as stale.
         local_zodi: The scene's local-zodi model, or None for no local zodi.
         sky_frame: The scene's ``SkyFrame``: its right ascension and
             declination (None for an unplaced scene) and the epoch, which is
@@ -226,6 +237,7 @@ class ApertureRecord(eqx.Module):
             listed.
         built_at: Build facts: the response's and the sampling's stamps under
             the prefixes ``response`` and ``sampling``, and the producer.
+            Facts of the hardware and layout, shared by a stack of records.
     """
 
     sampling: SpectralSampling
@@ -242,6 +254,7 @@ class ApertureRecord(eqx.Module):
     unsupported: Array
     planet_unsupported: Array
     thermal: Array
+    scene_digests: Array
     local_zodi: AbstractLocalZodi | None
     sky_frame: SkyFrame
     epoch: Epoch = eqx.field(static=True)
@@ -1083,7 +1096,6 @@ def aperture_record(
     built_at = merge_stamps(
         prefix_stamps("response", response.built_at),
         prefix_stamps("sampling", sampling.built_at),
-        prefix_stamps("scene", _scene_stamps(scene)),
         build_stamps(
             producer="coronagraphoto.aperture_record", producer_version=__version__
         ),
@@ -1103,6 +1115,7 @@ def aperture_record(
         unsupported.astype(dtype),
         (~response.throughput_supported).astype(dtype),
         images.thermal[:, :, 0, 0],
+        _scene_words(scene),
         scene.local_zodi,
         scene.sky_frame,
         scene.epoch,
@@ -1123,6 +1136,10 @@ _SCENE_PATHS = (
     ("midplane_inc_deg", "disk"),
     ("midplane_position_angle_deg", "disk"),
 )
+
+
+# Row labels of ``ApertureRecord.scene_digests``.
+_SCENE_LABELS = tuple(sorted(f"scene.{path}" for path, _ in _SCENE_PATHS))
 
 
 def _scene_reads(scene):
@@ -1153,45 +1170,84 @@ def _scene_stamps(scene) -> Stamps:
     )
 
 
-def check_record(record: ApertureRecord, scene: Scene) -> tuple[str, ...]:
+def _scene_words(scene):
+    """The digest words of the six frozen scene paths, shape (6, 8), ``uint32``."""
+    return jnp.asarray(stamp_words(_scene_stamps(scene)))
+
+
+def check_record(
+    record: ApertureRecord, scene: Scene | Sequence[Scene]
+) -> tuple[str, ...]:
     """Refuse a scene that is not the one a record was built from.
 
     The record froze the scene's star, ``dynamics.frame``, local zodi, disk and
-    the two midplane angles (``record.reads`` names them) and stamped a digest
-    of each at the build. This compares the epoch, then recomputes the digests
-    on ``scene`` and compares them bit for bit, so a scene rebuilt from the same
-    inputs passes and a changed listed value is refused with the path named. The
-    planets and their orbits are not compared: they are what the read varies.
+    the two midplane angles (``record.reads`` names them) and holds a digest of
+    each in ``record.scene_digests``. This compares the epoch, then recomputes
+    the digests on ``scene`` and compares them bit for bit, so a scene rebuilt
+    from the same inputs passes and a changed listed value is refused with the
+    path named. The planets and their orbits are not compared: they are what
+    the read varies.
+
+    A stack of records (``scene_digests`` of shape (N, 6, 8)) is checked
+    against a sequence of N unbatched scenes, row by row. A ``Scene`` with a
+    batch axis cannot be digested per target, so pass the list.
 
     A digest needs concrete leaves, so under ``jax.jit`` or ``jax.vmap`` a
-    traced scene (or a record built under a trace, or built before the stamps
-    existed) is reported instead of refused: call this on the host before a
-    traced program, as with :func:`check_response`.
+    traced scene or record is reported instead of refused, as is a digest the
+    build could not compute: call this on the host before a traced program, as
+    with :func:`check_response`. :func:`scene_aperture_rates` does not check a
+    stacked record inside a ``vmap``, so call this on the stack first.
 
     Args:
-        record: The aperture record to read.
-        scene: The scene it will be read with.
+        record: The aperture record, or a stack of them, to read.
+        scene: The scene it will be read with, or one scene per stacked record.
 
     Returns:
-        The scene labels that could not be verified, sorted, for example
-        ``"scene.star"``.
+        The scene labels that could not be verified, in sorted order, for
+        example ``"scene.star"``.
 
     Raises:
-        ValueError: The scene's epoch differs from the record's.
-        StampMismatchError: A frozen scene path differs; the message names it.
+        ValueError: The epoch of a scene differs from the record's, a scene has
+            a batch axis, or the scenes do not match the record's stack.
+        StampMismatchError: A frozen scene path differs; the message names the
+            path and the stack index.
     """
-    if scene.epoch != record.epoch:
-        raise ValueError(
-            "the scene's epoch differs from the epoch the record's clock counts "
-            f"from ({scene.epoch!r} vs {record.epoch!r}); rebuild the record"
-        )
-    current = prefix_stamps("scene", _scene_stamps(scene))
-    built = tuple((k, v) for k, v in record.built_at if k.startswith("scene."))
-    return require_stamps(
-        built,
+    digests = record.scene_digests
+    if digests.ndim == 2:
+        scenes = (scene,)
+    elif digests.ndim == 3:
+        if isinstance(scene, Scene):
+            raise ValueError(
+                "the record is a stack of "
+                f"{digests.shape[0]}; pass one unbatched scene per record as a list"
+            )
+        scenes = tuple(scene)
+        if len(scenes) != digests.shape[0]:
+            raise ValueError(
+                f"the record stacks {digests.shape[0]} targets but {len(scenes)} "
+                "scenes were given"
+            )
+    else:
+        raise ValueError(f"scene_digests has shape {digests.shape}; expected (6, 8)")
+    for one in scenes:
+        if one.batch_shape:
+            raise ValueError(
+                "check_record needs unbatched scenes; a digest covers leaf shapes, "
+                "so pass one scene per stacked record as a list"
+            )
+        if one.epoch != record.epoch:
+            raise ValueError(
+                "the scene's epoch differs from the epoch the record's clock counts "
+                f"from ({one.epoch!r} vs {record.epoch!r}); rebuild the record"
+            )
+    current = np.stack([stamp_words(_scene_stamps(one)) for one in scenes])
+    if digests.ndim == 2:
+        current = current[0]
+    return require_stamp_words(
+        digests,
         current,
+        labels=_SCENE_LABELS,
         what="aperture record (stale for this scene)",
-        labels=[label for label, _ in current],
     )
 
 

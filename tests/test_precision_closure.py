@@ -845,6 +845,7 @@ def _aperture_problem():
         unsupported=jnp.zeros((1, 4, 4)),
         planet_unsupported=jnp.zeros((1, 1, 2)),
         thermal=jnp.array([[0.25]]),
+        scene_digests=jnp.zeros((6, 8), dtype=jnp.uint32),
         local_zodi=None,
         sky_frame=SkyFrame(10.0),
         epoch=make_system().epoch,
