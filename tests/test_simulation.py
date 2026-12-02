@@ -448,7 +448,7 @@ def test_planet_source_support_selects_each_component(
     )
 
 
-def test_routed_coronagraphs_names_the_components_the_render_reads(
+def test_routed_coronagraph_indices_names_the_components_the_render_reads(
     multiband_source_domain,
 ):
     """Fails if the public route differs from the components the render reads.
