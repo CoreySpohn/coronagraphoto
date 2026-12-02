@@ -76,6 +76,7 @@ from orbix.system import SkyFrame
 from skyscapes import AbstractLocalZodi, Scene
 
 from coronagraphoto._render import (
+    _OWN_FRAMES,
     _band_center_dtype,
     _host_child_index,
     _host_stage,
@@ -1029,7 +1030,9 @@ def aperture_record(
     nodes = quadrature.nodes_nm
     unverified = check_response(response, sel, quadrature)
     if is_concrete(response, sel, quadrature):
-        warn_unverified(unverified, what="aperture response", stacklevel=3)
+        warn_unverified(
+            unverified, what="aperture response", skip_file_prefixes=_OWN_FRAMES
+        )
     units = _units(sel, quadrature)
     _require_fresh(units, ("uniform_sky_map",))
     images = _run(
@@ -1647,7 +1650,9 @@ def scene_aperture_rates(
     _refuse_field_light(scene, "scene_aperture_rates")
     unverified = check_record(record, scene)
     if is_concrete(record, scene):
-        warn_unverified(unverified, what="aperture record", stacklevel=3)
+        warn_unverified(
+            unverified, what="aperture record", skip_file_prefixes=_OWN_FRAMES
+        )
     east, north = scene.positions(time_d)
     planet = scene.sources(record.quadrature, record.resolution, time_d).planets
 
