@@ -229,6 +229,7 @@ def closed_render_problem(render_problem, monkeypatch):
             star_luminosity_Lsun=None,
             calibration=jnp.empty((0,), dtype=flux.dtype),
             calibration_bands=(),
+            time_d=time_d,
         )
 
     def interior_coverage(source_grid, target_grid, **kwargs):

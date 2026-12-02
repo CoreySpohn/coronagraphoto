@@ -272,7 +272,6 @@ def _read_rates(record, curves, system, path, sources, position):
         position.east_arcsec,
         position.north_arcsec,
         contrast=CONTRAST,
-        time_d=0.0,
         sources=sources,
     )
     # These comparisons use the mean rates. Keep the squared-weight
