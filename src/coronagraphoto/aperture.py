@@ -509,9 +509,18 @@ def _model_stamps(model) -> Stamps:
 
 
 def _hardware_stamps(selected, quadrature) -> Stamps:
-    """Build facts of a selected view and a quadrature, from static data only."""
+    """Build facts of a selected view and a quadrature, from static data only.
+
+    The slot's pupil fact is ``hardware_facts``'s (the declared id, or a digest
+    of the coronagraph's frame), so a coronagraph model's own ``pupil_id`` stamp,
+    which is ``absent`` when it declares none, is left out of the merge.
+    """
     parts = [
-        prefix_stamps(prefix, _model_stamps(model))
+        tuple(
+            (label, value)
+            for label, value in prefix_stamps(prefix, _model_stamps(model))
+            if label != f"{prefix}.pupil_id"
+        )
         for _, prefix, model in _units(selected, quadrature)
     ]
     return merge_stamps(
