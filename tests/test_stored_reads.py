@@ -11,6 +11,7 @@ places them), and a speckle patch narrower than the detector, read by
 ``expected`` with ``static_beyond_speckle`` false and true. Its keys carry the
 ``rich_`` prefix and were stored from the code at 0f2eae8 (the commit that
 introduced the shared read), so every term of the record holds a nonzero value.
+Its seeded ``observe`` draw is not stored: see the test docstring.
 
 Regenerate one lane's arrays by running ``test_render_entry_points_match_stored``
 under that lane with ``CORONAGRAPHOTO_REGEN_GOLDEN=1``.
@@ -167,8 +168,31 @@ def test_render_entry_points_match_stored(precision):
     the largest difference was 3.1e-16 of an 8-ulp bound, that is zero. The
     float64 bound is therefore four times 8.08, rounded up to 33. The float32
     bound is the floor of 4, because four times the measured maximum is below
-    one ulp. The ``rich_`` keys have no Linux measurement yet; they take the
-    lane's bound, and the first CI run on them states their margin.
+    one ulp. The ``rich_`` keys passed on the Linux runner at the lane's bound
+    (all 37 within it) in the first run that held them; their per-key Linux
+    maxima were not logged, because the failing key below ended that run before
+    any margin printed, so they keep the lane's bound until a run that prints
+    them.
+
+    The seeded noisy image of the first problem is stored: its counts are
+    below 4, where ``jax.random.poisson`` multiplies uniforms, and it matched
+    on Linux. The noisy image of the rich problem is not stored. Its counts
+    are near 70, where ``jax.random.poisson`` casts the rate to float32 in
+    both lanes and runs a transformed rejection in float32 (a floor, a
+    logarithm and a log-gamma that nearly cancel). The Linux run drew different
+    integers than the Mac reference in both lanes, by up to 26 counts, although
+    all 37 rate keys matched: a rejection test that lands within float32
+    rounding of its threshold redraws that pixel from a fresh key. On the
+    Mac, perturbing the rates by 1e-8 changed none of 12800 pixels, 1e-6
+    changed one (by 12), and 1e-4 changed 153 (by up to 30), so a stored
+    integer image protects the rate no better than the rate keys do and fails
+    on a platform draw. The test instead checks the draw against the stored
+    rates: whole nonnegative counts, a total within 5 standard deviations of the
+    Poisson total, and the mean squared standardized residual within 0.3 to 1.7
+    (it is 0.78 for this seed, with a standard deviation of 0.18 over 64
+    pixels, and one redrawn pixel moves it by at most 0.15). A wrong live time,
+    a rate fed to the draw from another path or a missing term moves the total
+    or the residual out of that range.
     """
     scene, path, exposure, sampling = _problem()
     photons = cp.photon_rates(scene, path, exposure, sampling=sampling)
@@ -185,6 +209,7 @@ def test_render_entry_points_match_stored(precision):
         "observe_image": np.asarray(data.image.data),
     }
     scene, path, exposure, sampling = _rich_problem()
+    live_time = float(exposure.plan.frame_time_s * exposure.plan.n_frames)
     for tag, keep in (("default", False), ("static", True)):
         rich = cp.expected(
             scene,
@@ -193,6 +218,8 @@ def test_render_entry_points_match_stored(precision):
             static_beyond_speckle=keep,
             sampling=sampling,
         )
+        if tag == "default":
+            mean = np.asarray(rich.total()) * live_time
         values.update(
             _record_values(
                 f"rich_{tag}_",
@@ -208,7 +235,7 @@ def test_render_entry_points_match_stored(precision):
         )
     )
     rich = cp.observe(jax.random.key(7), scene, path, exposure, sampling=sampling)
-    values["rich_observe_image"] = np.asarray(rich.image.data)
+    counts = np.asarray(rich.image.data)
     ratios = stored_reference(
         STORED,
         precision,
@@ -218,3 +245,6 @@ def test_render_entry_points_match_stored(precision):
     )
     for name, ratio in ratios.items():
         print(f"{np.dtype(precision).name} {name} difference = {ratio:.3e} bounds")
+    assert np.all(counts >= 0) and np.all(counts == np.round(counts))
+    assert abs(counts.sum() - mean.sum()) < 5 * np.sqrt(mean.sum())
+    assert 0.3 < np.mean((counts - mean) ** 2 / mean) < 1.7
