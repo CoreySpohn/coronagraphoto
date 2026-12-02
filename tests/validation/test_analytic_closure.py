@@ -44,7 +44,14 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from conftest import YIP_PITCH_LOD, YIP_SIGMA_LOD, closure_system, make_path, write_yip
+from conftest import (
+    YIP_PITCH_LOD,
+    YIP_SIGMA_LOD,
+    closure_system,
+    make_path,
+    record_of_native_yip,
+    write_yip,
+)
 from jaxedith import rates as analytic_rates
 from optixstuff import Detector, WarmEmission
 from optixstuff.apertures import Circular
@@ -187,7 +194,7 @@ class Case:
     @cached_property
     def record(self):
         """Build the background lattice when a full rate read needs it."""
-        return cp.aperture_record(
+        return record_of_native_yip(
             self.system,
             self.path,
             self.exposure,
@@ -265,6 +272,7 @@ def _read_rates(record, curves, system, path, sources, position):
     """Reuse the same two compiled reads across angles and separations."""
     image = cp.aperture_rates(record, position, contrast=CONTRAST, time_d=0.0)
     analytic = analytic_rates(
+        sources,
         curves,
         system,
         path.select("imager"),
@@ -272,7 +280,6 @@ def _read_rates(record, curves, system, path, sources, position):
         position.east_arcsec,
         position.north_arcsec,
         contrast=CONTRAST,
-        sources=sources,
     )
     # These comparisons use the mean rates. Keep the squared-weight
     # terms out of the read and detector conversion.

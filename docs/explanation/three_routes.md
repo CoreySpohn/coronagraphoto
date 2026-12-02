@@ -212,6 +212,7 @@ aperture = detector.electrons(
 # Scalar route: radial curves of the coronagraph, no image.
 scalar = detector.electrons(
     jaxedith.rates(
+        scene.sources(quad, sampling.resolution, 0.0),
         coro.curves(rule),
         scene,
         observatory.select("imager"),
@@ -219,7 +220,6 @@ scalar = detector.electrons(
         position.east_arcsec,
         position.north_arcsec,
         contrast=contrast,
-        sources=scene.sources(quad, sampling.resolution, 0.0),
     )
 )
 ```

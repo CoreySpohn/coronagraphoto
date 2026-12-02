@@ -13,12 +13,15 @@ import numpy as np
 import optixstuff as ox
 import pytest
 from conftest import (
+    TEST_PUPIL_ID,
     GaussianCoronagraph,
     PlateauCoronagraph,
     leinert_radiance,
     make_path,
     make_system,
     observatory_for,
+    record_of_band_path,
+    record_of_native_yip,
     with_instrument,
     with_zodi,
     write_yip,
@@ -29,7 +32,12 @@ from hwoutils.epoch import Epoch
 from hwoutils.leaves import canonical
 from hwoutils.numerics import eps, roundoff, sum_roundoff
 from hwoutils.precision import PrecisionError
-from hwoutils.provenance import StampMismatchError, bind_reads, stale_reads
+from hwoutils.provenance import (
+    StampMismatchError,
+    UnverifiedWarning,
+    bind_reads,
+    stale_reads,
+)
 from hwoutils.testbudget import compiles as testbudget_compiles
 from hwoutils.testing import precision_pair, ulps
 from optixstuff import (
@@ -1192,7 +1200,9 @@ def test_response_throughput_matches_stored_curve(tmp_path):
     scale = float(coro.frame.lod_to_arcsec(550.0))
     observatory = observatory_for(
         SimplePupil(
-            circumscribed_diameter_m=coro.frame.diameter_m, collecting_area_m2=10.0
+            circumscribed_diameter_m=coro.frame.diameter_m,
+            collecting_area_m2=10.0,
+            pupil_id=TEST_PUPIL_ID,
         ),
         (ConstantThroughput(throughput=1.0),),
         coro,
@@ -1292,7 +1302,9 @@ def test_planet_beyond_the_hull_reads_zero_and_unsupported(tmp_path):
     scale = float(coro.frame.lod_to_arcsec(550.0))
     observatory = observatory_for(
         SimplePupil(
-            circumscribed_diameter_m=coro.frame.diameter_m, collecting_area_m2=10.0
+            circumscribed_diameter_m=coro.frame.diameter_m,
+            collecting_area_m2=10.0,
+            pupil_id=TEST_PUPIL_ID,
         ),
         (ConstantThroughput(throughput=1.0),),
         coro,
@@ -1312,7 +1324,7 @@ def test_planet_beyond_the_hull_reads_zero_and_unsupported(tmp_path):
     rings = np.asarray(response.throughput_supported)[0, 0]
     step_lod = float(response.separation_step_arcsec) / scale
     np.testing.assert_array_equal(rings, np.arange(12) * step_lod <= 3.0)
-    record = cp.aperture_record(
+    record = record_of_native_yip(
         scene, observatory, exposure, response, sampling=sampling
     )
     inner = cp.aperture_rates(record, 2.6 * scale, 0.0, contrast=1e-10, time_d=0.0)
@@ -1369,6 +1381,7 @@ def test_curves_and_record_routes_agree_on_the_flag_across_the_stamp_edge():
         east, north = east_lod * scale, north_lod * scale
         image = cp.aperture_rates(record, east, north, contrast=1e-10, time_d=0.0)
         analytic = curve_rates(
+            sources,
             curves,
             scene,
             selected,
@@ -1376,7 +1389,6 @@ def test_curves_and_record_routes_agree_on_the_flag_across_the_stamp_edge():
             east,
             north,
             contrast=1e-10,
-            sources=sources,
         )
         for rates in (image, analytic):
             if not np.any(rates.supported):
@@ -1560,7 +1572,9 @@ def unit_response(plateau):
     """Reuse the synthetic observatory with unit gain and table throughput."""
     _, original, _, _, response, _ = plateau
     observatory = observatory_for(
-        SimplePupil(circumscribed_diameter_m=6.0, collecting_area_m2=1.0),
+        SimplePupil(
+            circumscribed_diameter_m=6.0, collecting_area_m2=1.0, pupil_id=TEST_PUPIL_ID
+        ),
         (ConstantThroughput(1.0),),
         _sel(original).coronagraph,
         _sel(original).detector,
@@ -1916,6 +1930,7 @@ def test_aperture_geometry_uses_the_child_at_the_band_center():
                     circumscribed_diameter_m=6.0,
                     inscribed_diameter_m=4.0,
                     collecting_area_m2=20.0,
+                    pupil_id=TEST_PUPIL_ID,
                 ),
             ),
         ),
@@ -2123,7 +2138,10 @@ def test_unverified_products_are_admitted_and_a_changed_value_is_caught(plateau)
     scene, observatory, exposure, sampling, response, record = plateau
     hand = replace(response, built_at=(), reads=())
     assert cp.check_response(hand, _sel(observatory), sampling.quadrature)
-    built = cp.aperture_record(scene, observatory, exposure, hand, sampling=sampling)
+    with pytest.warns(UnverifiedWarning, match="unverified build stamps: .*layout"):
+        built = cp.aperture_record(
+            scene, observatory, exposure, hand, sampling=sampling
+        )
     assert built.planet_response.shape == record.planet_response.shape
     bare = replace(record, built_at=(), reads=())
     east, north = _offsets(0.03, 40.0)
@@ -2409,7 +2427,9 @@ def _path_world():
     grid = ox.grids.PixelGrid.pupil(16)
     stop = elements.SampledOptic(jnp.ones(grid.shape), grid, core.PlaneKind.PUPIL)
     pupil = SimplePupil(
-        circumscribed_diameter_m=6.0, collecting_area_m2=np.pi * 6.0**2 / 4
+        circumscribed_diameter_m=6.0,
+        collecting_area_m2=np.pi * 6.0**2 / 4,
+        pupil_id=TEST_PUPIL_ID,
     )
     coronagraph = interop.PathCoronagraph.from_path(
         path_module.OpticalPath((path_module.Stage("stop", stop),)),
@@ -2512,13 +2532,17 @@ def test_a_path_coronagraph_response_carries_calibration_and_refuses_when_stale(
         max_separation_arcsec=0.5 * scale,
     )
     assert any(label.startswith("coronagraph.") for label, _ in response.built_at)
-    cp.aperture_record(scene, observatory, exposure, response, sampling=sampling)
+    record_of_band_path(scene, observatory, exposure, response, sampling=sampling)
     edited = eqx.tree_at(
         lambda o: o.instruments[0].coronagraph.core_path.stages[-1].op.transmission,
         observatory,
         replace_fn=lambda t: (1.0 + 1e-6) * t,
     )
-    with pytest.raises(StampMismatchError, match="recalibrated"):
+    # The stale cached read is refused after the response check has reported.
+    with (
+        pytest.warns(UnverifiedWarning, match=r"coronagraph\.wavelength_nm$"),
+        pytest.raises(StampMismatchError, match="recalibrated"),
+    ):
         cp.aperture_record(scene, edited, exposure, response, sampling=sampling)
     live = cp.aperture_response(
         _sel(edited),

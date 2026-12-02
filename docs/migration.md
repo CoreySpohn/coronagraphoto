@@ -16,7 +16,7 @@ Every reader takes the sampling as a keyword.
 roll is `data.exposure.pointing.roll_deg`, and the image grid no longer carries
 it. A simulated draw has `data.variance` equal to None, and `data.valid` marks
 every pixel valid. A sampling or observation built by an older stack is refused
-with a `StampMismatchError`.
+with a `hwoutils.provenance.StampMismatchError`.
 
 Aperture products follow the same objects. `aperture_response(selected=observatory.select(name), ...)`
 replaces `aperture_response(instrument=...)`, and `aperture_record` takes
@@ -135,6 +135,18 @@ observatory.observer.require_covers(
     Epoch(2451545.0), jnp.array([0.0, 10.0]), "the exposure times"
 )
 ```
+
+## Unverified reads warn
+
+`scene_aperture_rates` and `aperture_record` now emit
+`hwoutils.provenance.UnverifiedWarning` when their inputs are concrete and a build
+fact could not be verified: a record built under `jax.jit` or by hand, a response
+stored before it kept stamps, or hardware that declares no pupil identifier or
+design. `check_record` and `check_response` still only return the labels. Call them on
+the host first to see which facts are open, and filter the warning to an error for a
+strict run with `warnings.simplefilter("error", UnverifiedWarning)`. Under a trace the
+reads stay silent. `routed_coronagraphs` is now `routed_coronagraph_indices`, with the
+same arguments and result.
 
 ## Dependency floors
 

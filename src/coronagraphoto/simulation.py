@@ -179,7 +179,8 @@ def planet_source_support(
         ValueError: A band center falls outside every multiband component the
             renderer holds for the quadrature, or the instrument is not named
             in the observatory.
-        StampMismatchError: The sampling was built for other hardware.
+        hwoutils.provenance.StampMismatchError: The sampling was built for other
+            hardware.
     """
     return _source_support(
         scene,
@@ -228,7 +229,8 @@ def field_source_support(
             in the observatory, or the scene has field sources and the
             observatory states no observer or one whose trajectory misses the
             event time.
-        StampMismatchError: The sampling was built for other hardware.
+        hwoutils.provenance.StampMismatchError: The sampling was built for other
+            hardware.
     """
     field = scene.field_sources
     observer = _scene_observer(scene, observatory)
@@ -246,7 +248,7 @@ def field_source_support(
     return support & np.asarray(field.valid, dtype=bool)[None, :, None]
 
 
-def routed_coronagraphs(
+def routed_coronagraph_indices(
     coronagraph: AbstractCoronagraph, scene: Scene, sampling: SpectralSampling
 ) -> tuple[int, ...]:
     """Name the coronagraph components the render reads for a sampling.
@@ -618,7 +620,8 @@ def photon_rates(
             instrument is not named in the observatory, or the scene has field
             sources or galaxies and the observatory states no observer or an
             observer whose trajectory misses the event time.
-        StampMismatchError: The sampling was built for other hardware.
+        hwoutils.provenance.StampMismatchError: The sampling was built for other
+            hardware.
         PrecisionError: A float32 event time would lose an epoch difference.
     """
     return _read(
@@ -684,7 +687,8 @@ def expected(
             instrument is not named in the observatory, or the scene has field
             sources or galaxies and the observatory states no observer or an
             observer whose trajectory misses the event time.
-        StampMismatchError: The sampling was built for other hardware.
+        hwoutils.provenance.StampMismatchError: The sampling was built for other
+            hardware.
         PrecisionError: A float32 event time would lose an epoch difference.
     """
     return _read(
@@ -733,7 +737,8 @@ def observe(
             observatory, or the scene has field sources or galaxies and the
             observatory states no observer or one whose trajectory misses the
             event time.
-        StampMismatchError: The sampling was built for other hardware.
+        hwoutils.provenance.StampMismatchError: The sampling was built for other
+            hardware.
     """
     _require_on_axis(exposure)
     if exposure.plan is None:

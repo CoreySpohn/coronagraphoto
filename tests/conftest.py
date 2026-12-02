@@ -71,6 +71,7 @@ import numpy as np
 import zodi
 from hwoutils.constants import Mearth2kg, Msun2kg
 from hwoutils.epoch import Epoch
+from hwoutils.provenance import UnverifiedWarning
 from jax.scipy.special import erf
 from optixstuff import (
     ConstantThroughput,
@@ -102,6 +103,9 @@ from skyscapes.physical_model import AbstractPhysicalModel, GridPhysicalModel
 from skyscapes.scene import FlatStar, Planet, Scene, Star
 
 _RULE = Circular(0.7)
+# The synthetic pupil every test telescope and coronagraph declares, so the
+# pupil check is a verified match and a read has nothing unverified to report.
+TEST_PUPIL_ID = "test-pupil"
 
 
 def sightline(scene, time_d):
@@ -147,6 +151,11 @@ class GaussianCoronagraph(AbstractTableCoronagraph):
     sigma_lod: float = 0.35
     band_averaged: bool = eqx.field(static=True, default=False)
     chromatic: bool = eqx.field(static=True, default=False)
+
+    @property
+    def pupil_id(self):
+        """The synthetic pupil these tables were computed for."""
+        return TEST_PUPIL_ID
 
     def __init__(
         self,
@@ -479,7 +488,11 @@ def make_path(
         survival_fraction=0.9,
     )
     return observatory_for(
-        SimplePupil(circumscribed_diameter_m=6.0, collecting_area_m2=40.0),
+        SimplePupil(
+            circumscribed_diameter_m=6.0,
+            collecting_area_m2=40.0,
+            pupil_id=TEST_PUPIL_ID,
+        ),
         (ConstantThroughput(0.4),),
         coro,
         detector,
@@ -651,6 +664,37 @@ def closure_system(scale):
     )
 
 
+def record_of_native_yip(*args, **kwargs):
+    """Build an aperture record for a native YIP and check what it leaves unverified.
+
+    The synthetic delivery declares its design, pupil, jitter and aberration set,
+    but a native package has no plane identifier, so ``coronagraph.product_id``
+    is the one fact the response cannot verify.
+    """
+    import coronagraphoto as cp
+
+    with pytest.warns(
+        UnverifiedWarning, match=r"unverified build stamps: coronagraph\.product_id$"
+    ):
+        return cp.aperture_record(*args, **kwargs)
+
+
+def record_of_band_path(*args, **kwargs):
+    """Build an aperture record for a band-built path coronagraph and check the warning.
+
+    A path coronagraph calibrated over a band has no monochromatic wavelength, and
+    its stamp reports that as unknown, so ``coronagraph.wavelength_nm`` is the one
+    fact the response cannot verify.
+    """
+    import coronagraphoto as cp
+
+    with pytest.warns(
+        UnverifiedWarning,
+        match=r"unverified build stamps: coronagraph\.wavelength_nm$",
+    ):
+        return cp.aperture_record(*args, **kwargs)
+
+
 def closure_response(path, quadrature, rule, separation_arcsec, *, outer_neighbours=0):
     """Keep the original 33-ring spacing and phase through the last needed knot.
 
@@ -723,6 +767,11 @@ def write_yip(
         stellar *= stellar_profile(np.hypot(xx, yy))
     sky = np.full((n, n), 0.3)
     metadata = dict(
+        design="test-design",
+        pupil_id=TEST_PUPIL_ID,
+        jitter_mas=0.0,
+        zernike="none",
+        wfe_nm=0.0,
         inscribed_diameter_m=4.7,
         obscured=0.2,
         low_nm=550.0,
@@ -766,6 +815,11 @@ class IntegratedGaussianCoronagraph(AbstractImagingCoronagraph):
         static=True,
         default=PixelGrid.focal(32, 0.4, Frame(600.0, 6.0, "circumscribed")),
     )
+
+    @property
+    def pupil_id(self):
+        """The synthetic pupil these products were computed for."""
+        return TEST_PUPIL_ID
 
     @property
     def frame(self):
@@ -830,7 +884,11 @@ def gaussian_observation():
                 Band(480, 720), band_averaged, (543.0,)
             )
         observatory = observatory_for(
-            SimplePupil(circumscribed_diameter_m=6.0, collecting_area_m2=20.0),
+            SimplePupil(
+                circumscribed_diameter_m=6.0,
+                collecting_area_m2=20.0,
+                pupil_id=TEST_PUPIL_ID,
+            ),
             (TransmissiveElement(Transmission([500, 600], [0.4, 0.8])),),
             coro,
             Detector(

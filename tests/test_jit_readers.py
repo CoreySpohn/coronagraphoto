@@ -10,6 +10,7 @@ import numpy as np
 import optixstuff as ox
 import pytest
 from conftest import (
+    TEST_PUPIL_ID,
     GaussianCoronagraph,
     make_path,
     make_system,
@@ -343,7 +344,10 @@ def _two_child_observatory():
     )
     plain = make_path(n=16, step=0.5)
     pupil = SimplePupil(
-        circumscribed_diameter_m=6.0, inscribed_diameter_m=3.0, collecting_area_m2=40.0
+        circumscribed_diameter_m=6.0,
+        inscribed_diameter_m=3.0,
+        collecting_area_m2=40.0,
+        pupil_id=TEST_PUPIL_ID,
     )
     (configuration,) = plain.instruments
     return observatory_for(

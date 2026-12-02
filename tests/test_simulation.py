@@ -472,16 +472,16 @@ def test_routed_coronagraphs_names_the_components_the_render_reads(
         _, sampling = exposure_for(
             scene, Quadrature.build(bands, path.select("imager"), order=1)
         )
-        return cp.routed_coronagraphs(coronagraph, scene, sampling)
+        return cp.routed_coronagraph_indices(coronagraph, scene, sampling)
 
     assert routed((Band(570.0, 580.0),)) == (0,)
     assert routed((Band(520.0, 530.0),)) == (1,)
     assert set(routed((Band(570.0, 580.0), Band(520.0, 530.0)))) == {0, 1}
     single = make_path(n=16, detector_n=8)
     _, one = exposure_for(scene, Quadrature.monochromatic(550.0))
-    assert cp.routed_coronagraphs(single.select("imager").coronagraph, scene, one) == (
-        0,
-    )
+    assert cp.routed_coronagraph_indices(
+        single.select("imager").coronagraph, scene, one
+    ) == (0,)
 
 
 @pytest.mark.medium(

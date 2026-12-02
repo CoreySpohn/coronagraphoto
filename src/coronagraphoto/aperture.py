@@ -46,13 +46,14 @@ from hwoutils.provenance import (
     Stamps,
     bind_reads,
     build_stamps,
+    check_stamp_words,
+    check_stamps,
     merge_stamps,
     prefix_stamps,
     qualify,
-    require_stamp_words,
-    require_stamps,
     stamp_tree,
     stamp_words,
+    warn_unverified,
 )
 from jax.typing import ArrayLike
 from jaxtyping import Array
@@ -602,14 +603,15 @@ def check_response(
         them when the value stage did not run.
 
     Raises:
-        StampMismatchError: A recorded fact differs from the current one.
+        hwoutils.provenance.StampMismatchError: A recorded fact differs from the
+            current one.
         ValueError: The values differ (wrong nodes, bands, radius or probe).
         TypeError: ``selected`` is not the view of ``Observatory.select``.
     """
     require_selected(selected)
     current = _hardware_stamps(selected, quadrature)
     unverified = set(
-        require_stamps(
+        check_stamps(
             response.built_at,
             current,
             what="aperture response",
@@ -958,7 +960,9 @@ def aperture_record(
     measured again against the value the response stored). A coronagraph or
     detector swapped with ``equinox.tree_at`` therefore cannot pair its star
     leakage with the old planet throughput. The check costs one source image
-    per band, small beside the build.
+    per band, small beside the build. A fact the static stage could not verify
+    (a response stored before it kept stamps) emits
+    ``hwoutils.provenance.UnverifiedWarning`` on concrete inputs.
 
     The warm telescope's emission is uniform and carries no coronagraph factor,
     so the record keeps its per-pixel rate at each node (zero when the
@@ -1004,8 +1008,8 @@ def aperture_record(
     Raises:
         NotImplementedError: The exposure has an explicit pointing offset, or the
             scene has lit field point sources or field galaxies.
-        StampMismatchError: The response or the sampling was built for other
-            hardware, or a cached read of a coronagraph is stale.
+        hwoutils.provenance.StampMismatchError: The response or the sampling was
+            built for other hardware, or a cached read of a coronagraph is stale.
         ValueError: The response does not match the instrument or quadrature.
     """
     _refuse_field_light(scene, "aperture_record")
@@ -1014,7 +1018,9 @@ def aperture_record(
     )
     quadrature = sampling.quadrature
     nodes = quadrature.nodes_nm
-    check_response(response, sel, quadrature)
+    unverified = check_response(response, sel, quadrature)
+    if is_concrete(response, sel, quadrature):
+        warn_unverified(unverified, what="aperture response", stacklevel=3)
     units = _units(sel, quadrature)
     _require_fresh(units, ("uniform_sky_map",))
     images = _run(
@@ -1214,8 +1220,8 @@ def check_record(
     Raises:
         ValueError: The epoch of a scene differs from the record's, a scene has
             a batch axis, or the scenes do not match the record's stack.
-        StampMismatchError: A frozen scene path differs; the message names the
-            path and the stack index.
+        hwoutils.provenance.StampMismatchError: A frozen scene path differs; the
+            message names the path and the stack index.
     """
     digests = record.scene_digests
     if digests.ndim == 2:
@@ -1255,7 +1261,7 @@ def check_record(
     current = np.stack([stamp_words(_scene_stamps(one)) for one in scenes])
     if digests.ndim == 2:
         current = current[0]
-    return require_stamp_words(
+    return check_stamp_words(
         digests,
         current,
         labels=_SCENE_LABELS,
@@ -1575,7 +1581,10 @@ def scene_aperture_rates(
     Nothing is rebuilt. The scene must be the one the record was built from:
     :func:`check_record` compares the paths the record froze (``record.reads``
     lists them) and raises naming a stale one; under a trace it cannot refuse by
-    value, so call it on the host first.
+    value, so call it on the host first. On concrete inputs a path the check
+    could not verify (a record built under ``jax.jit`` or stored before it kept
+    digests) emits ``hwoutils.provenance.UnverifiedWarning``; filter it to an
+    error for a strict run.
 
     ``time_d`` has shape ``(T,)``, days from the scene's epoch, which must equal
     the record's epoch (a different epoch is refused, not reinterpreted);
@@ -1608,8 +1617,8 @@ def scene_aperture_rates(
         ValueError: ``time_d`` is not one-dimensional, the scene holds a batch of
             systems, or the scene's epoch differs from the record's.
         NotImplementedError: The scene's field light is not modeled.
-        StampMismatchError: A scene path the record froze has changed (see
-            :func:`check_record`).
+        hwoutils.provenance.StampMismatchError: A scene path the record froze has
+            changed (see :func:`check_record`).
     """
     # The scene owns its sample origin and must subtract it from host dates
     # before they reach JAX. Lists of traced dates instead follow JAX promotion.
@@ -1627,7 +1636,9 @@ def scene_aperture_rates(
     if scene.batch_shape:
         raise ValueError("scene_aperture_rates reads one system; vmap it over a batch")
     _refuse_field_light(scene, "scene_aperture_rates")
-    check_record(record, scene)
+    unverified = check_record(record, scene)
+    if is_concrete(record, scene):
+        warn_unverified(unverified, what="aperture record", stacklevel=3)
     east, north = scene.positions(time_d)
     planet = scene.sources(record.quadrature, record.resolution, time_d).planets
 

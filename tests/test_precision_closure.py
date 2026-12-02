@@ -1,5 +1,6 @@
 """Mixed-precision regressions for image and aperture rendering."""
 
+from contextlib import nullcontext
 from dataclasses import replace
 from inspect import unwrap
 
@@ -10,6 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from conftest import (
+    TEST_PUPIL_ID,
     exposure_for,
     make_path,
     make_system,
@@ -19,6 +21,7 @@ from conftest import (
 )
 from hwoutils.leaves import canonical
 from hwoutils.precision import PrecisionError, precision_of
+from hwoutils.provenance import UnverifiedWarning
 from hwoutils.testing import assert_precision_closed, precision_pair, ulps
 from optixstuff import (
     Detector,
@@ -54,6 +57,10 @@ class _TentCoronagraph(AbstractImagingCoronagraph):
     grid: PixelGrid = eqx.field(static=True)
     bandpass: Band | None = eqx.field(static=True, default=None)
     band_averaged: bool = eqx.field(static=True, default=True)
+
+    @property
+    def pupil_id(self):
+        return TEST_PUPIL_ID
 
     @property
     def frame(self):
@@ -230,7 +237,9 @@ def closed_render_problem(render_problem, monkeypatch):
             star_luminosity_Lsun=None,
             calibration=jnp.empty((0,), dtype=flux.dtype),
             calibration_bands=(),
-            time_d=time_d,
+            times_d=time_d,
+            # A stand-in read by the renderer alone, which checks no pair.
+            scene_digests=jnp.zeros((3, 8), dtype=jnp.uint32),
         )
 
     def interior_coverage(source_grid, target_grid, **kwargs):
@@ -872,18 +881,26 @@ def test_sampled_aperture_host_dates(precision, compiled):
     read = (
         eqx.filter_jit(cp.scene_aperture_rates) if compiled else cp.scene_aperture_rates
     )
-    expected = read(record, scene, [0.0, 0.03125]).star_leakage
-    assert expected[0, 0, 0, 0] != expected[0, 0, 0, 1]
-    for host_dates in (dates, tuple(dates)):
-        actual = read(record, sampled, host_dates).star_leakage
-        np.testing.assert_array_equal(actual, expected)
-    if not compiled or precision == np.dtype("float64"):
-        # A concrete array is host data eagerly and a binary64 input to JIT.
-        actual = read(record, sampled, np.asarray(dates)).star_leakage
-        np.testing.assert_array_equal(actual, expected)
-    if precision == np.dtype("float64"):
-        actual = read(record, sampled, jnp.asarray(dates)).star_leakage
-        np.testing.assert_array_equal(actual, expected)
+    # The hand-built record keeps no scene digests, so an eager read reports
+    # the scene paths as unverified; a compiled read is under a trace and silent.
+    guard = (
+        nullcontext()
+        if compiled
+        else pytest.warns(UnverifiedWarning, match="aperture record")
+    )
+    with guard:
+        expected = read(record, scene, [0.0, 0.03125]).star_leakage
+        assert expected[0, 0, 0, 0] != expected[0, 0, 0, 1]
+        for host_dates in (dates, tuple(dates)):
+            actual = read(record, sampled, host_dates).star_leakage
+            np.testing.assert_array_equal(actual, expected)
+        if not compiled or precision == np.dtype("float64"):
+            # A concrete array is host data eagerly and a binary64 input to JIT.
+            actual = read(record, sampled, np.asarray(dates)).star_leakage
+            np.testing.assert_array_equal(actual, expected)
+        if precision == np.dtype("float64"):
+            actual = read(record, sampled, jnp.asarray(dates)).star_leakage
+            np.testing.assert_array_equal(actual, expected)
 
 
 @pytest.mark.float64_only(reason="float32 traces and float64 reference in one process")

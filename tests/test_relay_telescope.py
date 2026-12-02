@@ -13,7 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from conftest import make_system, with_zodi
+from conftest import TEST_PUPIL_ID, make_system, record_of_band_path, with_zodi
 from hwoutils.numerics import eps
 from hwoutils.provenance import bind_reads
 from optixstuff import Detector, Instrument, Observatory, SimplePupil, Telescope
@@ -26,7 +26,11 @@ import coronagraphoto as cp
 from coronagraphoto.aperture import _frozen_reads, _units
 
 NPUP = 32
-PUPIL = SimplePupil(circumscribed_diameter_m=6.0, collecting_area_m2=np.pi * 6.0**2 / 4)
+PUPIL = SimplePupil(
+    circumscribed_diameter_m=6.0,
+    collecting_area_m2=np.pi * 6.0**2 / 4,
+    pupil_id=TEST_PUPIL_ID,
+)
 NOMINAL_NM = (0.0, 30.0, -20.0, 40.0)
 pytestmark = pytest.mark.medium(
     reason="two relay calibrations and staged renders with gradients"
@@ -167,7 +171,7 @@ def test_a_missing_telescope_root_fails_loudly_and_the_record_builder_binds_it()
         n_angles=1,
         max_separation_arcsec=0.5 * _scale(600.0),
     )
-    record = cp.aperture_record(
+    record = record_of_band_path(
         scene, observatory, exposure, response, sampling=sampling
     )
     assert "observatory.telescope.surface" in record.reads
@@ -282,7 +286,7 @@ def test_a_shifted_surface_is_served_by_both_readers_without_refusal():
             max_separation_arcsec=0.5 * _scale(600.0),
         )
 
-    record = cp.aperture_record(
+    record = record_of_band_path(
         scene, shifted, exposure, response_on(shifted), sampling=sampling
     )
     assert "observatory.telescope.surface" in record.reads
