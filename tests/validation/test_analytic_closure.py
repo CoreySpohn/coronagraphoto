@@ -49,7 +49,6 @@ from conftest import (
     YIP_SIGMA_LOD,
     closure_system,
     make_path,
-    record_of_native_yip,
     write_yip,
 )
 from jaxedith import rates as analytic_rates
@@ -194,7 +193,7 @@ class Case:
     @cached_property
     def record(self):
         """Build the background lattice when a full rate read needs it."""
-        return record_of_native_yip(
+        return cp.aperture_record(
             self.system,
             self.path,
             self.exposure,

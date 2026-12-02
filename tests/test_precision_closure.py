@@ -11,7 +11,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from conftest import (
-    TEST_PUPIL_ID,
     exposure_for,
     make_path,
     make_system,
@@ -57,10 +56,6 @@ class _TentCoronagraph(AbstractImagingCoronagraph):
     grid: PixelGrid = eqx.field(static=True)
     bandpass: Band | None = eqx.field(static=True, default=None)
     band_averaged: bool = eqx.field(static=True, default=True)
-
-    @property
-    def pupil_id(self):
-        return TEST_PUPIL_ID
 
     @property
     def frame(self):

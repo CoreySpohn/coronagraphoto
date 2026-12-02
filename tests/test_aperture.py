@@ -13,15 +13,12 @@ import numpy as np
 import optixstuff as ox
 import pytest
 from conftest import (
-    TEST_PUPIL_ID,
     GaussianCoronagraph,
     PlateauCoronagraph,
     leinert_radiance,
     make_path,
     make_system,
     observatory_for,
-    record_of_band_path,
-    record_of_native_yip,
     with_instrument,
     with_zodi,
     write_yip,
@@ -1202,7 +1199,6 @@ def test_response_throughput_matches_stored_curve(tmp_path):
         SimplePupil(
             circumscribed_diameter_m=coro.frame.diameter_m,
             collecting_area_m2=10.0,
-            pupil_id=TEST_PUPIL_ID,
         ),
         (ConstantThroughput(throughput=1.0),),
         coro,
@@ -1293,8 +1289,10 @@ def test_planet_beyond_the_hull_reads_zero_and_unsupported(tmp_path):
     is now unsupported there alone: its ring is flagged, every field is zero,
     and a planet at 2.6 lambda/D on the same record reads positive and
     supported. A ring is supported when every azimuth of it is inside the
-    nodes, so the table flags rings by the hull's inscribed radius. Basis:
-    exact.
+    nodes, so the table flags rings by the hull's inscribed radius. The record
+    is read from a native YIP with no plane identifier and a pupil with no
+    declared id, and the suite turns warnings into errors, so the read also
+    proves that neither is reported as unverified. Basis: exact.
     """
     coro = open_yip(write_yip(tmp_path / "yip")).prepare(
         rules=(_RULE,), leakage_rule="aperture_mean"
@@ -1304,7 +1302,6 @@ def test_planet_beyond_the_hull_reads_zero_and_unsupported(tmp_path):
         SimplePupil(
             circumscribed_diameter_m=coro.frame.diameter_m,
             collecting_area_m2=10.0,
-            pupil_id=TEST_PUPIL_ID,
         ),
         (ConstantThroughput(throughput=1.0),),
         coro,
@@ -1324,7 +1321,7 @@ def test_planet_beyond_the_hull_reads_zero_and_unsupported(tmp_path):
     rings = np.asarray(response.throughput_supported)[0, 0]
     step_lod = float(response.separation_step_arcsec) / scale
     np.testing.assert_array_equal(rings, np.arange(12) * step_lod <= 3.0)
-    record = record_of_native_yip(
+    record = cp.aperture_record(
         scene, observatory, exposure, response, sampling=sampling
     )
     inner = cp.aperture_rates(record, 2.6 * scale, 0.0, contrast=1e-10, time_d=0.0)
@@ -1570,14 +1567,20 @@ class ConstantFluxModel(BlackbodyPhysicalModel):
 @pytest.fixture(scope="module")
 def unit_response(plateau):
     """Reuse the synthetic observatory with unit gain and table throughput."""
-    _, original, _, _, response, _ = plateau
+    _, original, _, sampling, _, _ = plateau
     observatory = observatory_for(
-        SimplePupil(
-            circumscribed_diameter_m=6.0, collecting_area_m2=1.0, pupil_id=TEST_PUPIL_ID
-        ),
+        SimplePupil(circumscribed_diameter_m=6.0, collecting_area_m2=1.0),
         (ConstantThroughput(1.0),),
         _sel(original).coronagraph,
         _sel(original).detector,
+    )
+    # Built on this pupil: a response carries the digest of the one it saw.
+    response = cp.aperture_response(
+        _sel(observatory),
+        sampling.quadrature,
+        n_separations=5,
+        n_angles=4,
+        max_separation_arcsec=0.04,
     )
     response = eqx.tree_at(
         lambda r: r.throughput, response, jnp.ones_like(response.throughput)
@@ -1930,7 +1933,6 @@ def test_aperture_geometry_uses_the_child_at_the_band_center():
                     circumscribed_diameter_m=6.0,
                     inscribed_diameter_m=4.0,
                     collecting_area_m2=20.0,
-                    pupil_id=TEST_PUPIL_ID,
                 ),
             ),
         ),
@@ -2429,7 +2431,6 @@ def _path_world():
     pupil = SimplePupil(
         circumscribed_diameter_m=6.0,
         collecting_area_m2=np.pi * 6.0**2 / 4,
-        pupil_id=TEST_PUPIL_ID,
     )
     coronagraph = interop.PathCoronagraph.from_path(
         path_module.OpticalPath((path_module.Stage("stop", stop),)),
@@ -2532,17 +2533,14 @@ def test_a_path_coronagraph_response_carries_calibration_and_refuses_when_stale(
         max_separation_arcsec=0.5 * scale,
     )
     assert any(label.startswith("coronagraph.") for label, _ in response.built_at)
-    record_of_band_path(scene, observatory, exposure, response, sampling=sampling)
+    cp.aperture_record(scene, observatory, exposure, response, sampling=sampling)
     edited = eqx.tree_at(
         lambda o: o.instruments[0].coronagraph.core_path.stages[-1].op.transmission,
         observatory,
         replace_fn=lambda t: (1.0 + 1e-6) * t,
     )
     # The stale cached read is refused after the response check has reported.
-    with (
-        pytest.warns(UnverifiedWarning, match=r"coronagraph\.wavelength_nm$"),
-        pytest.raises(StampMismatchError, match="recalibrated"),
-    ):
+    with pytest.raises(StampMismatchError, match="recalibrated"):
         cp.aperture_record(scene, edited, exposure, response, sampling=sampling)
     live = cp.aperture_response(
         _sel(edited),

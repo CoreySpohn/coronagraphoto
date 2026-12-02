@@ -12,7 +12,6 @@ from conftest import (
     closure_response,
     closure_system,
     make_path,
-    record_of_native_yip,
     write_yip,
 )
 from optixstuff import Detector, FramePlan
@@ -121,9 +120,7 @@ def build_closure(tmp_path_factory):
             response = closure_response(
                 path, sampling.quadrature, rule, separation, outer_neighbours=1
             )
-        record = record_of_native_yip(
-            system, path, exposure, response, sampling=sampling
-        )
+        record = cp.aperture_record(system, path, exposure, response, sampling=sampling)
         rates = cp.aperture_rates(record, east, north, contrast=contrast, time_d=0.0)
         electrons = detector.electrons(rates)
 
@@ -283,7 +280,7 @@ def test_background_closure(closure):
     doubled = eqx.tree_at(
         lambda s: s.disk.amplitude.level, system, 2 * system.disk.amplitude.level
     )
-    record = record_of_native_yip(
+    record = cp.aperture_record(
         doubled, path, exposure, c["response"], sampling=sampling
     )
     rates = cp.aperture_rates(record, *c["offsets"], contrast=c["contrast"], time_d=0.0)
