@@ -59,6 +59,7 @@ from coronagraphoto._render import (
     _host_stage,
     _planet_positions,
     _refuse_numpy_leaves,
+    _require_on_axis,
     _run,
     _source_offsets_lod,
 )
@@ -701,6 +702,7 @@ def observe(
             event time.
         StampMismatchError: The sampling was built for other hardware.
     """
+    _require_on_axis(exposure)
     if exposure.plan is None:
         raise ValueError("observe needs an exposure built with a FramePlan")
     rates, sel = _read(

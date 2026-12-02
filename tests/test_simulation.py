@@ -1484,6 +1484,29 @@ def test_observe_is_the_detector_draw_of_the_expected_electrons(planned_observat
         )
 
 
+def test_observe_refuses_an_off_axis_exposure_before_any_other_check(
+    planned_observation,
+):
+    """Fails if another check answers before the on-axis refusal.
+
+    Truth: an exposure with an explicit pointing offset raises
+    ``NotImplementedError`` even when it also has no frame plan or names an
+    instrument the observatory lacks, as ``observe`` checked before the shared
+    read.
+    """
+    scene, instrument, exposure, sampling = planned_observation
+    off_axis = replace(
+        exposure, pointing=Pointing(exposure.pointing.roll_deg, [0.0, 0.0])
+    )
+    key = jax.random.key(0)
+    for broken in (
+        replace(off_axis, plan=None),
+        replace(off_axis, instrument="missing"),
+    ):
+        with pytest.raises(NotImplementedError, match="offset_mas=None"):
+            cp.observe(key, scene, instrument, broken, sampling=sampling)
+
+
 def test_observe_draw_stack_keeps_one_exposure(planned_observation):
     """Three draws have a draw axis and exactly the original unbatched exposure."""
     scene, instrument, exposure, sampling = planned_observation
