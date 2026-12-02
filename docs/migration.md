@@ -140,9 +140,21 @@ observatory.observer.require_covers(
 
 `scene_aperture_rates` and `aperture_record` now emit
 `hwoutils.provenance.UnverifiedWarning` when their inputs are concrete and a build
-fact could not be verified: a record built under `jax.jit` or by hand, a response
-stored before it kept stamps, or hardware that declares no pupil identifier or
-design. `check_record` and `check_response` still only return the labels. Call them on
+fact could not be verified. The causes that remain are:
+
+- a record or response built under `jax.jit` or by hand, which has an empty
+  `built_at` and no digests;
+- a response or sampling stored before it kept stamps;
+- a sampling assembled by hand (`SpectralSampling` with no `built_at`); a hand-built
+  `Quadrature` alone is not a cause, since its layout stamps as `absent`;
+- a pupil identifier declared on one side and not on the other (a declared id against
+  an undeclared one is left unverified, because neither can say the pupil is the same).
+
+A hardware object that declares no pupil identifier or design is not a cause: an
+undeclared telescope pupil is digested from its geometry, an undeclared coronagraph
+pupil from its frame, and a YIP that omits its design, jitter, Zernike or wavefront
+cards stamps each as `absent`, so adding a `pupil_id` to silence the warning does
+nothing. `check_record` and `check_response` still only return the labels. Call them on
 the host first to see which facts are open, and filter the warning to an error for a
 strict run with `warnings.simplefilter("error", UnverifiedWarning)`. Under a trace the
 reads stay silent. `routed_coronagraphs` is now `routed_coronagraph_indices`, with the
