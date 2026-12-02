@@ -961,8 +961,8 @@ def aperture_record(
     ``response`` must have been built for this instrument and for
     ``sampling.quadrature``. A static stage first compares the response's build
     stamps with the hardware and sampling, also under ``jax.jit``, and raises
-    ``StampMismatchError`` naming the label that differs. On concrete inputs the
-    call then also refuses another one
+    ``hwoutils.provenance.StampMismatchError`` naming the label that differs. On
+    concrete inputs the call then also refuses another one
     with a ``ValueError`` naming what differs: the wavelength nodes or bands,
     the detector pixel scale or a band's lambda/D frame (through the aperture
     radius), or the coronagraph tables (through one source per band,
