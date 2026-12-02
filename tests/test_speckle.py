@@ -98,7 +98,9 @@ def test_speckle_leakage_day_clock():
                 speckle,
                 is_leaf=lambda v: v is None,
             )
-        event, sampling = exposure_for(scene, q, time_d=time_d, roll_deg=roll_deg)
+        event, sampling = exposure_for(
+            scene, q, time_d=time_d, roll_deg=roll_deg, observatory=path
+        )
         return photon_rates(scene, path, event, sampling=sampling)
 
     def band_mean(star, time):
@@ -203,7 +205,7 @@ def test_render_converts_scene_time_once_and_refuses_x32(precision):
         q = Quadrature.build(
             (Band(549.5, 550.5),), system, path.select("imager"), speckle, order=1
         )
-        event, sampling = exposure_for(system, q, time_d=time_d)
+        event, sampling = exposure_for(system, q, time_d=time_d, observatory=path)
         return photon_rates(system, path, event, sampling=sampling)
 
     zero = render(t_s * s2d, Halo(epoch_d=0.0))
@@ -242,7 +244,9 @@ def test_speckle_clock_is_the_hardware_clock_and_ignores_the_scene_epoch(precisi
         q = Quadrature.build(
             (Band(549.5, 550.5),), scene, path.select("imager"), halo, order=1
         )
-        event, sampling = exposure_for(scene, q, time_d=time_d, epoch=hardware)
+        event, sampling = exposure_for(
+            scene, q, time_d=time_d, epoch=hardware, observatory=path
+        )
         return photon_rates(scene, path, event, sampling=sampling)
 
     here = render(unshifted, 3.5)
@@ -697,7 +701,9 @@ def test_a_field_on_another_epoch_is_refused_in_x32_with_its_owner_and_remedy(
         q = Quadrature.build(
             (Band(549.5, 550.5),), scene, path.select("imager"), halo, order=1
         )
-        event, sampling = exposure_for(scene, q, time_d=3.5, epoch=event_epoch)
+        event, sampling = exposure_for(
+            scene, q, time_d=3.5, epoch=event_epoch, observatory=path
+        )
         return photon_rates(scene, path, event, sampling=sampling)
 
     other = Halo(epoch=Epoch(2451555.0), epoch_d=0.0)

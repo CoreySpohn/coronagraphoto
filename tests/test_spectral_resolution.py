@@ -235,7 +235,7 @@ def test_image_path_star_and_planet_are_the_node_sum_of_independent_renders():
         bands, instrument.select("imager"), order=1, field_lod=0.0
     )
     assert one_node.nodes_nm.shape == (count, 1)
-    one_event, one_sampling = exposure_for(scene, one_node)
+    one_event, one_sampling = exposure_for(scene, one_node, observatory=instrument)
     mono = cp.photon_rates(scene, instrument, one_event, sampling=one_sampling)
 
     knots = _knots(scene)
@@ -313,7 +313,7 @@ def test_image_path_star_planet_and_contrast_match_the_fine_rule():
     assert "table" in {r.kind for r in coarse_sampling.resolution.rules}
     star, planet = _images(scene, instrument, coarse, coarse_sampling)
     star_truth, planet_truth = _images(
-        scene, instrument, *exposure_for(scene, fine_rule)
+        scene, instrument, *exposure_for(scene, fine_rule, observatory=instrument)
     )
     for image, truth in ((star, star_truth), (planet, planet_truth)):
         assert np.max(truth) > 0

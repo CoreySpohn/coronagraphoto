@@ -82,6 +82,7 @@ from optixstuff import (
     SimplePupil,
     SpectralSampling,
     Telescope,
+    build_facts,
 )
 from optixstuff.apertures import Circular
 from optixstuff.coronagraph import (
@@ -337,8 +338,13 @@ def exposure_for(
     plan=None,
     instrument="imager",
     epoch=None,
+    observatory=None,
 ):
-    """An event and a hand-built sampling on a hand-built quadrature.
+    """An event and a sampling on a hand-built quadrature.
+
+    With ``observatory`` the sampling carries the build stamps of that
+    observatory's view and the scene, so a read beside them verifies; without it
+    every checked fact is unverified and an eager read warns.
 
     The sampling holds the scene's resolution on the quadrature, which must come
     from ``Quadrature.build`` when the scene has a tabulated source. The event is
@@ -355,8 +361,18 @@ def exposure_for(
         instrument=instrument,
         bands=quadrature.bands,
     )
+    built_at = ()
+    if observatory is not None:
+        built_at = build_facts(
+            quadrature,
+            instrument=instrument,
+            selected=observatory.select(instrument),
+            scene=scene,
+        )
     sampling = SpectralSampling(
-        quadrature, Resolution.build(quadrature, *scene.spectral_tables())
+        quadrature,
+        Resolution.build(quadrature, *scene.spectral_tables()),
+        built_at=built_at,
     )
     return exposure, sampling
 

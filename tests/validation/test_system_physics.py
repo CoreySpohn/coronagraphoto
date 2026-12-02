@@ -84,7 +84,7 @@ def test_aperture_closure_two_samplings():
             (Band(549.5, 550.5),), system, path.select("imager"), zodi, order=1
         )
         scene = with_zodi(system, zodi)
-        exposure, sampling = exposure_for(scene, quadrature)
+        exposure, sampling = exposure_for(scene, quadrature, observatory=path)
         rates = photon_rates(scene, path, exposure, sampling=sampling)
         aperture_grid = PixelGrid.regular((n, n), step, "lod", frame=coro.grid.frame)
         psf = Image(
@@ -201,6 +201,7 @@ def test_disk_equals_pixel_center_source():
     exposure, sampling = exposure_for(
         scene,
         Quadrature.build((Band(549.5, 550.5),), system, path.select("imager"), order=1),
+        observatory=path,
     )
     rates = photon_rates(scene, path, exposure, sampling=sampling)
     a, b = np.asarray(rates.planet), np.asarray(rates.exozodi)

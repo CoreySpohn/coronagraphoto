@@ -43,7 +43,7 @@ def test_worked_example():
     bands = (Band(500, 600),)
     q = Quadrature.build(bands, system, path.select("imager"))
     scene = system
-    exposure, sampling = exposure_for(system, q)
+    exposure, sampling = exposure_for(system, q, observatory=path)
     rates = cp.photon_rates(scene, path, exposure, sampling=sampling)
     actual = float(rates.integrate().planet.sum())
     electrons = float(path.instruments[0].detector.electrons(rates).planet.sum())
@@ -92,7 +92,7 @@ def test_node_yield_once(chromatic):
     bands = (Band(500, 600),)
     q = Quadrature.build(bands, system, path.select("imager"))
     scene = system
-    exposure, sampling = exposure_for(system, q)
+    exposure, sampling = exposure_for(system, q, observatory=path)
     rates = cp.photon_rates(scene, path, exposure, sampling=sampling)
     if not chromatic:
         import equinox as eqx
@@ -148,7 +148,9 @@ def test_streaming_jit_and_gradient(precision):
     system, path = worked_setup(n_wavelengths=16)
     bands = (Band(500, 540), Band(550, 600))
     q = Quadrature.build(bands, system, path.select("imager"))
-    exposure, sampling = exposure_for(system, q, time_d=jnp.asarray(0.0), roll_deg=17.0)
+    exposure, sampling = exposure_for(
+        system, q, time_d=jnp.asarray(0.0), roll_deg=17.0, observatory=path
+    )
 
     def render(s):
         return cp.expected(s, path, exposure, sampling=sampling)
@@ -213,6 +215,7 @@ def _position_grad_setup(knots):
     exposure, sampling = exposure_for(
         base,
         Quadrature.build((Band(500.0, 600.0),), base, path.select("imager")),
+        observatory=path,
     )
 
     def scene_of(a):
@@ -322,7 +325,9 @@ def test_refused_planet_psf_only_invalidates_lit_source():
     path = with_instrument(make_path(n=8), coronagraph=BoundedGaussianCoronagraph(n=8))
     for contrast in (0.0, 1e-10):
         scene = make_system(contrast=contrast, smooth_planet=True)
-        exposure, sampling = exposure_for(scene, Quadrature.monochromatic(550.0))
+        exposure, sampling = exposure_for(
+            scene, Quadrature.monochromatic(550.0), observatory=path
+        )
         np.testing.assert_array_equal(
             cp.photon_rates(scene, path, exposure, sampling=sampling).planet, 0.0
         )
@@ -355,7 +360,9 @@ def test_planet_source_support_uses_exposure_roll_and_times():
     times, roll = jnp.array([0.0, 10.0]), 45.0
     bands = (Band(520.0, 540.0), Band(560.0, 580.0))
     rule = Quadrature.build(bands, order=1)
-    exposure, sampling = exposure_for(scene, rule, time_d=times, roll_deg=roll)
+    exposure, sampling = exposure_for(
+        scene, rule, time_d=times, roll_deg=roll, observatory=path
+    )
     east, north = scene.positions(times)
 
     def direct_flags(angle):
@@ -413,7 +420,7 @@ def test_planet_source_support_selects_each_component(
     separation = 0.06
     scene = make_system(separation_arcsec=separation, smooth_planet=True)
     exposure, sampling = exposure_for(
-        scene, Quadrature.build(bands, path.select("imager"), order=1)
+        scene, Quadrature.build(bands, path.select("imager"), order=1), observatory=path
     )
     half_extents = np.array([40, 16]) * 0.25 / 2
     wavelengths = np.array([band.center_nm for band in bands])
@@ -422,7 +429,9 @@ def test_planet_source_support_selects_each_component(
     support = cp.planet_source_support(scene, path, exposure, sampling=sampling)
     np.testing.assert_array_equal(support[:, 0, 0], offsets <= half_extents)
 
-    outside, outside_sampling = exposure_for(scene, Quadrature.monochromatic(610.0))
+    outside, outside_sampling = exposure_for(
+        scene, Quadrature.monochromatic(610.0), observatory=path
+    )
     with pytest.raises(ValueError, match=r"610.*nm"):
         cp.planet_source_support(scene, path, outside, sampling=outside_sampling)
     # A planet-free scene has nothing to select a component for.
@@ -436,7 +445,9 @@ def test_planet_source_support_selects_each_component(
     # (545 nm) that red's bandpass does not cover.
     scene = make_system(separation_arcsec=separation, smooth_planet=True)
     sole, sole_sampling = exposure_for(
-        scene, Quadrature((Band(530.0, 560.0),), np.array([[558.0]]), np.ones((1, 1)))
+        scene,
+        Quadrature((Band(530.0, 560.0),), np.array([[558.0]]), np.ones((1, 1))),
+        observatory=path,
     )
     assert (
         float(cp.photon_rates(scene, path, sole, sampling=sole_sampling).planet.sum())
@@ -470,7 +481,9 @@ def test_routed_coronagraph_indices_names_the_components_the_render_reads(
 
     def routed(bands):
         _, sampling = exposure_for(
-            scene, Quadrature.build(bands, path.select("imager"), order=1)
+            scene,
+            Quadrature.build(bands, path.select("imager"), order=1),
+            observatory=path,
         )
         return cp.routed_coronagraph_indices(coronagraph, scene, sampling)
 
@@ -478,7 +491,7 @@ def test_routed_coronagraph_indices_names_the_components_the_render_reads(
     assert routed((Band(520.0, 530.0),)) == (1,)
     assert set(routed((Band(570.0, 580.0), Band(520.0, 530.0)))) == {0, 1}
     single = make_path(n=16, detector_n=8)
-    _, one = exposure_for(scene, Quadrature.monochromatic(550.0))
+    _, one = exposure_for(scene, Quadrature.monochromatic(550.0), observatory=single)
     assert cp.routed_coronagraph_indices(
         single.select("imager").coronagraph, scene, one
     ) == (0,)
@@ -516,7 +529,7 @@ def test_image_and_aperture_pick_the_same_child_at_a_rounded_edge():
         )
         waves = jnp.array(nodes)
         q = Quadrature((Band(540.0, 560.0),), waves, jnp.ones_like(waves))
-        exposure, sampling = exposure_for(scene, q)
+        exposure, sampling = exposure_for(scene, q, observatory=instrument)
         response = cp.aperture_response(
             instrument.select("imager"),
             q,
@@ -627,7 +640,7 @@ def test_expected_integrates_declared_response_kink():
     sky = PrecomputedZodi(jnp.array([500.0, 600.0]), jnp.full(2, 1e12))
     q = Quadrature.build((band,), system, path.select("imager"), sky, order=1)
     scene = with_zodi(system, sky)
-    exposure, sampling = exposure_for(scene, q)
+    exposure, sampling = exposure_for(scene, q, observatory=path)
     image = cp.expected(scene, path, exposure, sampling=sampling)
     omega = (path.instruments[0].detector.pixel_scale_arcsec * arcsec2rad) ** 2
     expected = 40 * 0.3 * 1e12 * omega * 0.8 * 0.9 * band.width_nm / 2
@@ -1379,7 +1392,7 @@ def test_single_wavelength_product_changes_angular_image_at_two_nodes(
     images = []
     for j in (0, -1):
         one = Quadrature(q.bands, q.nodes_nm[:, [j]], np.ones((1, 1)))
-        event, one_sampling = exposure_for(scene, one)
+        event, one_sampling = exposure_for(scene, one, observatory=instrument)
         image = np.asarray(
             cp.expected(scene, instrument, event, sampling=one_sampling).star_leakage
         )
@@ -1452,7 +1465,7 @@ def test_integer_nodes_keep_the_fractional_band_centre(gaussian_observation):
 
     def star(nodes):
         event, sampling = exposure_for(
-            scene, Quadrature((band,), nodes, [[20.5, 20.5]])
+            scene, Quadrature((band,), nodes, [[20.5, 20.5]]), observatory=instrument
         )
         return np.asarray(
             cp.photon_rates(scene, instrument, event, sampling=sampling).star_leakage

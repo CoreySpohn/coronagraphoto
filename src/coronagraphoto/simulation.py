@@ -286,7 +286,9 @@ def _source_support(scene, observatory, exposure, sampling, read_positions):
     ``read_positions(time_d, centers)`` returns the star-relative (east, north)
     offsets in arcsec, shape (2, N, T), at the event's times on the scene epoch.
     """
-    sel, coro, time_d, _ = _host_stage(scene, observatory, exposure, sampling)
+    sel, coro, time_d, _ = _host_stage(
+        scene, observatory, exposure, sampling, stacklevel=5
+    )
     quadrature = sampling.quadrature
     centers = _band_centers(quadrature, sel)
     positions = read_positions(like(time_d, centers), centers)
@@ -530,7 +532,9 @@ def _read(kind, scene, observatory, exposure, sampling, *, static_beyond_speckle
     :func:`observe`) takes it from the stage that already made it.
     """
     observer = _scene_observer(scene, observatory)
-    sel, coro, *clocks = _host_stage(scene, observatory, exposure, sampling)
+    sel, coro, *clocks = _host_stage(
+        scene, observatory, exposure, sampling, stacklevel=5
+    )
     _require_covered(observer, scene, clocks[0])
     rates = _run(
         scene,

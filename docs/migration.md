@@ -138,7 +138,8 @@ observatory.observer.require_covers(
 
 ## Unverified reads warn
 
-`scene_aperture_rates` and `aperture_record` now emit
+`scene_aperture_rates` and `aperture_record`, and every read that renders an image
+(`photon_rates`, `expected`, `observe`, `planet_source_support`), now emit
 `hwoutils.provenance.UnverifiedWarning` when their inputs are concrete and a build
 fact could not be verified. The causes that remain are:
 
@@ -149,6 +150,8 @@ fact could not be verified. The causes that remain are:
   `Quadrature` alone is not a cause, since its layout stamps as `absent`;
 - a pupil identifier declared on one side and not on the other (a declared id against
   an undeclared one is left unverified, because neither can say the pupil is the same).
+  Every other pair of pupil facts is known, a missing coronagraph included, and a mismatch
+  raises in `check_response` and in the sampling's event check alike.
 
 A hardware object that declares no pupil identifier or design is not a cause: an
 undeclared telescope pupil is digested from its geometry, an undeclared coronagraph

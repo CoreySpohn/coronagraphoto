@@ -36,7 +36,7 @@ def test_draw_mean_and_reproducibility():
     q = Quadrature.build((Band(549.5, 550.5),), system, path.select("imager"), order=1)
     plan = FramePlan(10.0, 6.0)
     scene = system
-    exposure, sampling = exposure_for(scene, q, plan=plan)
+    exposure, sampling = exposure_for(scene, q, plan=plan, observatory=path)
     electrons = expected(scene, path, exposure, sampling=sampling)
     mean, var = detector.mean_and_variance(electrons, plan)
     draw = eqx.filter_jit(

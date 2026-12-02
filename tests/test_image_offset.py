@@ -35,7 +35,9 @@ STEP_LOD = 0.25
 def _setup(**fields):
     path = make_path(n=N, step=STEP_LOD)
     scene = make_system(smooth_planet=True, contrast=1e-10)
-    exposure, sampling = exposure_for(scene, Quadrature.monochromatic(550.0))
+    exposure, sampling = exposure_for(
+        scene, Quadrature.monochromatic(550.0), observatory=path
+    )
     return scene, path, exposure, sampling, fields
 
 
@@ -73,7 +75,7 @@ def test_element_offset_rolls_the_planet_by_whole_pixels(roll_deg):
     scene = make_system(smooth_planet=True, contrast=1e-10)
     path = make_path(n=N, step=STEP_LOD)
     exposure, sampling = exposure_for(
-        scene, Quadrature.monochromatic(550.0), roll_deg=roll_deg
+        scene, Quadrature.monochromatic(550.0), roll_deg=roll_deg, observatory=path
     )
     base = np.asarray(_planet(scene, path, exposure, sampling))
     pixel_mas = _pixel_mas(path)
@@ -218,7 +220,7 @@ def _full_render(path):
         (Band(549.5, 550.5),), system, path.select("imager"), speckle, order=1
     )
     scene = with_zodi(system, sky)
-    exposure, sampling = exposure_for(scene, quadrature)
+    exposure, sampling = exposure_for(scene, quadrature, observatory=path)
     return scene, path, exposure, sampling
 
 

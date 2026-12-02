@@ -18,7 +18,12 @@ from conftest import (
 )
 from hwoutils.epoch import Epoch
 from hwoutils.precision import PrecisionError
-from hwoutils.provenance import Digest, StampMismatchError, stamp_value
+from hwoutils.provenance import (
+    Digest,
+    StampMismatchError,
+    UnverifiedWarning,
+    stamp_value,
+)
 from optixstuff import (
     Exposure,
     FramePlan,
@@ -30,6 +35,7 @@ from optixstuff import (
     SpectralSampling,
     Telescope,
     TransmissiveElement,
+    build_facts,
 )
 from optixstuff.data import stack_exposure_data
 from optixstuff.grids import Frame
@@ -49,6 +55,18 @@ from coronagraphoto import (
 )
 
 _EPOCH = Epoch(2451545.0)
+
+
+def _stamped(rule, path, scene, instrument="imager", **extra):
+    """A sampling on ``rule`` stamped with its hardware, scene and extra facts."""
+    stamps = build_facts(
+        rule,
+        instrument=instrument,
+        selected=path.select(instrument),
+        scene=scene,
+        **extra,
+    )
+    return SpectralSampling(rule, built_at=stamps)
 
 
 def _event(bands, *, time_d=0.0, roll_deg=0.0, epoch=_EPOCH, plan=None):
@@ -146,7 +164,7 @@ def test_exposure_argument_matches_closure():
     quadrature = Quadrature(
         bands, jnp.array([[543.0, 557.0]]), jnp.array([[7.0, 13.0]])
     )
-    sampling = SpectralSampling(quadrature)
+    sampling = _stamped(quadrature, path, system)
     plan = FramePlan(10.0, 1.0)
     key = jax.random.key(0)
 
@@ -198,15 +216,15 @@ def test_reader_compiles_once_for_any_values(caplog):
     key, plan = jax.random.key(0), FramePlan(1e6, 1.0)
     x64 = bool(jax.config.jax_enable_x64)
 
-    def args(system, rule, time_d, roll, *, epoch=_EPOCH, built_at=()):
+    def args(system, rule, time_d, roll, *, epoch=_EPOCH, **extra):
         exposure = _event(bands, time_d=time_d, roll_deg=roll, epoch=epoch, plan=plan)
-        sampling = SpectralSampling(rule, built_at=built_at)
+        sampling = _stamped(rule, path, system, **extra)
         return (system, path, exposure), {"sampling": sampling}
 
     t0, t1 = jnp.asarray(0.0), jnp.asarray(1.0)
     initial = args(system, quadrature, t0, 23)
     later = args(varied, quadrature, t1, 41)
-    other_nodes = args(varied, changed, t1, 41, built_at=(("producer", "str:other"),))
+    other_nodes = args(varied, changed, t1, 41, producer="other")
     # Another day zero for the same physical instant: the scene epoch is
     # `_EPOCH`, so the event is stated on a later epoch.
     shifted = args(varied, quadrature, t1 - 10.0, 41, epoch=Epoch(2451555.0))
@@ -275,7 +293,7 @@ def test_forty_nodes_and_eight_rolls_compile_one_program(caplog):
     band = Band(520.0, 580.0)
     nodes = np.linspace(521.0, 579.0, 40)
     wide = Quadrature((band,), nodes[None], np.full((1, 40), 1.5))
-    sampling = SpectralSampling(wide)
+    sampling = _stamped(wide, path, scene)
     counts = []
 
     def render(roll):
@@ -320,7 +338,7 @@ def test_roll_and_node_gradients_match_finite_differences():
 
     def scalar(roll, nodes):
         exposure = _event(bands, roll_deg=roll)
-        sampling = SpectralSampling(_with_nodes(quadrature, nodes))
+        sampling = _stamped(_with_nodes(quadrature, nodes), path, scene)
         rates = expected(scene, path, exposure, sampling=sampling)
         return jnp.sum(rates.planet**2) + 1e-3 * jnp.sum(rates.star_leakage**2)
 
@@ -374,7 +392,7 @@ def test_traced_nodes_select_the_band_model_inside_the_program():
     exposure = _event(bands, roll_deg=10.0)
 
     def render(nodes):
-        sampling = SpectralSampling(_with_nodes(quadrature, nodes))
+        sampling = _stamped(_with_nodes(quadrature, nodes), path, scene)
         return photon_rates(scene, path, exposure, sampling=sampling)
 
     eager = render(quadrature.nodes_nm)
@@ -467,7 +485,8 @@ def test_sampling_and_event_must_match_the_hardware():
         expected(scene, two, absent, sampling=sampling)
     by_hand = SpectralSampling(sampling.quadrature)
     assert by_hand.built_at == ()
-    rates = expected(scene, two, absent, sampling=by_hand)
+    with pytest.warns(UnverifiedWarning, match="spectral sampling"):
+        rates = expected(scene, two, absent, sampling=by_hand)
     assert np.all(np.isfinite(rates.planet))
 
 
@@ -635,7 +654,9 @@ def test_a_binary32_time_across_epochs_is_refused_and_one_epoch_differentiates(
     narrow = jnp.asarray(0.5, dtype=jnp.float32)
     shifted = _event(bands, epoch=Epoch(2451555.0))
     shifted = eqx.tree_at(lambda e: e.time_d, shifted, narrow)
-    sampling = SpectralSampling(Quadrature.build(bands, path.select("imager"), order=2))
+    sampling = _stamped(
+        Quadrature.build(bands, path.select("imager"), order=2), path, scene
+    )
     with pytest.raises(PrecisionError, match="epoch of the scene") as refused:
         expected(scene, path, shifted, sampling=sampling)
     assert "original host date" in str(refused.value)
@@ -679,7 +700,9 @@ def test_planet_source_support_reads_an_event_on_a_shifted_epoch():
         make_path(n=8, step=0.5), coronagraph=_EastOnlyCoronagraph(n=8, step=0.5)
     )
     bands = (Band(540.0, 560.0),)
-    sampling = SpectralSampling(Quadrature.build(bands, path.select("imager"), order=1))
+    sampling = _stamped(
+        Quadrature.build(bands, path.select("imager"), order=1), path, scene
+    )
     dates = jnp.array([0.0, 16.3])
     here = planet_source_support(
         scene, path, _event(bands, time_d=dates), sampling=sampling

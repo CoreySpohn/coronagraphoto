@@ -42,7 +42,7 @@ def test_fits_scene_yip_observation(tmp_path):
     path = with_instrument(make_path(n=24, step=0.5), coronagraph=coro)
     q = Quadrature.build((Band(545.0, 555.0),), scene, path.select("imager"), order=1)
     plan = FramePlan(10.0, 1.0)
-    exposure, sampling = exposure_for(scene, q, plan=plan)
+    exposure, sampling = exposure_for(scene, q, plan=plan, observatory=path)
     rates = expected(scene, path, exposure, sampling=sampling)
     assert float(rates.planet.sum()) > 0
     assert float(rates.local_zodi.sum()) > 0
@@ -73,7 +73,7 @@ def _yip_setup(tmp_path):
     quadrature = Quadrature.build(
         (Band(549.5, 550.5),), scene, path.select("imager"), order=1
     )
-    return (coro, path, *exposure_for(scene, quadrature))
+    return (coro, path, *exposure_for(scene, quadrature, observatory=path))
 
 
 @pytest.mark.medium(reason="synthetic YIP load and two programs for 1 and 2 planets")

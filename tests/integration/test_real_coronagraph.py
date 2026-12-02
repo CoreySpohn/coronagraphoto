@@ -76,7 +76,7 @@ def test_yip_image_absolute_photon_fraction(tmp_path, distinct_products):
         (Band(549.5, 550.5),), system, path.select("imager"), zodi, order=1
     )
     scene = with_zodi(system, zodi)
-    exposure, sampling = exposure_for(scene, quadrature, roll_deg=90)
+    exposure, sampling = exposure_for(scene, quadrature, roll_deg=90, observatory=path)
     rates = photon_rates(scene, path, exposure, sampling=sampling)
     np.testing.assert_allclose(
         rates.planet.sum(), 40 * 0.4 * phi_star * 1e-10 * 0.3, rtol=2e-6

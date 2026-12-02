@@ -2,6 +2,7 @@
 
 import copy
 import dataclasses
+import warnings
 from dataclasses import replace
 from fractions import Fraction
 
@@ -2719,3 +2720,70 @@ def test_aperture_weights_of_many_sources_share_one_program():
     before = testbudget_compiles.compile_count()
     sweep(30)
     assert testbudget_compiles.compile_count() - before == 0
+
+
+@pytest.mark.parametrize(
+    ("form", "outcome"),
+    [
+        ("str:declared", "unverified"),
+        ("absent", "raises"),
+        ("same", "agrees"),
+        ("tuple:other-digest", "raises"),
+    ],
+)
+def test_the_response_and_the_event_check_judge_a_pupil_form_alike(
+    plateau, form, outcome
+):
+    """Fails if ``check_response`` and ``check_event`` treat a pupil fact differently.
+
+    Basis: exact. One recorded coronagraph pupil fact, a declared id, an absent
+    pupil, the true digest or another digest, is read beside the live digest by
+    the response check and by the sampling's event check. Both refuse a known
+    mismatch and leave a declared id against a digest unverified.
+    """
+    scene, observatory, exposure, sampling, response, _ = plateau
+    selected = _sel(observatory)
+    label = "coronagraph.pupil_id"
+
+    def restamped(stamps):
+        current = dict(stamps)[label]
+        return tuple(
+            (name, current if form == "same" else form) if name == label else (name, v)
+            for name, v in stamps
+        )
+
+    other = replace(response, built_at=restamped(response.built_at))
+    swapped = replace(sampling, built_at=restamped(sampling.built_at))
+    if outcome == "raises":
+        with pytest.raises(StampMismatchError, match=r"coronagraph\.pupil_id"):
+            cp.check_response(other, selected, sampling.quadrature)
+        with pytest.raises(StampMismatchError, match=r"coronagraph\.pupil_id"):
+            swapped.check_event(exposure, selected=selected, scene=scene)
+        return
+    by_response = cp.check_response(other, selected, sampling.quadrature)
+    by_event = swapped.check_event(exposure, selected=selected, scene=scene)
+    assert (label in by_response) == (label in by_event) == (outcome == "unverified")
+
+
+def test_an_unverifiable_event_warns_on_a_concrete_read_and_is_silent_when_staged(
+    plateau,
+):
+    """Fails if a read drops the sampling's unverified labels or warns under a trace.
+
+    Basis: exact. A hand-built sampling carries no stamps, so every checked
+    fact is unverified. The eager read warns ``UnverifiedWarning`` about the
+    sampling and points at the caller; the same read under ``jax.jit`` cannot
+    know the values and stays silent.
+    """
+    scene, observatory, exposure, sampling, _, _ = plateau
+    hand = replace(sampling, built_at=())
+    with pytest.warns(UnverifiedWarning, match="spectral sampling") as seen:
+        cp.photon_rates(scene, observatory, exposure, sampling=hand)
+    assert seen[0].filename == __file__
+
+    def staged(exposure):
+        return cp.photon_rates(scene, observatory, exposure, sampling=hand)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UnverifiedWarning)
+        jax.jit(staged)(exposure)

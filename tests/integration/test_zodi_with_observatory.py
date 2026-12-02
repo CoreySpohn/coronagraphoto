@@ -44,7 +44,9 @@ def test_derived_sightline_reaches_pixels():
         quadrature = Quadrature.build(
             (Band(549.5, 550.5),), system, path.select("imager"), zodi, order=1
         )
-        exposure, sampling = exposure_for(system, quadrature, time_d=day)
+        exposure, sampling = exposure_for(
+            system, quadrature, time_d=day, observatory=path
+        )
         rate = photon_rates(system, path, exposure, sampling=sampling).local_zodi[
             0, 0, 4, 4
         ]

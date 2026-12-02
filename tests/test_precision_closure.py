@@ -552,7 +552,8 @@ def test_worked_expected_precision():
     scene, instrument = worked_setup()
     quadrature = Quadrature.build((Band(500, 600),), scene, instrument.select("imager"))
     args = canonical(
-        (scene, instrument, *exposure_for(scene, quadrature)), precision="float64"
+        (scene, instrument, *exposure_for(scene, quadrature, observatory=instrument)),
+        precision="float64",
     )
 
     def render(scene, instrument, exposure, sampling):
@@ -762,7 +763,10 @@ def test_integer_node_precision(closed_render_problem):
     nodes = jnp.array([[550, 551]], dtype=jnp.int32)
     weights = jnp.array([[1.5, 1.5]], dtype=jnp.float32)
     exposure, sampling = exposure_for(
-        scene, Quadrature(bands, nodes, weights), roll_deg=exposure.pointing.roll_deg
+        scene,
+        Quadrature(bands, nodes, weights),
+        roll_deg=exposure.pointing.roll_deg,
+        observatory=instrument,
     )
     args32 = canonical((scene, instrument, exposure, sampling), precision="float32")
     assert_precision_closed(_photon_rates, *args32)

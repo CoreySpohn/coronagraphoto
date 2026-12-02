@@ -47,7 +47,6 @@ from hwoutils.provenance import (
     bind_reads,
     build_stamps,
     check_stamp_words,
-    check_stamps,
     merge_stamps,
     prefix_stamps,
     qualify,
@@ -64,6 +63,7 @@ from optixstuff import (
     Rates,
     SelectedInstrument,
     SpectralSampling,
+    check_pupil_forms,
     hardware_facts,
     require_selected,
 )
@@ -620,7 +620,7 @@ def check_response(
     require_selected(selected)
     current = _hardware_stamps(selected, quadrature)
     unverified = set(
-        check_stamps(
+        check_pupil_forms(
             response.built_at,
             current,
             what="aperture response",

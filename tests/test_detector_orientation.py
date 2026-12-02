@@ -27,7 +27,9 @@ from coronagraphoto import photon_rates
 
 def rates_at(system, path, quadrature, roll=0):
     """Photon rates of a zodi-free scene at day 0 and a roll in degrees."""
-    exposure, sampling = exposure_for(system, quadrature, roll_deg=roll)
+    exposure, sampling = exposure_for(
+        system, quadrature, roll_deg=roll, observatory=path
+    )
     return photon_rates(system, path, exposure, sampling=sampling)
 
 

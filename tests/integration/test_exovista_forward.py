@@ -43,7 +43,7 @@ def test_exovista_native_disk_and_position_angle(tmp_path):
     quadrature = Quadrature.build(
         (Band(549.5, 550.5),), scene, path.select("imager"), order=1
     )
-    exposure, sampling = exposure_for(scene, quadrature, roll_deg=30)
+    exposure, sampling = exposure_for(scene, quadrature, roll_deg=30, observatory=path)
     rates = photon_rates(scene, path, exposure, sampling=sampling)
     # Absolute incoming local-zodi normalization, on an interior pixel.
     lz = scene.local_zodi.photon_radiance(550.0, scene.sky_frame, 0.0)
