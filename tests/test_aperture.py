@@ -796,7 +796,8 @@ def test_scene_route_is_a_vmap_of_the_read_and_feeds_the_calculator(plateau):
     assert nodes.shape == (1, 4)
     assert rates.planet.shape == (1, 4, 2, 3) and rates.n_pix.shape == (1, 2, 3)
     assert rates.variance.planet.shape == (1, 4, 2, 3)
-    assert rates.quadrature is record.quadrature and rates.carrier == "photon"
+    assert eqx.tree_equal(rates.quadrature, record.quadrature)
+    assert rates.carrier == "photon"
     east, north = scene.positions(times)
     for t, time in enumerate(times):
         contrast = jnp.array(

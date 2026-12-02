@@ -25,7 +25,7 @@ from skyscapes import AYOZodi
 from skyscapes.scene import BlackbodyStar
 
 import coronagraphoto as cp
-from coronagraphoto import simulation
+from coronagraphoto import _render as render
 
 _TEFF_K = 5800.0
 _CENTERS = np.linspace(450.0, 1000.0, 11)
@@ -196,7 +196,7 @@ def test_routes_render_the_real_nodes_only(monkeypatch):
     width = sampling.quadrature.nodes_nm.shape[1]
     assert len(set(orders)) == 3 and max(orders) == width
     renders = []
-    real_function = simulation._node_function
+    real_function = render._node_function
 
     def counted(*args):
         node = real_function(*args)
@@ -207,7 +207,7 @@ def test_routes_render_the_real_nodes_only(monkeypatch):
 
         return wrapped
 
-    monkeypatch.setattr(simulation, "_node_function", counted)
+    monkeypatch.setattr(render, "_node_function", counted)
     for run in (cp.photon_rates, cp.expected):
         jax.clear_caches()
         renders.clear()

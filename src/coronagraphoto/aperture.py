@@ -74,8 +74,7 @@ from optixstuff.spectral import Quadrature, Resolution
 from orbix.system import SkyFrame
 from skyscapes import AbstractLocalZodi, Scene
 
-from coronagraphoto._version import __version__
-from coronagraphoto.simulation import (
+from coronagraphoto._render import (
     _band_center_dtype,
     _host_child_index,
     _host_stage,
@@ -83,6 +82,7 @@ from coronagraphoto.simulation import (
     _routed_children,
     _run,
 )
+from coronagraphoto._version import __version__
 
 # Successive rings start a golden-ratio fraction of the angular step apart, so
 # the rings together sample every pixel phase and no azimuth is favoured.
@@ -1507,6 +1507,46 @@ def aperture_rates(
     return rates(0, rates(1))
 
 
+def _zero_invalid(rates, valid):
+    """Zero every rate of a read, and of its variance, for an invalid planet."""
+    names = (*_READ_FIELDS, "n_pix")
+    zeroed = eqx.tree_at(
+        lambda r: tuple(getattr(r, name) for name in names),
+        rates,
+        tuple(jnp.where(valid, getattr(rates, name), 0) for name in names),
+    )
+    if rates.variance is None:
+        return zeroed
+    return eqx.tree_at(
+        lambda r: r.variance, zeroed, _zero_invalid(rates.variance, valid)
+    )
+
+
+def _mapped_axes(quadrature, axis):
+    """Return ``out_axes`` mapping every rate of a read over ``axis``.
+
+    The quadrature and the zero ``field_sources`` do not depend on the mapped
+    inputs, so they stay unmapped.
+    """
+
+    def record(variance=None):
+        return Rates(
+            quadrature, "photon", n_pix=0.0, supported=False, variance=variance
+        )
+
+    axes = jax.tree.map(lambda _: axis, record(record()))
+    return eqx.tree_at(
+        lambda r: (
+            r.quadrature,
+            r.field_sources,
+            r.variance.quadrature,
+            r.variance.field_sources,
+        ),
+        axes,
+        (None, None, None, None),
+    )
+
+
 def scene_aperture_rates(
     record: ApertureRecord,
     scene: Scene,
@@ -1579,7 +1619,7 @@ def scene_aperture_rates(
     east, north = scene.positions(time_d)
     planet = scene.sources(record.quadrature, record.resolution, time_d).planets
 
-    def read(east_arcsec, north_arcsec, planet, time):
+    def read(east_arcsec, north_arcsec, planet, valid, time):
         rates = aperture_rates(
             record,
             east_arcsec,
@@ -1588,34 +1628,16 @@ def scene_aperture_rates(
             time_d=time,
             roll_deg=roll_deg,
         )
-        return tuple(
-            (
-                *(getattr(r, name) for name in _READ_FIELDS),
-                r.n_pix,
-                r.supported,
-            )
-            for r in (rates, rates.variance)
-        )
+        return _zero_invalid(rates, valid)
 
     times = None if record.local_zodi is None else jnp.asarray(time_d)
     over_times = jax.vmap(
-        read, in_axes=(0, 0, -1, None if times is None else 0), out_axes=-1
+        read,
+        in_axes=(0, 0, -1, None, None if times is None else 0),
+        out_axes=_mapped_axes(record.quadrature, -1),
     )
-    mean, variance = jax.vmap(over_times, in_axes=(0, 0, -2, None), out_axes=-2)(
-        east, north, planet, times
-    )
-
-    def rates(values, variance=None):
-        *fields, n_pix, supported = values
-        fields = [jnp.where(scene.valid[:, None], v, 0) for v in fields]
-        return Rates(
-            record.quadrature,
-            "photon",
-            **dict(zip(_READ_FIELDS, fields, strict=True)),
-            field_sources=jnp.zeros((), dtype=fields[0].dtype),
-            n_pix=jnp.where(scene.valid[:, None], n_pix, 0),
-            variance=variance,
-            supported=supported,
-        )
-
-    return rates(mean, rates(variance))
+    return jax.vmap(
+        over_times,
+        in_axes=(0, 0, -2, 0, None),
+        out_axes=_mapped_axes(record.quadrature, -2),
+    )(east, north, planet, scene.valid, times)

@@ -496,7 +496,7 @@ def test_the_profile_refinement_resolves_the_core(monkeypatch, n, radius):
     2.2 percent. The tolerance is 0.5 percent, so a refinement below 4 fails.
     The total flux is conserved at every refinement and is not what this pins.
     """
-    import coronagraphoto.simulation as simulation
+    import coronagraphoto._render as render
 
     path, exposure, sampling = _setup()
     scene = _scene(
@@ -504,7 +504,7 @@ def test_the_profile_refinement_resolves_the_core(monkeypatch, n, radius):
     )
     jax.clear_caches()
     shipped = _field_image(scene, path, exposure, sampling)[0]
-    monkeypatch.setattr(simulation, "_DISK_SUBSAMPLE", 16)
+    monkeypatch.setattr(render, "_DISK_SUBSAMPLE", 16)
     jax.clear_caches()
     reference = _field_image(scene, path, exposure, sampling)[0]
     monkeypatch.undo()

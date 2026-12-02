@@ -508,7 +508,7 @@ def test_dispatch_includes_exact_merge_limits():
     import jax.numpy as jnp
     from optixstuff.spectral import Band
 
-    from coronagraphoto.simulation import _covering_models
+    from coronagraphoto._render import _covering_models
 
     models = (BoundedGaussianCoronagraph(n=16, bandpass=Band(512.0, 600.0)),)
     low, high = 511.999755859375, 600.0 + 2**-12

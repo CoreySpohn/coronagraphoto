@@ -41,7 +41,7 @@ from yippy.testing import write_synthetic_yip
 from yippy.writer import yip_header
 
 import coronagraphoto as cp
-from coronagraphoto import simulation
+from coronagraphoto import _render as render
 
 STORED = Path(__file__).parent / "data" / "band_scene_expected.npz"
 COMPONENTS = ("planet", "star_leakage", "local_zodi", "exozodi")
@@ -266,13 +266,13 @@ def _per_node_electrons(directory, coronagraph=None, **problem):
 def operator_calls(monkeypatch):
     """Count the once-per-band operator applications of a render."""
     calls = []
-    real = simulation._apply_scene_operator
+    real = render._apply_scene_operator
 
     def counted(*args):
         calls.append(1)
         return real(*args)
 
-    monkeypatch.setattr(simulation, "_apply_scene_operator", counted)
+    monkeypatch.setattr(render, "_apply_scene_operator", counted)
     return calls
 
 

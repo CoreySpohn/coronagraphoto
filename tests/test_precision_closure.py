@@ -43,6 +43,7 @@ from skyscapes.disk import AYOExozodi
 from skyscapes.scene import FlatStar, Sources
 
 import coronagraphoto as cp
+from coronagraphoto import _render as render
 from coronagraphoto import simulation
 from coronagraphoto.aperture import _bilinear, _linear, _on_detector, _ring_moments
 
@@ -239,7 +240,7 @@ def closed_render_problem(render_problem, monkeypatch):
     monkeypatch.setattr(Scene, "ephemeris", lambda self, time_d: None)
     monkeypatch.setattr(Scene, "positions", fixed_positions)
     monkeypatch.setattr(Scene, "sources", smooth_sources)
-    monkeypatch.setattr(simulation, "coverage", interior_coverage)
+    monkeypatch.setattr(render, "coverage", interior_coverage)
     instrument = with_instrument(instrument, detector=detector)
     # The closed scene has another local zodi, so its sampling is built anew.
     sampling = cp.build_sampling(
@@ -488,7 +489,7 @@ def test_wide_scene_node_precision_closed(closed_render_problem, monkeypatch):
     instrument, exposure, sampling = canonical(
         (instrument, exposure, sampling), precision="float32"
     )
-    node_function = simulation._node_function
+    node_function = render._node_function
     checked = []
 
     def check_node(*args):
@@ -498,7 +499,7 @@ def test_wide_scene_node_precision_closed(closed_render_problem, monkeypatch):
         checked.append(True)
         return node
 
-    monkeypatch.setattr(simulation, "_node_function", check_node)
+    monkeypatch.setattr(render, "_node_function", check_node)
     rates = cp.photon_rates(scene, instrument, exposure, sampling=sampling)
     assert checked
     assert rates.planet.dtype == np.float32
@@ -768,11 +769,11 @@ def test_integer_node_precision(closed_render_problem):
     assert np.any(np.asarray(_photon_rates(*wide).local_zodi) > 0)
     for dtype in (np.float32, np.float64):
         rule = Quadrature(bands, nodes, weights.astype(dtype))
-        assert simulation._band_center_dtype(rule, instrument32) == dtype
-        assert simulation._band_center_dtype(rule, selected) == np.float64
+        assert render._band_center_dtype(rule, instrument32) == dtype
+        assert render._band_center_dtype(rule, selected) == np.float64
     # With floating nodes, weights still contribute to the working precision.
     rule = Quadrature(bands, nodes.astype(np.float32), weights.astype(np.float64))
-    assert simulation._band_center_dtype(rule, instrument32) == np.float64
+    assert render._band_center_dtype(rule, instrument32) == np.float64
 
 
 @pytest.mark.float64_only(reason="check the float32 edge decision with x64 available")
