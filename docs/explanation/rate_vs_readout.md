@@ -90,19 +90,10 @@ float64 value, so use float64 when you need finer agreement.
 
 ## Image orientation and roll
 
-The renderer uses `exposure.pointing.roll_deg` for planet placement and disk
-rendering, and `observe` returns it in `data.exposure.pointing.roll_deg`. The roll is
-the position angle of detector +y, north
-through east. At roll zero, +column points west and +row north. At roll 90,
-north points right and east up. The grid centre is the optical axis, including
-half-integer centres for even arrays.
-
-Planets use the orbit engine's east/north offsets through
-`Pointing.detector_offsets_arcsec` with parity -1. Rendering requires
-`offset_mas=None`, which places the target on the optical axis. The disk is
-evaluated directly on that sky grid;
-there is no additional image rotation or alternative disk PA conversion.
-Stored disks keep their native sky geometry. Parametric disks use
+The renderer places planets and the disk from `exposure.pointing.roll_deg`, and `observe` returns it in
+`data.exposure.pointing.roll_deg`. The mapping from sky offsets to detector pixels, a figure at four rolls and a
+check against rendered images are on [image orientation and roll](image_orientation). Rendering requires
+`offset_mas=None`, which places the target on the optical axis. Parametric disks use
 `Scene.midplane_position_angle_deg`, also north through east.
 
 ## Spectral and spatial sampling
