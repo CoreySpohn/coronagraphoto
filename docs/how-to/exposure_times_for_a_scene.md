@@ -120,12 +120,12 @@ record = cp.aperture_record(scene, observatory, exposure, response, sampling=sam
 
 {func}`coronagraphoto.scene_aperture_rates` reads the planets of a scene at an array of times,
 taking each planet's position and flux from the scene. The fields of the result have shape `(W, Q, K, T)`:
-bands, wavelength nodes, planets and times. The detector's yield then integrates the nodes, and
+bands, wavelength nodes, planets and times. The detector's quantum efficiency and survival fraction then turn photons into electrons and integrate the nodes, and
 {func}`optixstuff.exposure_time` turns the electrons into one time per band, planet and day.
 
 ```{code-cell} ipython3
 times_d = jnp.linspace(0.0, 365.25, 49)
-post_processing = ox.PostProcessing(0.02, 0.02, background_variance_factor=2.0)
+post_processing = ox.PostProcessing(1 / 30, 0.0, background_variance_factor=2.0)
 
 rates = cp.scene_aperture_rates(record, scene, times_d)
 electrons = detector.electrons(rates)
@@ -139,7 +139,7 @@ print("exposure times (W, K, T): ", result.time_s.shape)
 ## Mask what cannot be reached
 
 A planet that no exposure can reach has `valid` False and a time of NaN: its signal is at or
-below the floor set by the residual speckle and exozodi fractions, or it lies where the tables
+below the floor set by the residual speckle and exozodi fractions (here 1/30 and zero, as in the other pages), or it lies where the tables
 hold no data. The NaN cannot be summed by accident, so mask on `valid` first. The figure
 puts the time beside the two quantities that drive it, the separation and the contrast.
 
@@ -152,7 +152,8 @@ valid = np.asarray(result.valid)[0, 0]
 
 fig, axes = plt.subplots(3, 1, figsize=(5.6, 6.2), sharex=True, layout="constrained")
 axes[0].plot(times_d, separation_lod)
-axes[0].axhline(coronagraph.curves().iwa_lod, color="0.5", linestyle=":")
+axes[0].axhline(coronagraph.curves().iwa_lod, color="0.5", linestyle=":", label="inner working angle")
+axes[0].legend(frameon=False, loc="upper center")
 axes[0].set_ylabel(r"Separation [$\lambda/D$]")
 axes[1].semilogy(times_d, contrast)
 axes[1].set_ylabel("Contrast at 550 nm")
@@ -169,9 +170,9 @@ behind the star. The contrast has one broad maximum and falls by more than an or
 second dip, where the planet is close to new phase. The time follows the contrast: it is
 shortest while the planet is bright, climbs as the contrast falls, and the days with no marker are
 the days when the planet is at the residual floor, so no time is long enough. A valid time
-inside the dotted line, the inner working angle, means that the tables hold data
-there, not that a detection is credible. The working angle is a separate cut that a survey
-applies itself.
+below the dotted line, the inner working angle, means that the tables hold data
+there. The simulator applies no working-angle cut; whether to attempt a planet that close is a
+choice a survey makes, and the tables only say what the exposure would cost.
 
 ## Add the day to a batch
 

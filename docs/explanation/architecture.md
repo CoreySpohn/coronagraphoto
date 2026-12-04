@@ -1,20 +1,29 @@
 # Architecture
 
-The reader composes shared contracts without owning the underlying physics.
+Take the planet's electron rate from the [count rates tutorial](../tutorials/count_rates_and_exposure_time).
+It needed a star's flux and a planet's contrast, which a scene holds, a collecting area and a
+throughput, which a telescope holds, the coronagraph's throughput at the planet's separation,
+and the detector's quantum efficiency. Five different objects, from three libraries, each built
+and printed on its own. coronagraphoto is the part that reads all of them and multiplies the factors
+together in every pixel. It owns none of the physics, which is why it is small, and why a change to a
+coronagraph or a scene needs no change here.
 
-An observation is described by five objects, each with one owner. The
-`Observatory` (optixstuff) holds one `Telescope`, the pupil and the throughput
-every configuration shares, and the named `Instrument` configurations behind
-it, each with its coronagraph, detector and optional speckle field and warm
-emission. The `Exposure` (optixstuff) is the commanded event: the bands, the
-epoch and the start time `time_d` counted from it, the instrument name, the
-pointing and the frame plan. It holds no scene and no wavelength rule. The
-`SpectralSampling` (optixstuff, built by `build_sampling`) holds the wavelength
-quadrature and the operators that reduce the scene's tabulated spectra onto it.
-The `Scene` (skyscapes) holds the sky. The `ExposureData` (optixstuff) that
-`observe` returns holds the electrons, the exposure and the build stamps. The
-event bands are the commanded science bands and the only band axis of an image.
-A simulated draw has no variance, and its validity mask is detector validity.
+## Who owns what
+
+An observation is described by five objects, each with one owner.
+
+- The `Observatory` (optixstuff) holds one `Telescope`, the pupil and the throughput every
+  configuration shares, and the named `Instrument` configurations behind it, each with its
+  coronagraph, detector and optional speckle field and warm emission.
+- The `Exposure` (optixstuff) is the commanded event: the bands, the epoch and the start time
+  `time_d` counted from it, the instrument name, the pointing and the frame plan. It holds no
+  scene and no wavelength rule.
+- The `SpectralSampling` (optixstuff, built by `build_sampling`) holds the wavelength nodes and
+  the operators that reduce the scene's tabulated spectra onto them. A node is one wavelength at
+  which the sources are evaluated, and its weight is the width of band it stands for.
+- The `Scene` (skyscapes) holds the sky.
+- The `ExposureData` (optixstuff) that `observe` returns holds the electrons, the exposure and the
+  build stamps.
 
 | Quantity or operation | Owner |
 |---|---|
@@ -28,13 +37,55 @@ A simulated draw has no variance, and its validity mask is detector validity.
 | Aperture tables | coronagraphoto |
 | S/N and exposure time from rates | optixstuff |
 
-With collecting area A and throughput T excluding the detector, one node is:
+## What happens at one wavelength node
 
-- `planet = A T Phi_planet PSF_pixel`, summed over scene planets.
-- `star_leakage = A T Phi_star stellar_map_pixel`, plus the existing positive
-  time-dependent speckle excess.
-- `local_zodi = A T L_zodi Omega_pixel uniform_sky_map_pixel`.
-- `exozodi = A T render_scene(L_disk Omega_pixel)`.
+The symbols are those of [jaxedith](https://jaxedith.readthedocs.io/en/latest/explanation/conventions.html):
+$A$ is the collecting area and $T$ the throughput of the optics, without the detector; $F$ and $P$ are
+the star's and planet's photon flux densities; $L_\mathrm{zodi}$ and $L_\mathrm{disk}$ are the zodi and
+disk photon radiances; $\Omega$ is the solid angle of a pixel. One node is, for each source:
+
+- `planet`: $A\,T\,P \times$ the fraction of the planet's light that the coronagraph delivers to
+  each pixel (its point-spread function at the planet's position), summed over the scene's planets.
+- `star_leakage`: $A\,T\,F \times$ the fraction of the star's light that leaks into each pixel,
+  plus the positive time-dependent speckle excess of an instrument that has a speckle field.
+- `local_zodi`: $A\,T\,L_\mathrm{zodi}\,\Omega \times$ the coronagraph's response to a uniform sky in
+  each pixel.
+- `exozodi`: $A\,T \times$ the disk's radiance times $\Omega$, passed through the coronagraph's
+  field-dependent response.
+
+Each of these is a photon rate per nanometre. {func}`coronagraphoto.photon_rates` keeps them
+node by node, and {func}`coronagraphoto.expected` passes each node through
+`Detector.electrons` (the quantum efficiency and the survival fraction) and adds the nodes with their
+weights, holding one node's images at a time. {func}`coronagraphoto.observe` calls `Detector.draw`
+after all electron terms have been accumulated.
+
+```mermaid
+flowchart LR
+    scene[Scene: star, planets, disk and local zodi] --> node[One-node photon images]
+    optics[Observatory, Exposure, SpectralSampling and sky grid] --> node
+    node --> photons[photon_rates: retain nodes]
+    node --> electrons[Detector.electrons per node]
+    electrons --> bands[expected: accumulate bands]
+    bands --> draw[Detector.draw with FramePlan]
+    draw --> image[observe: ExposureData with the electron Image]
+```
+
+## From images to aperture tables
+
+The aperture tables are a reduction of the same node images. The background
+terms of one render are summed in a photometric aperture at every half-pixel
+position, and the planet term is replaced by a throughput curve calibrated
+once per instrument. `optixstuff.snr` and `optixstuff.exposure_time` then read
+`detector.mean_and_variance`, so the analytic exposure time and a drawn image
+share one statistical model. See
+[aperture rates and exposure time](exposure_time).
+
+To see the objects built step by step, start with the [first image tutorial](../tutorials/first_image).
+The exposure-time calculator that shares these records is [jaxedith](https://jaxedith.readthedocs.io/en/latest/),
+and its equations are in
+[optixstuff](https://optixstuff.readthedocs.io/en/latest/explanation/exposure_time.html).
+
+## Reference: support, field sources and conventions
 
 Each wavelength uses the source, stellar and uniform-sky grids of its selected
 imaging band. A system with a disk requires a scene-capable band, such as a
@@ -73,30 +124,6 @@ value, because each is a traced quantity.
 photon record carrying that node's wavelength and integration weight to `detector.electrons`.
 `observe` calls `detector.draw` after all electron terms have been accumulated.
 
-```mermaid
-flowchart LR
-    scene[Scene: star, planets, disk and local zodi] --> node[One-node photon images]
-    optics[Observatory, Exposure, SpectralSampling and sky grid] --> node
-    node --> photons[photon_rates: retain nodes]
-    node --> yield[Detector.electrons per node]
-    yield --> bands[expected: accumulate bands]
-    bands --> draw[Detector.draw with FramePlan]
-    draw --> image[observe: ExposureData with the electron Image]
-```
-
 The ExoVista loader (`skyscapes.from_exovista`) builds the scene and native
 stored-disk geometry and adds an AYO photon background. Arrays use `(y,x)`, pixel centres
 use `(x,y)`, and the exposure's `pointing.roll_deg` describes the observation roll, which `data.exposure.pointing.roll_deg` returns with the image.
-
-The aperture tables are a reduction of the same node images. The background
-terms of one render are summed in a photometric aperture at every half-pixel
-position, and the planet term is replaced by a throughput curve calibrated
-once per instrument. `optixstuff.snr` and `optixstuff.exposure_time` then read
-`detector.mean_and_variance`, so the analytic exposure time and a drawn image
-share one statistical model. See
-[aperture rates and exposure time](exposure_time).
-
-To see the objects built step by step, start with the [first image tutorial](../tutorials/first_image).
-The exposure-time calculator that shares these records is [jaxedith](https://jaxedith.readthedocs.io/en/latest/),
-and its equations are in
-[optixstuff](https://optixstuff.readthedocs.io/en/latest/explanation/exposure_time.html).

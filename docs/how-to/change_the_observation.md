@@ -51,6 +51,7 @@ import coronagraphoto as cp
 
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
+cmap = hwostyle.colormaps.Colormaps("light").readouts
 matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 logging.getLogger("yippy").setLevel(logging.ERROR)
 
@@ -125,6 +126,7 @@ ep.plot.compare_row(
     axes=axes,
     extent=(half, -half, -half, half),
     floor=1e-5,
+    cmap=cmap,
     cbar_label="e$^-$/s/pixel",
 )
 for ax in axes:
@@ -141,8 +143,9 @@ zodiacal light when the scene's zodi depends on the sightline; see
 ## Observe at another roll
 
 The roll is the position angle of detector +y, measured north through east. It rotates the
-sky on the detector without changing the sampling, so it is replaced the same way, through
-`pointing`.
+sky on the detector without changing the sampling. The `roll_deg` argument of `build_exposure`
+is shorthand for `pointing=ox.Pointing(roll_deg)`, so an existing exposure changes its roll by
+replacing `pointing`.
 
 ```{code-cell} ipython3
 rolls = (0.0, 90.0)
@@ -161,6 +164,7 @@ ep.plot.compare_row(
     axes=axes,
     extent=(-half, half, -half, half),
     floor=1e-5,
+    cmap=cmap,
     cbar_label="e$^-$/s/pixel",
 )
 for ax in axes:
@@ -226,7 +230,7 @@ Electrons collected grow with the number of frames. The total of the 100 frames 
 | Changed | New `Exposure` | New `SpectralSampling` | Response and record |
 |---|---|---|---|
 | Day (`time_d`) | replace | keep | keep, read at the new time |
-| Roll | replace | keep | keep, pass `roll_deg` to the read |
+| Roll | replace `pointing` | keep | keep, pass `roll_deg` to `aperture_rates` |
 | Frame plan | replace | keep | keep |
 | Band | build | build | rebuild |
 | Instrument or coronagraph | build | build | rebuild |

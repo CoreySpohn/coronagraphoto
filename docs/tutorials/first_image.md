@@ -14,8 +14,8 @@ leaked starlight, zodiacal light and detector noise. Before anyone builds the in
 they want to know what that picture looks like: is the planet visible, how bright is the
 background beside it, and how does the answer change when the pixel scale, the throughput
 or the day of the observation changes? This tutorial builds that picture for a Sun-like
-star 10 pc away with an Earth-like planet at 1 AU, one object at a time, printing each
-object before it is used.
+star 10 pc away with an Earth-like planet at 1 AU, one object at a time, printing the main
+objects as they are built.
 
 An image needs three descriptions, and each has one owner:
 
@@ -53,6 +53,7 @@ import coronagraphoto as cp
 
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
+cmap = hwostyle.colormaps.Colormaps("light").readouts  # the colour map for detector images
 ```
 
 ```{code-cell} ipython3
@@ -98,13 +99,18 @@ scene = Scene.from_classical(
 print(scene)
 ```
 
-The scene answers questions about the sky in days from its own epoch. The planet's offset
-from the star in arcseconds, east first and north second, at four times through the year:
+The scene answers questions about the sky in days from its own epoch. `scene.positions(times_d)`
+returns an array of shape `(2, planets, times)`: the first axis holds the east and north offsets
+of each planet from its star, in arcseconds, the second picks the planet and the third the time. This
+scene has one planet, so `[:, 0, :]` is a `(2, times)` table. The offsets at four times through the year:
 
 ```{code-cell} ipython3
 times_d = jnp.array([0.0, 40.6, 91.3, 182.6])
-print("east:  ", np.round(scene.positions(times_d)[0, 0], 4))
-print("north: ", np.round(scene.positions(times_d)[1, 0], 4))
+positions = scene.positions(times_d)
+print("shape:", positions.shape)
+print("days: ", np.asarray(times_d))
+print("east: ", np.round(positions[0, 0], 4))
+print("north:", np.round(positions[1, 0], 4))
 ```
 
 On day 0 the planet is due north of the star, about a tenth of an arcsecond away. The orbit
@@ -142,22 +148,32 @@ fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.8), layout="constrained")
 axes[0].plot(separation, throughput)
 axes[1].semilogy(separation, leakage)
 for ax in axes:
-    ax.axvline(curves.iwa_lod, color="0.5", linestyle=":")
+    ax.axvline(curves.iwa_lod, color="0.5", linestyle=":", label="inner working angle")
     ax.set_xlabel(r"Separation [$\lambda/D$]")
 axes[0].set_ylabel("Planet throughput")
 axes[1].set_ylabel("Star leakage fraction")
+axes[0].legend(frameon=False, loc="lower right")
 plt.show()
 print(f"inner working angle: {curves.iwa_lod:.2f} lambda/D")
+print(f"throughput at the inner working angle: {float(curves.evaluate('throughput', curves.iwa_lod)):.3f}")
+print(f"largest throughput in the plotted range: {throughput.max():.3f}")
 ```
 
-The dotted line is the inner working angle. Inside it the coronagraph still passes some
-planet light, but not enough to count as a detection, so a planet there is treated as lost. The scale of the horizontal axis is set by the
-telescope: one $\lambda/D$ at 550 nm is the wavelength over the diameter, in arcseconds.
+The dotted line is the inner working angle (IWA). The YIP's curves define it as the first
+separation where the throughput reaches half of its maximum, so it is a convention that marks where
+the throughput has fallen to about half of its plateau, not an edge. The coronagraph passes planet
+light on both sides of it, and the cell prints the throughput there beside the plateau. Inside the
+IWA the throughput keeps falling and the star's leakage peaks just beyond it, so a survey would
+not attempt a planet there. The simulator itself applies no cut: it renders a planet inside the IWA with the
+throughput it has at that position.
+
+The horizontal axis is in units of $\lambda/D$, the diffraction scale of the telescope: the
+wavelength over the diameter, in arcseconds. The diameter comes from the pupil printed above.
 
 ```{code-cell} ipython3
-diameter_m = 7.2
+diameter_m = float(coronagraph.pupil.circumscribed_diameter_m)
 lod_arcsec = 550e-9 / diameter_m * rad2arcsec
-print(f"lambda/D at 550 nm, by hand: {lod_arcsec:.5f} arcsec")
+print(f"lambda/D at 550 nm, by hand from a {diameter_m:.1f} m diameter: {lod_arcsec:.5f} arcsec")
 print(f"lambda/D from the YIP frame: {float(coronagraph.frame.lod_to_arcsec(550.0)):.5f} arcsec")
 ```
 
@@ -165,16 +181,16 @@ Now the days can be sorted. Dividing each separation by $\lambda/D$ puts it on t
 as the working angle:
 
 ```{code-cell} ipython3
-separation_arcsec = jnp.hypot(*scene.positions(times_d)[:, 0, 0])
-print("separation [lambda/D]:", np.round(separation_arcsec / lod_arcsec, 2))
-print(f"inner working angle:   {curves.iwa_lod:.2f}")
+separation_arcsec = jnp.hypot(*positions[:, 0, :])
+for day, separation_lod in zip(times_d, separation_arcsec / lod_arcsec):
+    print(f"day {float(day):6.1f}: {float(separation_lod):5.2f} lambda/D")
+print(f"inner working angle: {curves.iwa_lod:.2f} lambda/D")
 ```
 
-Day 91.3 puts the planet inside the working angle, where it counts as lost.
-Days 0 and 182.6 are clear of it, but the planet lies on the north-south axis, so an image
-cannot tell east from west. Day 40.6 is clear of the working angle and has the planet well to
-one side of the axis, so east and north are both exercised. That is the day the rest of this
-page uses.
+Day 91.3 puts the planet inside the working angle, where a survey would not look. Days 0 and
+182.6 are outside it, but the planet lies on the north-south axis, so an image cannot tell east
+from west. Day 40.6 is outside the working angle and has the planet well to one side of the
+axis, so east and north are both exercised. That is the day the rest of this page uses.
 
 ## The telescope, the instrument and the observatory
 
@@ -184,7 +200,7 @@ named configuration of the optical path, with these inputs:
 
 - `name`, the string an exposure uses to select it,
 - `attenuating_elements`, the optical elements whose transmission multiplies every
-  source, here a single constant throughput of 0.4,
+  source, here a single constant throughput of 0.4, a round number standing in for the mirror coatings and the other optics,
 - `coronagraph`, the object above,
 - `detector`, which turns photons into electrons and owns every noise term.
 
@@ -192,7 +208,7 @@ The detector is a {class}`optixstuff.Detector`: a pixel scale, an image shape, a
 efficiency, a dark current, clock-induced charge per frame and a read noise. These values
 describe an electron-multiplying CCD with negligible read noise.
 
-A pixel scale of 10 mas is a choice. Sampling the point-spread function at the Nyquist rate
+A pixel scale of 10 mas (milliarcseconds) is a choice. Sampling the point-spread function at the Nyquist rate
 needs a pixel no larger than half of $\lambda/D$, and the cell below prints that size at
 550 nm. A 10 mas pixel is a little coarser, a common compromise between sampling and field
 of view for a first look.
@@ -212,6 +228,7 @@ instrument = Instrument(
     detector=detector,
 )
 observatory = Observatory(Telescope(coronagraph.pupil), (instrument,))
+print(instrument)
 print(f"Nyquist pixel at 550 nm: {lod_arcsec / 2 * 1000:.1f} mas")
 print(f"field of view: {64 * 0.01:.2f} arcsec = {64 * 0.01 / lod_arcsec:.1f} lambda/D across")
 ```
@@ -228,7 +245,8 @@ exposure serves any target. Its inputs are:
 - the `epoch`, the date that `time_d` counts from (the scene's epoch here),
 - the `instrument` name,
 - `time_d`, the start of the collection in days from `epoch`,
-- `roll_deg`, the position angle of detector +y, north through east,
+- `roll_deg`, the position angle of detector +y, north through east (stored on the exposure as
+  `pointing=optixstuff.Pointing(roll_deg)`),
 - `plan`, a {class}`optixstuff.FramePlan` with the length of one frame and the number of frames.
 
 The band is 525 to 575 nm because this YIP is a band-averaged product, 10 percent wide, and
@@ -272,7 +290,11 @@ rates = cp.expected(scene, observatory, exposure, sampling=sampling)
 print(rates)
 ```
 
-The printout shows one image per source. The planet, the leaked starlight and the local zodi
+The printout lists six image fields, one per source, each with a leading axis for the band and the
+two detector axes, and some bookkeeping: `bands`, `carrier` (`electron` here, `photon` before the
+detector), `quadrature` (empty because the band is already integrated) and the aperture fields
+`n_pix` and `variance` (empty for images), and two flags that mark pixels the coronagraph data do
+not cover. The planet, the leaked starlight and the local zodi
 are nonzero here. The exozodi, the thermal emission of a warm telescope and the field
 sources are zero because this scene and instrument have none. The three maps, each on its own
 scale because they differ by orders of magnitude:
@@ -287,6 +309,7 @@ for ax, name in zip(axes, ("planet", "star_leakage", "local_zodi")):
         ax=ax,
         extent=extent,
         floor=1e-6,
+        cmap=cmap,
         cbar_label="e$^-$/s/pixel",
     )
     ax.set_title(name.replace("_", " "))
@@ -331,6 +354,7 @@ ep.plot.imshow_log(
     ax=ax,
     extent=extent,
     floor=1e-6,
+    cmap=cmap,
     colorbar="figure",
     cbar_label="e$^-$/s/pixel",
 )
@@ -370,6 +394,7 @@ ep.plot.compare_row(
     axes=axes,
     extent=extent,
     floor=0.1,
+    cmap=cmap,
     cbar_label="e$^-$ per pixel",
 )
 for ax in axes:
@@ -380,12 +405,10 @@ print(f"expected electrons: {float(total.sum() * seconds):.0f}")
 print(f"drawn electrons:    {int(data.image.data.sum())}")
 ```
 
-The noisy frame scatters around the expected one, and the totals agree to within the
-scatter that counting statistics allow. The planet is still the brightest spot, now sitting
-on a floor of shot noise. Another key gives another draw, and the average of many draws
-approaches the expected image. That is the division of labour between the two readers:
-`expected` is the tool for the mean, for gradients and for likelihoods, and `observe` is
-the tool for what the noise does.
+The noisy frame scatters around the expected one, and the totals agree to within the scatter that
+counting statistics allow. The planet is still visible beside the star, now sitting on a floor of
+shot noise. Another key gives another draw, and the average of many draws approaches the expected image.
+`expected` gives the mean, for gradients and likelihoods, and `observe` shows what the noise does.
 
 ## What you can do now
 

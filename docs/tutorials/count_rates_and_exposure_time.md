@@ -55,6 +55,7 @@ import coronagraphoto as cp
 
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
+cmap = hwostyle.colormaps.Colormaps("light").readouts
 matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 logging.getLogger("yippy").setLevel(logging.ERROR)
 
@@ -84,17 +85,13 @@ detector = Detector(
     dark_current_e_per_pixel_s=3e-5,
     clock_induced_charge_e_per_pixel_frame=1e-3,
 )
-observatory = Observatory(
-    Telescope(coronagraph.pupil),
-    (
-        Instrument(
-            "imager",
-            attenuating_elements=(ConstantThroughput(throughput=0.4),),
-            coronagraph=coronagraph,
-            detector=detector,
-        ),
-    ),
+instrument = Instrument(
+    "imager",
+    attenuating_elements=(ConstantThroughput(throughput=0.4),),
+    coronagraph=coronagraph,
+    detector=detector,
 )
+observatory = Observatory(Telescope(coronagraph.pupil), (instrument,))
 exposure = cp.build_exposure(
     (Band(525.0, 575.0),),
     epoch=scene.epoch,
@@ -107,19 +104,24 @@ sampling = cp.build_sampling(observatory, exposure, scene=scene)
 
 ## The planet's rate, estimated by hand
 
-The planet's electron rate in the aperture is a product of factors, each of which can be
-read from an object built earlier:
+The planet's electron rate in the aperture, $p$, is a product of factors, each of which can be
+read from an object built earlier. The symbols are the ones of
+[jaxedith](https://jaxedith.readthedocs.io/en/latest/explanation/conventions.html) and
+[optixstuff](https://optixstuff.readthedocs.io/en/latest/explanation/exposure_time.html):
 
-- the star's photon flux density at the observer, $F$, in photons/s/m$^2$/nm,
-- the planet's contrast, $C$, its flux divided by the star's,
-- the band width, $\Delta\lambda$, in nm,
-- the collecting area $A$ and the optical throughput $T$ of the telescope and instrument,
-- the quantum efficiency $\eta$ of the detector,
-- the coronagraph's throughput $\tau$ at the planet's separation, the fraction of the
+- $F$, the star's photon flux density at the observer, in photons/s/m$^2$/nm,
+- the planet's contrast, its flux divided by the star's, so that the planet's photon flux density
+  is $P = F \times \mathrm{contrast}$,
+- $\Delta\lambda$, the band width in nm,
+- $A$, the collecting area of the telescope in m$^2$, and $T$, the throughput of the optical
+  elements on the way (not the coronagraph and not the detector),
+- the quantum efficiency of the detector, which turns photons into electrons,
+- $\tau(s)$, the coronagraph's throughput at the planet's separation $s$, the fraction of the
   planet's light that falls inside a circular aperture of radius 0.7 $\lambda/D$ around it.
 
-Multiplying them treats the band as one wavelength, 550 nm. That is an estimate, not a
-calculation, and it should land within a few tens of percent.
+Then $p \approx A\,T\,P\,\tau(s)\,\Delta\lambda \times \mathrm{QE}$. Evaluating every factor at
+one wavelength, 550 nm, makes this an estimate, not a calculation. Each factor is read from the
+object that owns it, and printed.
 
 ```{code-cell} ipython3
 time_d = 40.6
@@ -129,16 +131,22 @@ separation_lod = np.hypot(east, north) / lod_arcsec
 
 flux = float(star.photon_flux_density(wavelength_nm=550.0, time_d=0.0, dist_pc=10.0))
 contrast = float(scene.contrasts(550.0, jnp.array([time_d]))[0, 0])
-area_m2, throughput, qe, width_nm = 33.6, 0.4, 0.9, 50.0
+band = exposure.bands[0]
+width_nm = band.high_nm - band.low_nm
+area_m2 = float(coronagraph.pupil.collecting_area_m2)
+throughput = float(instrument.attenuating_elements[0].throughput)
+qe = float(detector.quantum_efficiency(550.0))
 tau = float(coronagraph.curves().evaluate("throughput", separation_lod))
 
 p_estimate = flux * contrast * width_nm * area_m2 * throughput * qe * tau
-print(f"separation: {separation_lod:.2f} lambda/D, coronagraph throughput {tau:.3f}")
+print(f"F = {flux:.3e} photons/s/m^2/nm, contrast = {contrast:.3e}, P = {flux * contrast:.3e}")
+print(f"band width {width_nm:.0f} nm, area {area_m2:.2f} m^2, T = {throughput}, QE = {qe}")
+print(f"separation {separation_lod:.2f} lambda/D, tau = {tau:.3f}")
 print(f"planet rate, by hand: {p_estimate:.4f} electrons/s")
 ```
 
-The collecting area of 33.6 m$^2$ is the one printed with the pupil in the previous tutorial.
-At this rate a thousand seconds collects a few tens of planet electrons.
+The collecting area is the one printed with the pupil in the previous tutorial. At this rate a thousand
+seconds collects a few tens of planet electrons.
 
 ## The same rate from the images
 
@@ -175,10 +183,67 @@ for name, value in by_image.items():
 print(f"hand estimate / image sum, planet: {p_estimate / by_image['planet']:.2f}")
 ```
 
-The weights add up to a few pixels, and the hand estimate lands close to the image sum.
-The remaining difference is the band, which the estimate treated as a single wavelength,
-and the planet's light, which spreads over more than the aperture. The aperture itself
-is drawn on a zoom of the planet's image below.
+The weights add up to a few pixels, and the hand estimate lands within a few tens of percent of
+the image sum, a little high. Two shortcuts could be responsible: the band was treated as one
+wavelength, and $\tau$ was read from a curve measured with the YIP's own fine sampling, while the image
+sums an aperture of only a few 10 mas pixels. The first can be tested by repeating the hand
+estimate at each of the twelve wavelength nodes of the band with its weight.
+
+```{code-cell} ipython3
+nodes = np.asarray(sampling.quadrature.nodes_nm)[0]
+node_weights = np.asarray(sampling.quadrature.weights_nm)[0]
+by_nodes = 0.0
+for wavelength, weight in zip(nodes, node_weights):
+    lod = float(coronagraph.frame.lod_to_arcsec(wavelength))
+    node_flux = float(star.photon_flux_density(wavelength_nm=wavelength, time_d=0.0, dist_pc=10.0))
+    node_contrast = float(scene.contrasts(wavelength, jnp.array([time_d]))[0, 0])
+    node_tau = float(coronagraph.curves().evaluate("throughput", np.hypot(east, north) / lod))
+    by_nodes += node_flux * node_contrast * weight * area_m2 * throughput * qe * node_tau
+print(f"hand estimate over the nodes: {by_nodes:.4f} electrons/s")
+print(f"hand estimate at 550 nm:      {p_estimate:.4f} electrons/s")
+```
+
+The band is not the cause. The estimate over the nodes matches the single-wavelength estimate, because the
+star's flux, the contrast and $\tau$ barely change across 50 nm. The second shortcut can be tested
+by repeating the image sum on a finer detector, which samples the same aperture with more pixels
+and leaves everything else alone.
+
+```{code-cell} ipython3
+def planet_aperture_sum(pixel_scale_arcsec, n_pixels):
+    fine = Detector(
+        pixel_scale_arcsec=pixel_scale_arcsec,
+        shape=(n_pixels, n_pixels),
+        qe=qe,
+        dark_current_e_per_pixel_s=float(detector.dark_current_e_per_pixel_s),
+        clock_induced_charge_e_per_pixel_frame=float(detector.clock_induced_charge_e_per_pixel_frame),
+    )
+    fine_observatory = Observatory(
+        Telescope(coronagraph.pupil),
+        (Instrument("imager", attenuating_elements=instrument.attenuating_elements, coronagraph=coronagraph, detector=fine),),
+    )
+    fine_sampling = cp.build_sampling(fine_observatory, exposure, scene=scene)
+    fine_images = cp.expected(scene, fine_observatory, exposure, sampling=fine_sampling)
+    grid = Image(
+        jnp.ones((n_pixels, n_pixels)),
+        fine.grid.to_lod(550.0, coronagraph.at_wavelength(550.0).source_grid.frame),
+        (),
+        Measure.integral(),
+        "stellar_flux_fraction",
+    )
+    fine_weights = np.asarray(
+        rule.weights(grid, (float(x_arcsec) / lod_arcsec, float(y_arcsec) / lod_arcsec))
+    )
+    return float((np.asarray(fine_images.planet)[0] * fine_weights).sum())
+
+for scale, n in ((0.01, 64), (0.005, 128), (0.0025, 128)):
+    print(f"pixel {scale * 1000:.1f} mas: image sum {planet_aperture_sum(scale, n):.4f} electrons/s")
+```
+
+The image sum climbs toward the hand estimate as the pixels shrink, so most of the gap is
+how coarsely a 10 mas grid samples a circle of radius 0.7 $\lambda/D$. The remainder is the
+interpolation of the planet's image between positions. The detector keeps its 10 mas pixels for
+the rest of the page, because the simulated observations and the tables both use them, and
+the image sum at that scale is the answer they should reproduce. The aperture is drawn on a zoom of the planet's image below.
 
 ```{code-cell} ipython3
 half = 64 * 0.01 / 2
@@ -188,10 +253,13 @@ ep.plot.imshow_log(
     ax=ax,
     extent=(half, -half, -half, half),
     floor=1e-5,
+    cmap=cmap,
     colorbar="figure",
     cbar_label="e$^-$/s/pixel",
 )
-ax.add_patch(plt.Circle((east, north), 0.7 * lod_arcsec, fill=False, color="k", lw=1.2))
+circle = plt.Circle((east, north), 0.7 * lod_arcsec, fill=False, color="w", lw=1.4, label=r"aperture, radius $0.7\,\lambda/D$")
+ax.add_patch(circle)
+ax.legend(handles=[circle], loc="upper right", fontsize=7)
 ax.set_xlim(east + 0.08, east - 0.08)  # zoom on the planet, east to the left
 ax.set_ylim(north - 0.08, north + 0.08)
 ax.set_xlabel("East offset [arcsec]")
@@ -273,8 +341,8 @@ The second form solves the first for $t$. With no residual it is the familiar
 $t = \mathrm{S/N}^2 b / p^2$, and the signal-to-noise ratio grows as $\sqrt{t}$.
 
 The assumptions of the subtraction are a {class}`optixstuff.PostProcessing`. It holds two
-residual fractions, which set $f_2$ from the star's leakage and the exozodi, and the
-background variance factor $m$, which multiplies the variance of every source except the
+residual fractions, which set $f_2$ from the star's leakage and the exozodi (this scene has no
+exozodi, so that fraction is zero here), and the background variance factor $m$, which multiplies the variance of every source except the
 planet. Differential imaging subtracts a reference image with the same noise, so each
 background is counted twice and $m = 2$. This is the convention of AYO and pyEDITH, and
 optixstuff's [exposure-time page](https://optixstuff.readthedocs.io/en/latest/explanation/exposure_time.html)
@@ -290,8 +358,10 @@ p = float(electrons.planet[0])
 star_leak = float(electrons.star_leakage[0])
 var = electrons.variance
 n_var = float(var.n_pix[0])
-dark_and_cic = n_var * (3e-5 + 1e-3 / frame_time_s)  # per second, per aperture
-residual = 1 / 50  # speckle residual fraction
+dark = float(detector.dark_current_e_per_pixel_s)
+cic = float(detector.clock_induced_charge_e_per_pixel_frame)
+dark_and_cic = n_var * (dark + cic / frame_time_s)  # per second, per aperture
+residual = 1 / 30  # speckle residual fraction, the optixstuff and jaxedith value
 
 def time_by_hand(m, target=7.0):
     b = float(var.planet[0]) + m * (
@@ -300,7 +370,7 @@ def time_by_hand(m, target=7.0):
     f2 = (residual * star_leak) ** 2
     return target**2 * b / (p**2 - target**2 * f2)
 
-post_processing = ox.PostProcessing(residual, residual, background_variance_factor=2.0)
+post_processing = ox.PostProcessing(residual, 0.0, background_variance_factor=2.0)
 result = ox.exposure_time(
     electrons, detector, 7.0, frame_time_s=frame_time_s, post_processing=post_processing
 )
@@ -313,22 +383,22 @@ library adds is the detector's statistics for $b$ and the bookkeeping for many p
 The time is continuous; a real exposure is a whole number of frames.
 
 ```{code-cell} ipython3
-no_reference = ox.PostProcessing(residual, residual, background_variance_factor=1.0)
+no_reference = ox.PostProcessing(residual, 0.0, background_variance_factor=1.0)
 t_grid = np.geomspace(100.0, 20000.0, 60)
 fig, ax = plt.subplots(figsize=(4.8, 3.4), layout="constrained")
 for m, pp, label in ((2.0, post_processing, "$m = 2$"), (1.0, no_reference, "$m = 1$")):
     snr_t = [float(ox.snr(electrons, detector, t, frame_time_s=frame_time_s, post_processing=pp)[0]) for t in t_grid]
     ax.loglog(t_grid, snr_t, label=label)
-ax.axhline(7.0, color="0.5", linestyle=":")
-ax.axvline(float(result.time_s[0]), color="0.5", linestyle=":")
+ax.axhline(7.0, color="0.5", linestyle=":", label="target S/N = 7")
+ax.axvline(float(result.time_s[0]), color="0.5", linestyle="--", label="time at $m = 2$")
 ax.set_xlabel("Exposure time [s]")
 ax.set_ylabel("Signal-to-noise ratio")
-ax.legend(frameon=False)
+ax.legend(frameon=False, loc="lower right")
 plt.show()
 ```
 
 Both curves rise as $\sqrt{t}$, the straight line of slope one half on a log-log plot. The
-dotted lines mark the target and the time at $m = 2$. Counting each background twice moves the
+dotted line marks the target and the dashed line the time at $m = 2$. Counting each background twice moves the
 curve down, by at most a factor of $\sqrt{m}$ because the planet's own shot noise is counted
 once, so reaching the same signal-to-noise ratio costs more time.
 

@@ -1,10 +1,35 @@
+---
+file_format: mystnb
+kernelspec:
+  name: python3
+  display_name: Python 3
+mystnb:
+  execution_mode: force
+---
+
 # JAX and memory
 
-`photon_rates` retains a `(W,Q,ny,nx)` image per source term. Prefer
-`expected` for band-integrated output: its `lax.scan` carries only
-`(W,ny,nx)` electron arrays, renders one node, applies detector yield with a
-one-node `Quadrature`, and discards that node's images. `observe` uses this
-streaming path. Reverse-mode differentiation can retain scan residuals.
+How much memory does an image take? Count the arrays. In the [first tutorial](../tutorials/first_image) the
+detector is 64 by 64 pixels and the band has 12 wavelength nodes. `photon_rates` keeps one image per
+source term at every node, and `expected` keeps one node's images at a time:
+
+```{code-cell} ipython3
+bands, nodes, ny, nx, terms, bytes_per_value = 1, 12, 64, 64, 6, 8
+retained = terms * bands * nodes * ny * nx * bytes_per_value / 2**20
+streamed = terms * bands * ny * nx * bytes_per_value / 2**20
+print(f"photon_rates holds {retained:.2f} MiB, expected holds {streamed:.2f} MiB per node and band")
+
+bands, nodes, ny, nx = 1, 100, 1024, 1024
+print(f"a 1024 by 1024 image with 100 nodes: {terms * bands * nodes * ny * nx * bytes_per_value / 2**30:.1f} GiB retained")
+```
+
+Both are small for the tutorial and unaffordable for a large image with many nodes, which is why
+`expected` and `observe` stream. The rest of this page says how.
+
+`photon_rates` retains a `(W, Q, ny, nx)` image per source term. `expected` returns band-integrated output
+from a `lax.scan` that carries only `(W, ny, nx)` electron arrays, renders one node, applies the
+detector's quantum efficiency and survival fraction with a one-node `Quadrature`, and discards that
+node's images. `observe` uses this streaming path. Reverse-mode differentiation can retain scan residuals.
 
 ## One program for any nodes and any roll
 
@@ -27,7 +52,7 @@ from the traced node wavelength, with a branch per model that the concrete
 nodes fall in. Traced nodes include every model.
 
 Time, sky-background coordinates, array-valued scene fluxes, detector
-yield/noise parameters, PRNG keys, the roll and the quadrature are runtime
+quantum-efficiency and noise parameters, PRNG keys, the roll and the quadrature are runtime
 inputs, and `jax.grad` differentiates through all of them. Use arrays for
 numerical scene parameters that you intend to vary; Equinox treats Python
 scalar leaves as static. The roll of an observation is
@@ -82,7 +107,9 @@ buffers. Scene contrast parameters and time support gradients through the
 deterministic readers. Use float64 for faint-contrast calculations and enable
 it before constructing the scene or tables.
 
-On the tutorial table, the largest workspaces are padded PSF FFTs over the
+## Reference: workspaces and caches
+
+In a render with many planets, the largest workspaces are padded PSF FFTs over the
 four nearest offsets for every planet. For eight planets and 256-square
 PSFs, two complex128 buffers of shape `(8, 4, 1024, 513)` occupy about
 256.5 MiB each. The complete offset table is not FFT-shifted for each query.

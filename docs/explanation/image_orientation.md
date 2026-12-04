@@ -50,6 +50,7 @@ import coronagraphoto as cp
 
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
+cmap = hwostyle.colormaps.Colormaps("light").readouts
 matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 logging.getLogger("yippy").setLevel(logging.ERROR)
 
@@ -123,7 +124,8 @@ east and north offsets themselves.
 ## The rule at four rolls
 
 The same planet, at the offset it has on day 40.6, rendered at four rolls. In each panel the
-arrows give the directions of north and east on the detector, taken from the rule above.
+arrows give the directions of north (N) and east (E) on the detector, taken from the rule above,
+and the plus marks the star.
 
 ```{code-cell} ipython3
 from dataclasses import replace
@@ -137,15 +139,17 @@ for ax, roll in zip(axes, rolls):
     rendered = replace(exposure, pointing=ox.Pointing(roll))
     planet_map = np.asarray(cp.expected(scene, observatory, rendered, sampling=sampling).planet)[0]
     peaks.append(np.unravel_index(planet_map.argmax(), planet_map.shape))
-    ep.plot.imshow_log(planet_map, ax=ax, extent=(-half, half, -half, half), floor=1e-5, colorbar=False)
+    ep.plot.imshow_log(planet_map, ax=ax, extent=(-half, half, -half, half), floor=1e-5, cmap=cmap, colorbar=False)
     phi = np.deg2rad(roll)
     for label, (dx, dy) in (("N", (np.sin(phi), np.cos(phi))), ("E", (-np.cos(phi), np.sin(phi)))):
         tip = (-0.17 + 0.08 * dx, 0.17 + 0.08 * dy)
-        ax.annotate("", xy=tip, xytext=(-0.17, 0.17), arrowprops={"arrowstyle": "->", "color": "k"})
-        ax.text(-0.17 + 0.13 * dx, 0.17 + 0.13 * dy, label, ha="center", va="center", fontsize=9)
+        ax.annotate("", xy=tip, xytext=(-0.17, 0.17), arrowprops={"arrowstyle": "-|>", "color": "w", "lw": 1.6})
+        ax.text(-0.17 + 0.13 * dx, 0.17 + 0.13 * dy, label, color="w", ha="center", va="center", fontsize=11, fontweight="bold")
+    ax.plot(0.0, 0.0, "+", color="w", markersize=8, label="star")
     ax.set_title(f"Roll {roll:g} deg")
     ax.set_xlabel("Detector x offset [arcsec]")
 axes[0].set_ylabel("Detector y offset [arcsec]")
+axes[0].legend(loc="lower left", fontsize=8)
 plt.show()
 ```
 

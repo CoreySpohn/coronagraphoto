@@ -55,6 +55,7 @@ import coronagraphoto as cp
 
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
+cmap = hwostyle.colormaps.Colormaps("light").readouts
 matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 logging.getLogger("yippy").setLevel(logging.ERROR)
 
@@ -203,6 +204,7 @@ ep.plot.compare_row(
     axes=axes,
     extent=(half, -half, -half, half),
     floor=1e-5,
+    cmap=cmap,
     cbar_label="e$^-$/s/pixel",
 )
 for ax in axes:
@@ -237,7 +239,9 @@ for name in names:
 ```
 
 Around the planet the planet's own light is the largest term, the zodi comes next, and the
-star's leakage and the exozodi are smaller. The ordering belongs to this system, this disk and this day.
+star's leakage and the exozodi are smaller. The ordering belongs to this system, this disk and this day. These sums are over a 3 by 3 box of 9
+pixels, so the planet's number is larger than the planet's aperture sum in the
+[count rates tutorial](count_rates_and_exposure_time.md), whose circular aperture covers 3.8 pixels.
 
 ## Photon rates and electron rates
 
@@ -280,7 +284,7 @@ truth = np.asarray(rates.planet)[0] * seconds
 fig, axes = plt.subplots(1, 3, figsize=(10.0, 3.1), layout="constrained")
 extent = (half, -half, -half, half)
 vlim = float(truth.max())
-ep.plot.compare_row([frame], ["Noisy frame"], axes=axes[:1], extent=extent, floor=0.1, cbar_label="e$^-$ per pixel")
+ep.plot.compare_row([frame], ["Noisy frame"], axes=axes[:1], extent=extent, floor=0.1, cmap=cmap, cbar_label="e$^-$ per pixel")
 ep.plot.imshow_diverging(frame - background, ax=axes[1], extent=extent, vlim=vlim, colorbar=False)
 ep.plot.imshow_diverging(truth, ax=axes[2], extent=extent, vlim=vlim, colorbar="figure", cbar_label="e$^-$ per pixel")
 axes[1].set_title("Frame minus background")

@@ -16,11 +16,9 @@
 
 # coronagraphoto
 
-**coronagraphoto** is a Python library designed to simulate coronagraphic observations of exoplanetary systems. The base "thing" it produces are images/photos, hence the name. It has been designed to bridge the gap between yield calculations and concrete image generation for missions like the Habitable Worlds Observatory (HWO).
+**coronagraphoto** simulates coronagraphic observations of exoplanetary systems. It turns a scene (a star, its planets, a disk and the local zodiacal light, from [skyscapes](https://github.com/CoreySpohn/skyscapes)) and an optical path (a telescope, a coronagraph and a detector, from [optixstuff](https://github.com/CoreySpohn/optixstuff) and a Yield Input Package loaded with [yippy](https://github.com/CoreySpohn/yippy)) into detector images and count rates. The images it produces give the library its name. It connects yield calculations to concrete images for missions such as the Habitable Worlds Observatory (HWO).
 
-The library integrates high-fidelity coronagraph models from the standard format used for yield calculations (dubbed a "Yield Input Package" and loaded via **[yippy](https://github.com/CoreySpohn/yippy)**) with detailed planetary system simulations (via **[ExoVista](https://github.com/alexrhowe/ExoVista)**) to produce realistic detector images.
-
-Built on **JAX**, `coronagraphoto` supports JIT compilation and differentiation of scene predictions with fixed instrument geometry. JAX provides CPU and accelerator execution.
+Built on JAX, the readers support JIT compilation and differentiation of scene predictions with fixed instrument geometry, on CPU or accelerators.
 
 ## Installation
 
@@ -53,32 +51,55 @@ at 1 AU, seen through the public EAC1 AAVC coronagraph. Start with the
 
 ## Quick start
 
-Enable float64 before loading orbital state vectors. This example downloads
-a public scene and YIP on first use; the epoch must lie in the scene's recorded
-time range.
+This builds the example used throughout the documentation: a Sun-like star at 10 pc with an Earth-like planet at 1 AU, seen through a public coronagraph. The coronagraph downloads on first use.
 
 ```python notest
-# Downloads a public scene and YIP on first use, so the docs test does not run it.
+# Downloads a public YIP on first use, so the docs test does not run it.
 import jax
-
-jax.config.update("jax_enable_x64", True)
-
+import jax.numpy as jnp
+from hwoutils.constants import Mearth2kg, Msun2kg
 from optixstuff import (
     ConstantThroughput,
+    Detector,
     FramePlan,
-    IdealDetector,
     Instrument,
     Observatory,
     Telescope,
 )
 from optixstuff.spectral import Band
-from skyscapes import from_exovista
-from skyscapes.datasets import fetch_scene
+from skyscapes import AYOZodi, Scene
+from skyscapes.physical_model import LambertianPhysicalModel
+from skyscapes.scene import BlackbodyStar, Planet
 from yippy import fetch_yip, open_yip
-from coronagraphoto import build_exposure, build_sampling, expected, observe
 
-scene = from_exovista(fetch_scene(), load_disk=False)
+import coronagraphoto as cp
+
+jax.config.update("jax_enable_x64", True)
+
+scene = Scene.from_classical(
+    BlackbodyStar(teff_K=5772.0, radius_m=6.957e8),
+    Planet(jnp.ones(1), LambertianPhysicalModel(Ag=jnp.array([0.3]))),
+    star_mass_Msun=1.0,
+    planet_mass_Msun=jnp.array([Mearth2kg / Msun2kg]),
+    dist_pc=10.0,
+    a_AU=jnp.array([1.0]),
+    e=jnp.array([0.0167]),
+    i_rad=jnp.deg2rad(jnp.array([60.0])),
+    W_rad=jnp.array([0.0]),
+    w_rad=jnp.array([0.0]),
+    M0_rad=jnp.array([0.0]),
+    local_zodi=AYOZodi(),
+    ra_deg=100.0,
+    dec_deg=-20.0,
+)
 coronagraph = open_yip(fetch_yip("eac1_aavc_2d")).prepare()
+detector = Detector(
+    pixel_scale_arcsec=0.01,
+    shape=(64, 64),
+    qe=0.9,
+    dark_current_e_per_pixel_s=3e-5,
+    clock_induced_charge_e_per_pixel_frame=1e-3,
+)
 observatory = Observatory(
     Telescope(coronagraph.pupil),  # the telescope the YIP was computed for
     (
@@ -86,21 +107,22 @@ observatory = Observatory(
             "imager",
             attenuating_elements=(ConstantThroughput(throughput=0.4),),
             coronagraph=coronagraph,
-            detector=IdealDetector(pixel_scale_arcsec=0.01, shape=(128, 128)),
+            detector=detector,
         ),
     ),
 )
-exposure = build_exposure(
+exposure = cp.build_exposure(
     (Band(525.0, 575.0),),
     epoch=scene.epoch,
     instrument="imager",
-    time_d=0.0,
-    roll_deg=30.0,
+    time_d=40.6,
     plan=FramePlan(frame_time_s=100.0, n_frames=36),
 )
-sampling = build_sampling(observatory, exposure, scene=scene)
-rates = expected(scene, observatory, exposure, sampling=sampling)
-data = observe(jax.random.PRNGKey(0), scene, observatory, exposure, sampling=sampling)
+sampling = cp.build_sampling(observatory, exposure, scene=scene)
+rates = cp.expected(scene, observatory, exposure, sampling=sampling)
+data = cp.observe(
+    jax.random.PRNGKey(0), scene, observatory, exposure, sampling=sampling
+)
 # imshow(data.image.data[0], origin="lower")
 ```
 

@@ -122,7 +122,7 @@ print(scene_leinert.local_zodi)
 
 The aperture record holds the uniform-sky response once and reads the radiance at each time, so a
 year of observations costs one record. The local-zodi rate in the aperture around the planet, at
-49 days:
+49 times spread through one year:
 
 ```{code-cell} ipython3
 response = cp.aperture_response(
@@ -157,11 +157,14 @@ print(f"Leinert / AYO, largest / smallest over the year: {ratio.max() / ratio.mi
 The aperture follows the planet, and the coronagraph's response to a uniform sky depends on where
 in the field the aperture sits, so even the constant AYO radiance gives a rate that changes
 with the planet's position. Dividing the two rates cancels that shared position factor and leaves
-the ratio of the two radiances. The AYO zodi is a single surface brightness that does not depend on the sightline. The
-Leinert model follows the target's angle from the Sun, so the ratio traces the sightline through
-the year and repeats once per orbit of the Earth. How large the swing is depends on the
-target's ecliptic latitude: a target on the ecliptic is several times brighter at 45 degrees
-from the Sun than opposite it, and one near the ecliptic pole barely changes.
+the ratio of the two radiances. The AYO zodi is a single surface brightness that does not depend on the sightline, and for
+this target the Leinert radiance is below it for most of the year, so the ratio sits under one
+except near its peak. The Leinert model follows the target's angle from the Sun, so the ratio traces the sightline
+through the year. It has a main maximum when the target is closest to the Sun on the sky and a
+smaller second bump half a year later, near opposition, where the model brightens slightly again
+(the counterglow). How large the swing is depends on the target's ecliptic latitude: a target on
+the ecliptic is several times brighter close to the Sun than opposite it, and one near the
+ecliptic pole barely changes.
 
 ## Notes
 

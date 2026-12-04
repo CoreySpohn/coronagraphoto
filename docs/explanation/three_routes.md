@@ -1,3 +1,12 @@
+---
+file_format: mystnb
+kernelspec:
+  name: python3
+  display_name: Python 3
+mystnb:
+  execution_mode: force
+---
+
 # One rate, three routes
 
 A planet, a star and a local zodi sit in front of a coronagraph. How many
@@ -6,9 +15,9 @@ centred on the planet? coronagraphoto answers that question three ways, and
 this page runs all three on one small synthetic instrument to show that they
 agree and where, by design, they do not.
 
-Before reading on, commit to a guess. Which of the three terms (planet, star
-leakage, local zodi) should agree to rounding between two of the routes, and
-which should differ by a percent or more?
+The three terms are the planet, the star's leakage and the local zodi. Two of the routes should agree
+to rounding on the uniform terms and differ by a small interpolation error on the planet, and the third
+reads less of the coronagraph. The printed numbers below say how much.
 
 ## The three routes
 
@@ -33,7 +42,7 @@ needs no data download. The planet has a contrast of 1e-9 and sits at 2.0
 lambda/D and position angle 250 degrees, with a uniform local zodi, two 50 nm
 bands and a 15 degree roll.
 
-```python
+```{code-cell} ipython3
 import tempfile
 from pathlib import Path
 
@@ -167,7 +176,7 @@ aperture summed at every half-pixel position, once per instrument), then a
 record for the scene, then reads the planet's position. The scalar route needs
 only the curves of the coronagraph.
 
-```python continuation
+```{code-cell} ipython3
 terms = ("planet", "star_leakage", "local_zodi")
 a = np.deg2rad(pa_deg)
 east, north = separation_lod * lod * np.sin(a), separation_lod * lod * np.cos(a)
@@ -226,11 +235,13 @@ scalar = detector.electrons(
 
 ## How well they agree
 
-```python continuation
+```{code-cell} ipython3
 for t in terms:
     ap, sc = np.asarray(getattr(aperture, t)), np.asarray(getattr(scalar, t))
     print(f"{t:13s} aperture / image - 1 = {ap / image[t] - 1}")
     print(f"{'':13s} scalar / aperture - 1 = {sc / ap - 1}")
+    assert np.abs(ap / image[t] - 1).max() < (3e-3 if t == "planet" else 1e-5)
+    assert np.abs(sc / ap - 1).max() < (2e-2 if t != "local_zodi" else 1e-5)
 ```
 
 The uniform terms agree to rounding where the routes share a table: the star's
@@ -238,19 +249,9 @@ leakage is the same flat map in the image and aperture routes, and the local
 zodi is a flat sky in all three. The planet is different. The image route
 renders the planet on the pixel grid and the aperture route interpolates a
 table between half-pixel positions, so they differ by the interpolation error
-of the table, here about a tenth of a percent. The scalar route reads one
-radial cut of the curves at the band centre, so it differs by a few tenths of
-a percent for the star's leakage and by up to a percent for the planet.
-
-```python continuation
-for t in terms:
-    gap = np.abs(np.asarray(getattr(aperture, t)) / image[t] - 1)
-    scalar_gap = np.abs(
-        np.asarray(getattr(scalar, t)) / np.asarray(getattr(aperture, t)) - 1
-    )
-    assert gap.max() < (3e-3 if t == "planet" else 1e-5), (t, gap)
-    assert scalar_gap.max() < (2e-2 if t != "local_zodi" else 1e-5), (t, scalar_gap)
-```
+of the table, the small planet entries of the first row above. The scalar route reads one
+radial cut of the curves at the band centre, so it differs by a fraction of a percent for
+the star's leakage and by close to a percent for the planet.
 
 ## Where the routes differ by design
 
@@ -269,7 +270,7 @@ pixels. The aperture route carries that, so its variance is lower than the
 scalar route's, and the scalar S/N is lower than the aperture S/N by half that
 or less. Use `aperture_rates` when the pixel scale matters.
 
-```python continuation
+```{code-cell} ipython3
 radius_pixels = 0.7 / 0.2
 predicted = np.asarray((weights**2).sum((-2, -1)) / weights.sum((-2, -1)))
 ratio = np.asarray(aperture.variance.local_zodi / scalar.variance.local_zodi)
@@ -284,12 +285,3 @@ assert np.allclose(ratio, predicted, atol=2e-2)
 are signed. A band-limited source image has lobes below zero at the level of
 its reconstruction, and the detector floors the total. Do not expect a component image to be
 nonnegative pixel by pixel.
-
-## How we know
-
-The agreement above is checked against closure tests in the coronagraphoto
-suite, which derive each tolerance from the tables of the fixture (the
-second differences of the response and the spread of its position angles)
-rather than from the residual. This page is the readable version of those
-checks: a small synthetic instrument, the three calls, and the limits that
-the documentation names.

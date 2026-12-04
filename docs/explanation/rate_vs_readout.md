@@ -1,68 +1,49 @@
 # Photon rates, electron rates and observations
 
-`build_exposure(bands, *, epoch, instrument, time_d, roll_deg=0.0, offset_mas=None,
-plan=None)` builds the `Exposure`, the commanded event: the bands, the day
-zero `epoch` of `time_d`, the name of the instrument configuration, the start of
-collection `time_d` in days from `epoch`, the pointing and the optional frame
-plan. It holds no scene and no wavelength rule. `build_sampling(observatory,
-exposure, *, scene=None, order=4, field_lod=None, allow_wide_bands=False)`
-builds the `SpectralSampling`: the wavelength quadrature and the `Resolution`
-that reduces each tabulated spectrum of the scene to the nodes. The star, planet
-and local-zodi values are not stored: the image path
-asks `scene.sources` for them at each node, given the scene's sky frame and
-the exposure time stated on the scene's epoch. `field_lod` is the largest separation, in lambda/D at the band centre,
-at which the response is read. The default, None, takes the field the selected
-instrument declares, its detector half-diagonal; the nodes of a piece grow with the field.
-A single-wavelength coronagraph response scales with the node wavelength. A
-band-averaged product already includes chromatic blur. Its star, planet, sky
-and disk response uses the same angular scale at every node of the observing
-band, set by that band's centre. Additional nodes sample source spectra,
-instrument efficiency and the speckle field. If the observing band is wider
-than the product, the rendered image contains only the product's blur. The build refuses
-fractional widths above 1.25 times the product's fractional width and gives
-accepted tiles. Passing `allow_wide_bands=True` accepts the product's blur at
-one scale, following the count-rate recipe of Stark and Krist (2019),
-"Standardized Coronagraph Parameters for Input into Yield Calculations".
+The [first tutorial](../tutorials/first_image) gets three different answers for one planet and one
+exposure. Before the detector, the planet is a number of photons per second per nanometre at each
+wavelength node. After the detector's quantum efficiency and survival fraction, and after integrating the band,
+it is a number of electrons per second in each pixel. After a frame plan and the detector's noise,
+it is a random draw of electrons. Each answer has its own reader, and they differ in what they keep
+and what they discard.
 
-A caller that reads a smaller field passes it and renders
-fewer nodes; with 0 each piece holds exactly `order` nodes. The image routes
-render the real nodes of each band only, so a band with fewer nodes than the
-widest costs no padded renders.
+| Reader | Returns | Units | Keeps |
+|---|---|---|---|
+| `photon_rates(scene, observatory, exposure, *, sampling)` | photon `Rates`, each field `(W, Q, ny, nx)` | photons/s/nm/pixel | every wavelength node |
+| `expected(scene, observatory, exposure, *, sampling)` | electron `Rates`, each field `(W, ny, nx)` | electrons/s/pixel | the band-integrated mean |
+| `observe(key, scene, observatory, exposure, *, sampling)` | `optixstuff.ExposureData` | electrons/pixel | one noisy draw over the frame plan |
 
-`photon_rates(scene, observatory, exposure, *, sampling)` returns photon `Rates`. Each source field holds photons/s/nm/pixel with shape
-`(W,Q,ny,nx)`. Call `rates.integrate()` for band-integrated photons/s/pixel
-on the bands carried by the rule.
+Here `W` is the number of bands, `Q` the number of wavelength nodes and `(ny, nx)` the detector
+shape. For a small image, `expected` equals
+`observatory.select(name).detector.electrons(photon_rates(...))`; its streaming form never holds the
+node axis, which is why it is the one to use for large images ([JAX and memory](performance)).
 
-`expected(scene, observatory, exposure, *, sampling)` returns electron `Rates`
-in electrons/s/pixel, shape `(W,ny,nx)`. It applies the detector's yield at
-each wavelength node before accumulation. For small images its result equals
-`observatory.select(name).detector.electrons(photon_rates(...))`; the streaming
-form avoids retaining the node image cube.
+Use `photon_rates` when the node-by-node spectrum of a source is the point. Use `expected` for the
+mean, for gradients and for likelihoods. Use `observe` for what the noise does: discrete noisy draws are not
+differentiable physical forward models. Reusing a key reproduces the image.
 
-`observe(key, scene, observatory, exposure, *, sampling)` requires `exposure.plan`. It calls `detector.draw` on the electron
-rates and returns an `optixstuff.ExposureData` whose `image` is
-`Image(data, detector_grid, ("band",), Measure.integral(), "electrons")`.
-The observation holds the instantaneous scene at `exposure.time_d` throughout the
-`FramePlan`. The detector owns source noise, dark current, CIC, excess noise
-and read noise. It is called once per observation, so those noise terms are
-not multiplied by the number of sources. Reusing a key reproduces the image.
+## Building the inputs
 
-Use deterministic rates for gradients and likelihood means; discrete noisy
-draws are not differentiable physical forward models. Access individual
-sources through record fields and `.total()` for their sum. A scene with
-`local_zodi=None` has no local zodi. The speckle model is `Instrument.speckle`;
-construct an instrument without that field to disable an attached model. The
-render states the exposure time on the field's own epoch and converts it with the
-field's `elapsed_s(time_d)`; under x32 a float32 time that must be moved between
-epochs, or a field with a nonzero `epoch_d`, is refused, and the ways out are to
-enable x64, to build the exposure on the field's epoch, or to anchor the field at
-zero.
+`build_exposure(bands, *, epoch, instrument, time_d, roll_deg=0.0, offset_mas=None, plan=None)` builds the
+`Exposure`: the bands, the day zero `epoch` of `time_d`, the instrument configuration name, the start of
+collection `time_d` in days from `epoch`, the pointing and the optional frame plan. `observe` requires
+the plan. The exposure holds no scene and no wavelength rule.
 
-## Observations with exposure data
+`build_sampling(observatory, exposure, *, scene=None, order=4, field_lod=None, allow_wide_bands=False)`
+builds the `SpectralSampling`: the wavelength nodes with their weights, and the `Resolution` that
+reduces each tabulated spectrum of the scene to the nodes. The star, planet and local-zodi values are
+not stored in it. The readers ask `scene.sources` for them at each node, given the scene's sky frame
+and the exposure time stated on the scene's epoch. A band-averaged coronagraph product already
+includes chromatic blur, so the build refuses a band much wider than the product (the
+[first tutorial](../tutorials/first_image) uses a 525 to 575 nm band for a 10 percent product).
 
-`observe` returns an `optixstuff.ExposureData`: the electrons, the exposure that
-produced them and the build stamps. The example uses a scene, observatory,
-exposure and sampling built by the caller.
+## What an observation returns
+
+`observe` calls `detector.draw` on the electron rates and returns an `optixstuff.ExposureData` whose
+`image` is `Image(data, detector_grid, ("band",), Measure.integral(), "electrons")`. The observation
+holds the instantaneous scene at `exposure.time_d` throughout the `FramePlan`. The detector owns source noise,
+dark current, clock-induced charge, excess noise and read noise, and calls it once per observation, so those
+noise terms are not multiplied by the number of sources.
 
 ```python notest
 # scene, observatory, exposure (with a plan) and sampling come from the caller.
@@ -72,31 +53,40 @@ data = observe(key, scene, observatory, exposure, sampling=sampling)
 image = data.image
 ```
 
-Read the electrons through `data.image.data` and the pointing and frame plan
-through `data.exposure`. The roll is `data.exposure.pointing.roll_deg`; the image
-grid does not carry it. A simulated draw has no variance (`data.variance` is
-None) and no flags, and `data.valid` is detector validity: every pixel is marked
-valid, and the support of the rendered sources is not folded into it. The bands
-of `data.image` are the commanded bands of the exposure. Use
-`data.sky_to_pixel` to locate a target-relative sky position.
+Read the electrons through `data.image.data` and the pointing and frame plan through `data.exposure`.
+The roll is `data.exposure.pointing.roll_deg`; the image grid does not carry it, and the mapping from
+sky to pixel is on the [image orientation](image_orientation) page. A simulated draw has no variance
+(`data.variance` is None) and no flags, and `data.valid` is detector validity: every pixel is marked
+valid, and the support of the rendered sources is not folded into it. The bands of `data.image` are the
+commanded bands of the exposure. Use `data.sky_to_pixel` to locate a target-relative sky position.
 
-## Precision
+Individual sources are the fields of the record, and `.total()` is their sum. A scene with
+`local_zodi=None` has no local zodi. The speckle model is `Instrument.speckle`; construct an instrument
+without that field to disable an attached model.
 
-For an AB magnitude 5 star and a planet at 0.05 arcsec on a 48 × 48 detector
-at zero roll (1600 nodes over 500–600 nm), the float32 `expected` image agreed
-with float64 to 1.46 × 10⁻⁶ of the float64 image peak at the worst pixel
-and the detector-summed planet electron rate agreed to 5.11 × 10⁻⁷ of its
-float64 value, so use float64 when you need finer agreement.
+## Reference: sampling, support and precision
 
-## Image orientation and roll
+`field_lod` is the largest separation, in lambda/D at the band centre, at which the response is read. The
+default, None, takes the field the selected instrument declares, its detector half-diagonal; the nodes of a
+piece grow with the field. A caller that reads a smaller field passes it and renders fewer nodes. The image
+routes render the real nodes of each band only, so a band with fewer nodes than the widest costs no padded
+renders.
 
-The renderer places planets and the disk from `exposure.pointing.roll_deg`, and `observe` returns it in
-`data.exposure.pointing.roll_deg`. The mapping from sky offsets to detector pixels, a figure at four rolls and a
-check against rendered images are on [image orientation and roll](image_orientation). Rendering requires
-`offset_mas=None`, which places the target on the optical axis. Parametric disks use
-`Scene.midplane_position_angle_deg`, also north through east.
+A single-wavelength coronagraph response scales with the node wavelength. A band-averaged product
+already includes chromatic blur: its star, planet, sky and disk response uses the same angular scale at
+every node of the observing band, set by that band's centre. Additional nodes sample source spectra,
+instrument efficiency and the speckle field. If the observing band is wider than the product, the rendered
+image contains only the product's blur. The build refuses fractional widths above 1.25 times the product's
+fractional width and gives accepted tiles. Passing `allow_wide_bands=True` accepts the product's blur at one
+scale, following the count-rate recipe of Stark and Krist (2019), "Standardized Coronagraph Parameters for
+Input into Yield Calculations".
 
-## Spectral and spatial sampling
+The speckle field is hardware with its own epoch. The render states the exposure time on the field's own epoch
+and converts it with the field's `elapsed_s(time_d)`; under x32 a float32 time that must be moved between
+epochs, or a field with a nonzero `epoch_d`, is refused, and the ways out are to enable x64, to build the
+exposure on the field's epoch, or to anchor the field at zero.
+
+### Spectral and spatial sampling
 
 `build_sampling` builds the quadrature on the host from the selected instrument and the
 scene's tabulated sources, which declare their spectral breaks (the instrument includes an
@@ -132,3 +122,11 @@ multiplied by pixel solid angle in sr once before extended-scene propagation.
 Convolution with the band-limited PSF produces a band-limited image. Speckle
 samples and noisy detector draws retain the default reconstruction. Cropping
 and discretization must be included in an image's numerical error budget.
+
+### Precision
+
+For an AB magnitude 5 star and a planet at 0.05 arcsec on a 48 × 48 detector
+at zero roll (1600 nodes over 500–600 nm), the float32 `expected` image agreed
+with float64 to 1.46 × 10⁻⁶ of the float64 image peak at the worst pixel
+and the detector-summed planet electron rate agreed to 5.11 × 10⁻⁷ of its
+float64 value, so use float64 when you need finer agreement.

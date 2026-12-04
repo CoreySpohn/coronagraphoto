@@ -1,18 +1,18 @@
 # Aperture rates, S/N and exposure time
 
-The image readers answer "what does the detector see". A yield or scheduling
+The image readers answer "what does the detector see". A survey or scheduling
 code asks a narrower question many millions of times: how long until this
 planet reaches a signal-to-noise ratio. Rendering an image per question is far
 too slow, so the answer is read from tables that the image path fills once.
 
-## Three steps, three cadences
+## Response, record and read, each at its own cadence
 
 | Step | Function | When | Cost here |
 |---|---|---|---|
 | Response | `aperture_response(selected, quadrature, rule=...)` | once per instrument and band set | seconds to minutes |
 | Record | `aperture_record(scene, observatory, exposure, response, *, sampling)` | once per target, instrument and band set | one background render |
 | Read | `aperture_rates(record, east_arcsec, north_arcsec, *, contrast=None, planet=None, time_d=...)` | once per planet and observation time | a few gathers |
-| Scene read | `scene_aperture_rates(record, scene, time_d, roll_deg=...)` | once per scene and set of times | a vmap of the read |
+| Scene read (the read, for every planet and time) | `scene_aperture_rates(record, scene, time_d, roll_deg=...)` | once per scene and set of times | a vmap of the read |
 
 **Response.** Point sources are placed on rings around the star, imaged on
 the detector pixels by the coronagraph, and summed in a circular aperture
@@ -86,7 +86,7 @@ and `jax.grad`.
 
 The read returns `optixstuff.Rates` in photons/s/nm at the exposure's
 wavelength nodes, with the aperture's pixel count in `n_pix` and a second
-record in `variance` summed with squared weights. The detector's yield and
+record in `variance` summed with squared weights. The detector's quantum efficiency, survival fraction and
 noise enter afterwards, so one record serves any detector setting, frame time
 and post-processing assumption.
 
@@ -144,8 +144,7 @@ ends at (the [jaxedith docs](https://jaxedith.readthedocs.io/en/latest/) build i
 `snr(rates, detector, time_s, frame_time_s=..., post_processing=...)` and
 `exposure_time(rates, detector, target_snr, frame_time_s=..., post_processing=...)`
 take the read.
-With planet electrons/s `p`, the detector variance of one frame divided by
-its live seconds `b`, and the squared residual rate `f2`:
+With planet electrons/s `p`, the variance rate `b` (the detector variance of one frame over its live seconds), and the squared residual rate `f2`:
 
 - `S/N = p t / sqrt(b t + f2 t**2)`
 - `t = snr**2 b / (p**2 - snr**2 f2)`
@@ -232,7 +231,9 @@ coronagraph products and the same pixel weights. On the validation scene (a
 Gaussian YIP, a disk, a local zodi, two bands) the read reproduces the image
 sums to rounding for the uniform leakage and zodi, to about 1e-4 for the
 exozodi, and to 2e-3 for the planet on 0.2 lambda/D pixels, falling to 2e-4
-on 0.1 lambda/D pixels. A read at a time other than the build time reproduces
+on 0.1 lambda/D pixels. These numbers are for a smooth validation scene; on the
+speckled scene of the [count rates tutorial](../tutorials/count_rates_and_exposure_time) the leakage
+agrees to a couple of percent. A read at a time other than the build time reproduces
 the aperture sum of local-zodi images rendered at that time to rounding
 (4e-15 relative). A read with its S/N and exposure time costs about 0.25
 microseconds per planet when batched on one CPU core, whether the time is

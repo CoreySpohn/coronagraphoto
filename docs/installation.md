@@ -82,6 +82,17 @@ get the workspace-editable versions. The quick start and the tests read
 Yield Input Packages through `yippy`, which is a separate install
 (`pip install yippy`) and is not a runtime dependency.
 
+To run the tutorials and how-to pages, install the packages they import beyond the runtime
+dependencies:
+
+```bash
+pip install coronagraphoto yippy eyepiece hwostyle zodi jaxedith matplotlib
+```
+
+`yippy` supplies the public coronagraph (`fetch_yip("eac1_aavc_2d")`), `eyepiece` and `hwostyle` the
+figures, `zodi` the disk amplitude of the per-source tutorial, and `jaxedith` the third route of
+the three-routes page. Each page downloads its public data on first use.
+
 ## Verifying the install
 
 ```python

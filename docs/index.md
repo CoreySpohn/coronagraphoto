@@ -2,22 +2,23 @@
 
 Coronagraphic images and count rates from a scene and an optical path.
 
-`photon_rates` returns per-pixel spectral photon integrands; `expected`
-streams those nodes through the detector yield into band electron rates.
-`observe` draws an electron `Image` on the detector sky grid. Individual source
-terms remain accessible through the shared records.
+Give it a sky (a star, its planets, a disk and the local zodiacal light), a telescope with a
+coronagraph and a detector, and an observation (a band, a day, a roll, a number of frames). It
+returns three kinds of answer:
 
-Inputs are a `skyscapes.Scene` (star, planets, disk and local zodi), an
-`optixstuff.Observatory` (a `Telescope` and its named `Instrument`
-configurations), an `optixstuff.Exposure` built with `build_exposure` from
-wavelength `Band`s, an epoch, an instrument name, a start time in days from that
-epoch and a roll in degrees, and an `optixstuff.SpectralSampling` built with
-`build_sampling`. `observe` returns an `optixstuff.ExposureData`.
+- an image: `observe` draws a noisy detector image, and `expected` gives its noiseless mean,
+  in electrons per pixel,
+- a count rate: `photon_rates` and `expected` give the rate of each source in every pixel,
+  and the aperture functions give the rate in one photometric aperture,
+- an exposure time: the aperture rates, passed to `optixstuff.exposure_time`, give the time to a
+  chosen signal-to-noise ratio.
 
-`aperture_record` tabulates one target's aperture rates from the same images,
-and `aperture_rates` reads that table once per planet under `jax.vmap`, with
-`planet=` for photon flux density or `contrast=` for a build-time stellar hypothesis;
-`optixstuff.snr` and `optixstuff.exposure_time` turn the rates into S/N and time.
+The sky comes from [skyscapes](https://skyscapes.readthedocs.io/en/latest/), and the telescope,
+coronagraph, detector and observation from
+[optixstuff](https://optixstuff.readthedocs.io/en/latest/). coronagraphoto owns none of them. It
+integrates each source over the band through the coronagraph and the detector's quantum efficiency
+and survival fraction, and returns the result as the shared `optixstuff.Rates` and
+`optixstuff.ExposureData` records.
 
 The tutorials build one system throughout, the same one used by
 [orbix](https://orbix.readthedocs.io/en/latest/) and [skyscapes](https://skyscapes.readthedocs.io/en/latest/):
