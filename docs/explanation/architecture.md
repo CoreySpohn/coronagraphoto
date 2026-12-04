@@ -106,6 +106,10 @@ import coronagraphoto as cp
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
 cmap = hwostyle.colormaps.Colormaps("light").readouts
+styles = ep.style.SourceStyles(
+    ["planet", "star leakage", "local zodi", "exozodi", "detector", "residual", "thermal"]
+)
+color = {name: styles[name]["color"] for name in ("planet", "star leakage", "local zodi", "exozodi", "detector", "residual", "thermal")}
 matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 logging.getLogger("yippy").setLevel(logging.ERROR)
 
@@ -156,9 +160,10 @@ exposure = cp.build_exposure(
 sampling = cp.build_sampling(observatory, exposure, scene=scene)
 ```
 
-The left panel below is the planet's photon rate, summed over the image, at each of the twelve nodes. The right
-panel is the running total of electrons as the nodes are passed through the detector and added with their
-weights, one at a time, which is what `expected` carries in its scan. The last value is the planet's total from
+The left panel below is what each of the twelve nodes adds: the planet's photon rate at the node, summed over the
+image, times the node's weight and the detector's quantum efficiency. The weights are why the middle nodes add
+more than the outer ones. The right panel is the running total of those increments, which is what `expected` carries
+in its scan. The last value is the planet's total from
 `expected`.
 
 ```{code-cell} ipython3
@@ -172,14 +177,15 @@ expected_total = float(np.asarray(cp.expected(scene, observatory, exposure, samp
 print(f"running total after the last node: {running[-1]:.5f} electrons/s")
 print(f"expected, planet field:            {expected_total:.5f} electrons/s")
 
+increments = per_node_photons * weights_nm * qe_nodes * float(detector.survival_fraction)
 fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.9), layout="constrained")
-axes[0].plot(nodes_nm, per_node_photons, "o", color="C0")
-axes[0].set_ylim(0.0, 1.25 * per_node_photons.max())
-axes[0].set_xlabel("Wavelength of the node [nm]")
-axes[0].set_ylabel("Planet photons/s/nm, whole image")
-axes[1].step(np.arange(1, 13), running, where="post", color="C0")
-axes[1].plot(np.arange(1, 13), running, "o", color="C0", ms=3)
-axes[1].axhline(expected_total, color="0.5", linestyle="--", label="expected")
+axes[0].bar(np.arange(1, 13), increments * 1e3, color=color["planet"])
+axes[0].set_xticks(range(1, 13))
+axes[0].set_xlabel("Node")
+axes[0].set_ylabel("Electrons/s added by the node [$10^{-3}$]")
+axes[1].step(np.arange(1, 13), running, where="mid", color="0.15")
+axes[1].plot(np.arange(1, 13), running, "o", color="0.15", ms=3)
+axes[1].axhline(expected_total, color=color["planet"], linestyle="--", label="expected")
 axes[1].set_xticks(range(1, 13))
 axes[1].set_xlabel("Nodes added")
 axes[1].set_ylabel("Planet electrons/s, running total")

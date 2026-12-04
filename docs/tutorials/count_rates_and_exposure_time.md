@@ -57,6 +57,10 @@ import coronagraphoto as cp
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
 cmap = hwostyle.colormaps.Colormaps("light").readouts
+styles = ep.style.SourceStyles(
+    ["planet", "star leakage", "local zodi", "exozodi", "detector", "residual", "thermal"]
+)
+color = {name: styles[name]["color"] for name in ("planet", "star leakage", "local zodi", "exozodi", "detector", "residual", "thermal")}
 matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 logging.getLogger("yippy").setLevel(logging.ERROR)
 
@@ -148,29 +152,34 @@ print(f"planet rate, by hand: {p_estimate:.4f} electrons/s")
 
 The collecting area is the one printed with the pupil in the previous tutorial. At this rate a thousand
 seconds collects a few tens of planet electrons. The left panel below multiplies the factors in
-order, so each bar is the rate that is left after one more factor, and the right panel shows where
+order, so each bar spans the change one more factor makes to the running product (the units change down the rows, as written), and the right panel shows where
 $\tau$ was read from the coronagraph's throughput curve.
 
 ```{code-cell} ipython3
 steps = [
-    ("flux density $P$", flux * contrast, "photons/s/m$^2$/nm"),
-    (r"$\times\,\Delta\lambda$", flux * contrast * width_nm, "photons/s/m$^2$"),
-    (r"$\times\,A$", flux * contrast * width_nm * area_m2, "photons/s"),
-    (r"$\times\,T$", flux * contrast * width_nm * area_m2 * throughput, "photons/s"),
-    (r"$\times\,\tau$", flux * contrast * width_nm * area_m2 * throughput * tau, "photons/s"),
-    (r"$\times\,$QE", p_estimate, "electrons/s"),
+    ("$P$ (photons/s/m$^2$/nm)", flux * contrast),
+    (r"$\times\,\Delta\lambda$ (photons/s/m$^2$)", flux * contrast * width_nm),
+    (r"$\times\,A$ (photons/s)", flux * contrast * width_nm * area_m2),
+    (r"$\times\,T$ (photons/s)", flux * contrast * width_nm * area_m2 * throughput),
+    (r"$\times\,\tau$ (photons/s)", flux * contrast * width_nm * area_m2 * throughput * tau),
+    (r"$\times\,$QE (electrons/s)", p_estimate),
 ]
-fig, axes = plt.subplots(1, 2, figsize=(7.6, 3.4), layout="constrained")
-labels = [f"{label}\n{unit}" for label, _, unit in steps]
-values = [value for _, value, _ in steps]
-axes[0].barh(labels[::-1], values[::-1], color="C0")
+fig, axes = plt.subplots(1, 2, figsize=(8.0, 3.4), layout="constrained")
+before = steps[0][1]
+axes[0].plot(before, 0, "o", color="0.4")
+for k, (label, value) in enumerate(steps[1:], start=1):
+    axes[0].barh(k, abs(value - before), left=min(before, value), color=color["planet"] if k == len(steps) - 1 else "0.6")
+    before = value
+axes[0].set_yticks(range(len(steps)), [label for label, _ in steps], fontsize=8)
+axes[0].invert_yaxis()
 axes[0].set_xscale("log")
-axes[0].set_xlabel("Rate after each factor")
+axes[0].set_xlim(1e-4, 3.0)
+axes[0].set_xlabel("Running product, in the unit written on each row")
 sep_grid = np.linspace(2.0, 25.0, 300)
-axes[1].plot(sep_grid, coronagraph.curves().evaluate("throughput", sep_grid))
-axes[1].plot(separation_lod, tau, "o", color="C1", label=rf"planet, {separation_lod:.2f} $\lambda/D$")
+axes[1].plot(sep_grid, coronagraph.curves().evaluate("throughput", sep_grid), color="0.4")
+axes[1].plot(separation_lod, tau, "o", color=color["planet"], label=rf"planet, {separation_lod:.2f} $\lambda/D$")
 axes[1].set_xlabel(r"Separation [$\lambda/D$]")
-axes[1].set_ylabel(r"Planet throughput $\tau$")
+axes[1].set_ylabel(r"Coronagraph throughput $\tau$")
 axes[1].legend(frameon=False, loc="lower right")
 plt.show()
 ```
@@ -228,24 +237,6 @@ for wavelength, weight in zip(nodes, node_weights):
     by_nodes += node_flux * node_contrast * weight * area_m2 * throughput * qe * node_tau
 print(f"hand estimate over the nodes: {by_nodes:.4f} electrons/s")
 print(f"hand estimate at 550 nm:      {p_estimate:.4f} electrons/s")
-
-per_nm = []
-for wavelength in nodes:
-    lod = float(coronagraph.frame.lod_to_arcsec(wavelength))
-    per_nm.append(
-        float(star.photon_flux_density(wavelength_nm=wavelength, time_d=0.0, dist_pc=10.0))
-        * float(scene.contrasts(wavelength, jnp.array([time_d]))[0, 0])
-        * area_m2 * throughput * qe
-        * float(coronagraph.curves().evaluate("throughput", np.hypot(east, north) / lod))
-    )
-fig, ax = plt.subplots(figsize=(4.4, 3.0), layout="constrained")
-ax.plot(nodes, per_nm, "o", label="at each node")
-ax.axhline(p_estimate / width_nm, color="0.5", linestyle="--", label="at 550 nm")
-ax.set_ylim(0.0, 1.3 * max(per_nm))
-ax.set_xlabel("Wavelength [nm]")
-ax.set_ylabel("Planet rate [e$^-$/s/nm]")
-ax.legend(frameon=False, loc="lower right")
-plt.show()
 ```
 
 The band is not the cause. The estimate over the nodes matches the single-wavelength estimate, because the
@@ -286,8 +277,10 @@ for scale, value in zip(scales, fine_sums):
     print(f"pixel {scale * 1000:.1f} mas: image sum {value:.4f} electrons/s")
 
 fig, ax = plt.subplots(figsize=(4.4, 3.0), layout="constrained")
-ax.plot(np.array(scales) * 1000, fine_sums, "o-", label="image sum")
+ax.plot(np.array(scales) * 1000, fine_sums, "o-", color="0.15", label="image sum")
 ax.axhline(p_estimate, color="0.5", linestyle="--", label="hand estimate")
+ax.annotate(f"{fine_sums[0] / p_estimate - 1:+.0%}", (10.0, fine_sums[0]), textcoords="offset points", xytext=(-6, 8), ha="right", fontsize=8)
+ax.set_ylim(0.0, 1.15 * p_estimate)
 ax.set_xlabel("Pixel scale [mas]")
 ax.set_ylabel("Planet rate [e$^-$/s]")
 ax.legend(frameon=False, loc="lower left")
@@ -316,10 +309,10 @@ axes[0].set_title("Planet image")
 axes[1].set_title("Aperture weights $w$")
 axes[2].set_title(r"$w_i\,r_i$")
 for ax in axes:
-    circle = plt.Circle((east, north), 0.7 * lod_arcsec, fill=False, color="C1", lw=1.4)
+    circle = plt.Circle((east, north), 0.7 * lod_arcsec, fill=False, color="0.2", lw=1.4)
     ax.add_patch(circle)
-    ax.set_xlim(east + 0.08, east - 0.08)  # zoom on the planet, east to the left
-    ax.set_ylim(north - 0.08, north + 0.08)
+    ax.set_xlim(east + 0.035, east - 0.035)  # zoom on the planet, east to the left
+    ax.set_ylim(north - 0.035, north + 0.035)
     ax.set_xlabel("East offset [arcsec]")
 axes[0].set_ylabel("North offset [arcsec]")
 axes[0].legend(handles=[circle], labels=[r"radius $0.7\,\lambda/D$"], loc="upper right", fontsize=7)
@@ -360,10 +353,11 @@ print("photon rates in the aperture, per node:", rates.planet.shape)
 print("aperture pixels (sum of weights):", np.round(np.asarray(rates.n_pix), 2))
 ```
 
-The first table is the response. Its throughput, a mean over a ring of positions at each separation, tracks the
-curve of the coronagraph read by hand above, a little lower because 10 mas pixels sample the aperture coarsely, and
-its spread around the ring says how much the ring mean hides. Beyond about 20 $\lambda/D$ the rings leave the
-detector and the spread grows. The vertical line is the planet's separation.
+The first table is the response. Its throughput, a mean over a ring of positions at each separation, has the
+shape of the curve of the coronagraph read by hand above but lies below it, by the ratios the cell prints, because
+10 mas pixels sample the aperture coarsely, and its spread around the ring says how much the ring mean hides.
+Beyond about 20 $\lambda/D$ the rings leave the detector and the spread grows. The vertical line is the planet's
+separation.
 
 ```{code-cell} ipython3
 ring_arcsec = np.arange(response.throughput.shape[-1]) * float(response.separation_step_arcsec)
@@ -375,12 +369,15 @@ supported = np.asarray(response.throughput_supported)[0, mid]
 curve_lod = np.linspace(ring_lod[supported].min(), ring_lod[supported].max(), 200)
 fig, ax = plt.subplots(figsize=(4.6, 3.2), layout="constrained")
 ax.plot(curve_lod, coronagraph.curves().evaluate("throughput", curve_lod), color="0.6", label="curve of the coronagraph")
-ax.errorbar(ring_lod[supported], ring_mean[supported], ring_std[supported], fmt="o", color="C0", ms=3, label="response, ring mean and spread")
-ax.axvline(separation_lod, color="C1", linestyle="--", label="planet")
+ax.errorbar(ring_lod[supported], ring_mean[supported], ring_std[supported], fmt="o", color="0.15", ms=3, label="response, ring mean and spread")
+ax.axvline(separation_lod, color=color["planet"], linestyle="--", label="planet")
 ax.set_xlabel(r"Separation [$\lambda/D$]")
 ax.set_ylabel("Aperture throughput")
 ax.legend(frameon=False, loc="lower right", fontsize=8)
 plt.show()
+inside = supported & (ring_lod > 8) & (ring_lod < 20)
+ratio = ring_mean[inside] / coronagraph.curves().evaluate("throughput", ring_lod[inside])
+print(f"response / curve from 8 to 20 lambda/D: {ratio.min():.2f} to {ratio.max():.2f}")
 ```
 
 The read returns an {class}`optixstuff.Rates` in photons/s/nm at the wavelength nodes, with the
@@ -460,6 +457,29 @@ print(f"by hand, m = 2:          {time_by_hand(2.0):.1f} s")
 print(f"optixstuff.exposure_time: {float(result.time_s[0]):.1f} s, valid = {bool(result.valid[0])}")
 ```
 
+The variance rate $b$ is built from the terms in `time_by_hand`. The figure adds them one at a time, each
+bar starting where the last one ended: the planet's own shot noise, then the star's leakage, the zodi
+and the detector's dark current and clock-induced charge, each counted $m = 2$ times.
+
+```{code-cell} ipython3
+terms = [
+    ("planet", float(var.planet[0]), color["planet"]),
+    ("star leakage", 2.0 * float(var.star_leakage[0]), color["star leakage"]),
+    ("local zodi", 2.0 * float(var.local_zodi[0]), color["local zodi"]),
+    ("dark and CIC", 2.0 * dark_and_cic, color["detector"]),
+]
+fig, ax = plt.subplots(figsize=(5.4, 2.8), layout="constrained")
+left = 0.0
+for k, (label, value, c) in enumerate(terms):
+    ax.barh(k, value, left=left, color=c)
+    left += value
+ax.barh(len(terms), left, color="0.4")
+ax.set_yticks(range(len(terms) + 1), [label for label, _, _ in terms] + ["total, $b$"])
+ax.invert_yaxis()
+ax.set_xlabel(r"Variance rate in the aperture [e$^-$/s]")
+plt.show()
+```
+
 The two agree to rounding, because the library implements this equation. What the
 library adds is the detector's statistics for $b$ and the bookkeeping for many planets at once.
 The time is continuous; a real exposure is a whole number of frames.
@@ -495,11 +515,15 @@ and the frame time matter least.
 no_reference = ox.PostProcessing(residual, 0.0, background_variance_factor=1.0)
 t_grid = np.geomspace(100.0, 20000.0, 60)
 fig, ax = plt.subplots(figsize=(4.8, 3.4), layout="constrained")
-for m, pp, label in ((2.0, post_processing, "$m = 2$"), (1.0, no_reference, "$m = 1$")):
+for m, pp, c, ls in ((2.0, post_processing, "0.15", "-"), (1.0, no_reference, "0.55", "--")):
     snr_t = [float(ox.snr(electrons, detector, t, frame_time_s=frame_time_s, post_processing=pp)[0]) for t in t_grid]
-    ax.loglog(t_grid, snr_t, label=label)
-ax.axhline(7.0, color="0.5", linestyle=":", label="target S/N = 7")
-ax.axvline(float(result.time_s[0]), color="0.5", linestyle="--", label="time at $m = 2$")
+    ax.loglog(t_grid, snr_t, color=c, linestyle=ls, label=f"$m = {m:g}$")
+ax.axhline(7.0, color=color["planet"], linewidth=1.0, label="target S/N = 7")
+ax.plot(float(result.time_s[0]), 7.0, "o", color="0.15")
+ax.annotate(f"{float(result.time_s[0]):.0f} s", (float(result.time_s[0]), 7.0), textcoords="offset points", xytext=(6, -12), fontsize=8)
+ax.set_yticks([2, 3, 5, 7, 10, 20, 30])
+ax.yaxis.set_major_formatter(plt.ScalarFormatter())
+ax.minorticks_off()
 ax.set_xlabel("Exposure time [s]")
 ax.set_ylabel("Signal-to-noise ratio")
 ax.legend(frameon=False, loc="lower right")
@@ -507,7 +531,7 @@ plt.show()
 ```
 
 Both curves rise as $\sqrt{t}$, the straight line of slope one half on a log-log plot. The
-dotted line marks the target and the dashed line the time at $m = 2$. Counting each background twice moves the
+horizontal line marks the target and the dot the time at $m = 2$. Counting each background twice moves the
 curve down, by at most a factor of $\sqrt{m}$ because the planet's own shot noise is counted
 once, so reaching the same signal-to-noise ratio costs more time.
 
@@ -559,12 +583,12 @@ that histogram is the noise, and the dotted line marks where the mean would sit 
 ```{code-cell} ipython3
 fig, ax = plt.subplots(figsize=(4.8, 3.0), layout="constrained")
 mean_sum = sums.mean()
-ax.hist(sums, bins=30, color="C0", alpha=0.8)
+ax.hist(sums, bins=30, color="0.6")
 ax.axvline(mean_sum, color="0.3", linestyle="--", label="mean of the draws")
-ax.axvline(mean_sum - planet_counts, color="C1", linestyle=":", label="mean without the planet")
+ax.axvline(mean_sum - planet_counts, color=color["planet"], linestyle=":", label="mean without the planet")
 ax.set_xlim(mean_sum - planet_counts - 3 * sums.std(), mean_sum + 4 * sums.std())
-ax.annotate("", (mean_sum - planet_counts, ax.get_ylim()[1] * 0.9), (mean_sum, ax.get_ylim()[1] * 0.9), arrowprops=dict(arrowstyle="<->", color="C1"))
-ax.text(mean_sum - planet_counts / 2, ax.get_ylim()[1] * 0.93, "planet counts", color="C1", ha="center", fontsize=8)
+ax.annotate("", (mean_sum - planet_counts, ax.get_ylim()[1] * 0.9), (mean_sum, ax.get_ylim()[1] * 0.9), arrowprops=dict(arrowstyle="<->", color=color["planet"]))
+ax.text(mean_sum - planet_counts / 2, ax.get_ylim()[1] * 0.93, "planet counts", color=color["planet"], ha="center", fontsize=8)
 ax.set_xlabel("Electrons in the aperture, one draw")
 ax.set_ylabel("Draws")
 ax.legend(frameon=False, loc="center left", fontsize=8)

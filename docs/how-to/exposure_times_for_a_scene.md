@@ -50,6 +50,10 @@ import coronagraphoto as cp
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
 cmap = hwostyle.colormaps.Colormaps("light").readouts
+styles = ep.style.SourceStyles(
+    ["planet", "star leakage", "local zodi", "exozodi", "detector", "residual", "thermal"]
+)
+color = {name: styles[name]["color"] for name in ("planet", "star leakage", "local zodi", "exozodi", "detector", "residual", "thermal")}
 matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 logging.getLogger("yippy").setLevel(logging.ERROR)
 
@@ -127,8 +131,8 @@ mid = response.throughput.shape[2] // 2
 supported = np.asarray(response.throughput_supported)[0, mid]
 year_lod = np.hypot(*np.asarray(scene.positions(jnp.linspace(0.0, 365.25, 200)))[:, 0, :]) / float(coronagraph.frame.lod_to_arcsec(550.0))
 fig, ax = plt.subplots(figsize=(4.6, 3.0), layout="constrained")
-ax.plot(ring_lod[supported], np.asarray(response.throughput)[0, 0, mid][supported], "o-", ms=3, color="C0")
-ax.axvspan(year_lod.min(), year_lod.max(), color="C1", alpha=0.2, label="separations in the year")
+ax.plot(ring_lod[supported], np.asarray(response.throughput)[0, 0, mid][supported], "o-", ms=3, color="0.15")
+ax.axvspan(year_lod.min(), year_lod.max(), color=color["planet"], alpha=0.25, label="separations in the year")
 ax.set_xlabel(r"Separation [$\lambda/D$]")
 ax.set_ylabel("Aperture throughput")
 ax.legend(frameon=False, loc="lower right", fontsize=8)
@@ -170,13 +174,13 @@ hours = np.asarray(result.time_s)[0, 0] / 3600.0
 valid = np.asarray(result.valid)[0, 0]
 
 fig, axes = plt.subplots(3, 1, figsize=(5.6, 6.2), sharex=True, layout="constrained")
-axes[0].plot(times_d, separation_lod)
+axes[0].plot(times_d, separation_lod, color="0.15")
 axes[0].axhline(coronagraph.curves().iwa_lod, color="0.5", linestyle=":", label="inner working angle")
 axes[0].legend(frameon=False, loc="upper center")
 axes[0].set_ylabel(r"Separation [$\lambda/D$]")
-axes[1].semilogy(times_d, contrast)
+axes[1].semilogy(times_d, contrast, color=color["planet"])
 axes[1].set_ylabel("Contrast at 550 nm")
-axes[2].semilogy(np.asarray(times_d)[valid], hours[valid], "o", color="C0")
+axes[2].semilogy(np.asarray(times_d)[valid], hours[valid], "o", color=color["planet"])
 axes[2].plot(np.asarray(times_d)[~valid], np.full(int((~valid).sum()), 0.03), "x", color="0.2", transform=axes[2].get_xaxis_transform(), label="no valid time")
 axes[2].legend(frameon=False, loc="upper center", fontsize=8)
 axes[2].set_xlabel("Day of the year")
@@ -202,7 +206,7 @@ where the planet is and coloured by its time to S/N = 7; the crosses are the day
 track = np.asarray(scene.positions(times_d))[:, 0, :]
 fig, ax = plt.subplots(figsize=(4.4, 3.8), layout="constrained")
 ax.add_patch(plt.Circle((0.0, 0.0), coronagraph.curves().iwa_lod * lod_arcsec, fill=False, color="0.4", linestyle=":", label="inner working angle"))
-ax.plot(0.0, 0.0, "*", color="C2", markersize=14, markeredgecolor="0.3")
+ax.plot(0.0, 0.0, "*", color=color["star leakage"], markersize=14, markeredgecolor="0.3")
 points = ax.scatter(track[0][valid], track[1][valid], c=hours[valid], norm=matplotlib.colors.LogNorm(), cmap=cmap, edgecolor="0.3", zorder=3)
 ax.plot(track[0][~valid], track[1][~valid], "x", color="0.2", label="no valid time")
 fig.colorbar(points, ax=ax, label="Time to S/N = 7 [hours]")
@@ -211,7 +215,7 @@ ax.set_ylim(-0.16, 0.16)
 ax.set_aspect("equal")
 ax.set_xlabel("East offset [arcsec]")
 ax.set_ylabel("North offset [arcsec]")
-ax.legend(frameon=False, loc="lower right", fontsize=8)
+ax.legend(frameon=False, loc="upper left", fontsize=8)
 plt.show()
 ```
 

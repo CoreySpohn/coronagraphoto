@@ -31,9 +31,9 @@ Use `photon_rates` when the node-by-node spectrum of a source is the point. Use 
 mean, for gradients and for likelihoods. Use `observe` for what the noise does: discrete noisy draws are not
 differentiable physical forward models. Reusing a key reproduces the image.
 
-The three answers for the planet of the tutorial system, rebuilt in the folded cell, are drawn side by side below.
-The left panel is the photon rate at each wavelength node (the planet's spectrum, summed over the image), the
-middle one the band-integrated electron rate per pixel, and the right one one noisy draw of the frame plan.
+The three answers for the tutorial system, rebuilt in the folded cell, are drawn side by side below.
+The left panel is the planet's photon rate at each wavelength node (summed over the image), the
+middle one the band-integrated electron rate per pixel of all sources, and the right one one noisy draw of the frame plan.
 
 ```{code-cell} ipython3
 :tags: [hide-input]
@@ -70,6 +70,10 @@ import coronagraphoto as cp
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
 cmap = hwostyle.colormaps.Colormaps("light").readouts
+styles = ep.style.SourceStyles(
+    ["planet", "star leakage", "local zodi", "exozodi", "detector", "residual", "thermal"]
+)
+color = {name: styles[name]["color"] for name in ("planet", "star leakage", "local zodi", "exozodi", "detector", "residual", "thermal")}
 matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 logging.getLogger("yippy").setLevel(logging.ERROR)
 
@@ -128,12 +132,12 @@ nodes_nm = np.asarray(sampling.quadrature.nodes_nm)[0]
 half = 64 * 0.01 / 2
 fig, axes = plt.subplots(1, 3, figsize=(10.0, 3.1), layout="constrained")
 per_node = np.asarray(photons.planet)[0].sum(axis=(1, 2))
-axes[0].plot(nodes_nm, per_node, "o-", color="C0", ms=3)
-axes[0].set_ylim(0.0, 1.25 * per_node.max())
+axes[0].plot(nodes_nm, per_node, "o-", color=color["planet"], ms=3)
+axes[0].set_ylim(0.99 * per_node.min(), 1.01 * per_node.max())
 axes[0].set_xlabel("Wavelength of the node [nm]")
-axes[0].set_ylabel("Photons/s/nm, whole image")
+axes[0].set_ylabel("Planet photons/s/nm, whole image")
 axes[0].set_title("photon_rates")
-ep.plot.imshow_log(np.asarray(mean.planet)[0], ax=axes[1], extent=(half, -half, -half, half), floor=1e-5, cmap=cmap, colorbar="figure", cbar_label="e$^-$/s/pixel")
+ep.plot.imshow_log(np.asarray(mean.total())[0], ax=axes[1], extent=(half, -half, -half, half), floor=1e-5, cmap=cmap, colorbar="figure", cbar_label="e$^-$/s/pixel, all sources")
 axes[1].set_title("expected")
 ep.plot.imshow_log(np.asarray(draw.image.data)[0], ax=axes[2], extent=(half, -half, -half, half), floor=0.1, cmap=cmap, colorbar="figure", cbar_label="e$^-$ per pixel, all sources")
 axes[2].set_title("observe")
@@ -143,8 +147,9 @@ axes[1].set_ylabel("North offset [arcsec]")
 plt.show()
 ```
 
-The middle panel has the planet only; the right panel holds every source, so its noise floor is the
-sum of the leakage and the zodi and the planet stands out less.
+The middle and right panels hold every source, so the right panel is the middle one with shot noise on it. The
+left panel's vertical axis is zoomed to the few percent the planet's rate changes across the band; it is the only one of
+the three that keeps the wavelength axis.
 
 ## Building the inputs
 

@@ -56,6 +56,10 @@ import coronagraphoto as cp
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
 cmap = hwostyle.colormaps.Colormaps("light").readouts
+styles = ep.style.SourceStyles(
+    ["planet", "star leakage", "local zodi", "exozodi", "detector", "residual", "thermal"]
+)
+color = {name: styles[name]["color"] for name in ("planet", "star leakage", "local zodi", "exozodi", "detector", "residual", "thermal")}
 matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 logging.getLogger("yippy").setLevel(logging.ERROR)
 
@@ -184,6 +188,26 @@ rates = cp.expected(disk_scene, disk_observatory, exposure, sampling=disk_sampli
 print(rates)
 ```
 
+The six fields are drawn below as one number each, the electrons per second summed over the whole detector, so
+the fields that hold nothing show as such. A marker on the left edge means the field is zero.
+
+```{code-cell} ipython3
+fields = ("planet", "star_leakage", "local_zodi", "exozodi", "thermal", "field_sources")
+field_colors = [color["planet"], color["star leakage"], color["local zodi"], color["exozodi"], color["thermal"], "0.4"]
+fig, ax = plt.subplots(figsize=(5.2, 2.8), layout="constrained")
+for k, (name, c) in enumerate(zip(fields, field_colors)):
+    value = float(np.asarray(getattr(rates, name)).sum())
+    if value > 0:
+        ax.plot(value, k, "o", color=c, ms=8)
+    else:
+        ax.plot(0.0, k, "o", mfc="none", mec=c, ms=8, transform=ax.get_yaxis_transform(), clip_on=False)
+ax.set_xscale("log")
+ax.set_yticks(range(len(fields)), [name.replace("_", " ") for name in fields])
+ax.invert_yaxis()
+ax.set_xlabel("Electrons/s over the whole detector")
+plt.show()
+```
+
 The exozodi field is now nonzero. The disk's own geometry, its calibration and its
 orientation are described in the skyscapes
 [disk how-to](https://skyscapes.readthedocs.io/en/latest/how-to/add_a_disk.html).
@@ -239,7 +263,7 @@ for name in names:
 ```
 
 The box and the four sums are drawn below: the total image with the 3 by 3 box around the planet, and the
-box sums as bars on a logarithmic axis, each source in its own colour.
+box sums as markers on a logarithmic axis, each source in its own colour.
 
 ```{code-cell} ipython3
 fig, axes = plt.subplots(1, 2, figsize=(8.0, 3.2), layout="constrained", gridspec_kw={"width_ratios": [1, 1.2]})
@@ -256,8 +280,12 @@ axes[0].add_patch(plt.Rectangle((east + 0.015, north - 0.015), -0.03, 0.03, fill
 axes[0].set_xlabel("East offset [arcsec]")
 axes[0].set_ylabel("North offset [arcsec]")
 box_sums = [float(np.asarray(getattr(rates, name))[0][box].sum()) for name in names]
-axes[1].barh([name.replace("_", " ") for name in names][::-1], box_sums[::-1], color=["C3", "C2", "C1", "C0"])
+for k, (value, c) in enumerate(zip(box_sums, (color["planet"], color["star leakage"], color["local zodi"], color["exozodi"]))):
+    axes[1].plot(value, k, "o", color=c, ms=8)
+axes[1].set_yticks(range(len(names)), [name.replace("_", " ") for name in names])
+axes[1].invert_yaxis()
 axes[1].set_xscale("log")
+axes[1].set_xlim(min(box_sums) / 2, max(box_sums) * 2)
 axes[1].tick_params(which="minor", labelbottom=False)
 axes[1].set_xlabel("Electrons/s in the 3 by 3 box")
 plt.show()
@@ -288,14 +316,14 @@ for name in ("planet", "star_leakage", "local_zodi", "exozodi"):
 ```
 
 The node axis is the wavelength axis of each source, so the figure below plots the photon rate of each source in
-the 3 by 3 box at the twelve nodes, before they are added into the band, relative to each source's mean over the nodes. The planet, the star's leakage and the exozodi all carry the Sun's spectrum, so their curves lie on top of each other; the local zodi has its own, shallower slope.
+the 3 by 3 box at the twelve nodes, before they are added into the band, relative to each source's mean over the nodes. The planet, the star's leakage and the exozodi all carry the Sun's spectrum, so their curves lie on top of each other (drawn solid, dashed and dotted so that all three show); the local zodi has its own, shallower slope.
 
 ```{code-cell} ipython3
 nodes_nm = np.asarray(disk_sampling.quadrature.nodes_nm)[0]
 fig, ax = plt.subplots(figsize=(4.8, 3.2), layout="constrained")
-for name, color in zip(names, ("C0", "C1", "C2", "C3")):
+for name, key, ls in zip(names, ("planet", "star leakage", "local zodi", "exozodi"), ("-", "--", "-", ":")):
     per_node = np.asarray(getattr(photons, name))[0][:, box[0], box[1]].sum(axis=(1, 2))
-    ax.plot(nodes_nm, per_node / per_node.mean(), "o-", color=color, ms=3, label=name.replace("_", " "))
+    ax.plot(nodes_nm, per_node / per_node.mean(), ls, color=color[key], lw=2.2, label=name.replace("_", " "))
 ax.set_xlabel("Wavelength [nm]")
 ax.set_ylabel("Photon rate in the 3 by 3 box,\nrelative to the band mean")
 ax.legend(frameon=False, fontsize=8, loc="center left", bbox_to_anchor=(1.0, 0.5))

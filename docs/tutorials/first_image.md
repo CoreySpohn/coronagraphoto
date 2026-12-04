@@ -54,6 +54,10 @@ import coronagraphoto as cp
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
 cmap = hwostyle.colormaps.Colormaps("light").readouts  # the colour map for detector images
+styles = ep.style.SourceStyles(
+    ["planet", "star leakage", "local zodi", "exozodi", "detector", "residual", "thermal"]
+)
+color = {name: styles[name]["color"] for name in ("planet", "star leakage", "local zodi", "exozodi", "detector", "residual", "thermal")}
 ```
 
 ```{code-cell} ipython3
@@ -120,8 +124,8 @@ sits at the origin, and east is to the left as on the sky.
 orbit = np.asarray(scene.positions(jnp.linspace(0.0, 365.25, 200)))[:, 0, :]
 fig, ax = plt.subplots(figsize=(3.6, 3.6), layout="constrained")
 ax.plot(orbit[0], orbit[1], color="0.75", lw=1.5, zorder=1)
-ax.plot(0.0, 0.0, "*", color="C2", markersize=14, markeredgecolor="0.3", label="star", zorder=2)
-ax.scatter(np.asarray(positions[0, 0]), np.asarray(positions[1, 0]), color="C0", edgecolor="0.2", zorder=3, label="planet")
+ax.plot(0.0, 0.0, "*", color=color["star leakage"], markersize=14, markeredgecolor="0.3", label="star", zorder=2)
+ax.scatter(np.asarray(positions[0, 0]), np.asarray(positions[1, 0]), color=color["planet"], edgecolor="0.2", zorder=3, label="planet")
 for day, e, n in zip(np.asarray(times_d), np.asarray(positions[0, 0]), np.asarray(positions[1, 0])):
     ax.annotate(f"day {day:g}", (e, n), textcoords="offset points", xytext=(-8, 0), ha="right", va="center", fontsize=8)
 ax.set_xlim(0.16, -0.16)
@@ -129,7 +133,7 @@ ax.set_ylim(-0.16, 0.16)
 ax.set_aspect("equal")
 ax.set_xlabel("East offset [arcsec]")
 ax.set_ylabel("North offset [arcsec]")
-ax.legend(frameon=False, loc="lower right", fontsize=8)
+ax.legend(frameon=False, loc="upper left", fontsize=8)
 plt.show()
 ```
 
@@ -165,8 +169,8 @@ throughput = curves.evaluate("throughput", separation)
 leakage = curves.evaluate("leakage_fraction", separation, stellar_diameter_lod=0.0)
 
 fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.8), layout="constrained")
-axes[0].plot(separation, throughput)
-axes[1].semilogy(separation, leakage)
+axes[0].plot(separation, throughput, color=color["planet"])
+axes[1].semilogy(separation, leakage, color=color["star leakage"])
 for ax in axes:
     ax.axvline(curves.iwa_lod, color="0.5", linestyle=":", label="inner working angle")
     ax.set_xlabel(r"Separation [$\lambda/D$]")
@@ -216,16 +220,18 @@ outside = np.asarray(separation_arcsec) > iwa_arcsec
 fig, ax = plt.subplots(figsize=(3.6, 3.6), layout="constrained")
 ax.plot(orbit[0], orbit[1], color="0.75", lw=1.5, zorder=1)
 ax.add_patch(plt.Circle((0.0, 0.0), iwa_arcsec, fill=False, color="0.4", linestyle=":", label="inner working angle"))
-ax.plot(0.0, 0.0, "*", color="C2", markersize=14, markeredgecolor="0.3", zorder=2)
+ax.plot(0.0, 0.0, "*", color=color["star leakage"], markersize=14, markeredgecolor="0.3", zorder=2)
 for day, e, n, out in zip(np.asarray(times_d), np.asarray(positions[0, 0]), np.asarray(positions[1, 0]), outside):
-    ax.scatter(e, n, facecolor="C0" if out else "none", edgecolor="0.2", zorder=3)
+    ax.scatter(e, n, s=60, facecolor=color["planet"] if out else "none", edgecolor="0.2", linewidth=1.5, zorder=3)
     ax.annotate(f"day {day:g}", (e, n), textcoords="offset points", xytext=(-8, 0), ha="right", va="center", fontsize=8)
 ax.set_xlim(0.16, -0.16)
 ax.set_ylim(-0.16, 0.16)
 ax.set_aspect("equal")
 ax.set_xlabel("East offset [arcsec]")
 ax.set_ylabel("North offset [arcsec]")
-ax.legend(frameon=False, loc="lower right", fontsize=8)
+ax.scatter([], [], s=60, facecolor=color["planet"], edgecolor="0.2", label="outside")
+ax.scatter([], [], s=60, facecolor="none", edgecolor="0.2", linewidth=1.5, label="inside")
+ax.legend(frameon=False, loc="upper left", fontsize=8)
 plt.show()
 ```
 
@@ -273,6 +279,35 @@ observatory = Observatory(Telescope(coronagraph.pupil), (instrument,))
 print(instrument)
 print(f"Nyquist pixel at 550 nm: {lod_arcsec / 2 * 1000:.1f} mas")
 print(f"field of view: {64 * 0.01:.2f} arcsec = {64 * 0.01 / lod_arcsec:.1f} lambda/D across")
+```
+
+The left panel below puts the detector on the sky of the previous figures: the square is its 0.64 arcsec field,
+which holds the whole orbit, and the small filled square at its corner is one 10 mas pixel.
+The right panel follows the fraction of a planet's photons that survive the optics and the detector. The
+coronagraph's own throughput is a function of separation and joins in a later tutorial.
+
+```{code-cell} ipython3
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.3), layout="constrained", gridspec_kw={"width_ratios": [1, 1.2]})
+fov = 64 * 0.01
+axes[0].add_patch(plt.Rectangle((fov / 2, -fov / 2), -fov, fov, fill=False, color="0.2", lw=1.5))
+axes[0].add_patch(plt.Circle((0.0, 0.0), iwa_arcsec, fill=False, color="0.4", linestyle=":"))
+axes[0].plot(orbit[0], orbit[1], color="0.75", lw=1.5)
+axes[0].plot(0.0, 0.0, "*", color=color["star leakage"], markersize=12, markeredgecolor="0.3")
+axes[0].add_patch(plt.Rectangle((fov / 2, -fov / 2), -0.01, 0.01, color="0.2"))
+axes[0].set_xlim(0.36, -0.36)
+axes[0].set_ylim(-0.36, 0.36)
+axes[0].set_aspect("equal")
+axes[0].set_xlabel("East offset [arcsec]")
+axes[0].set_ylabel("North offset [arcsec]")
+stages = [("photons entering", 1.0), ("after the optics, $T$", 0.4), ("after the detector, QE", 0.4 * 0.9)]
+for i, (label, value) in enumerate(stages):
+    axes[1].barh(i, value, color=color["planet"] if i == len(stages) - 1 else "0.6")
+    axes[1].text(value + 0.02, i, f"{value:.2f}", va="center", fontsize=9)
+axes[1].set_yticks(range(len(stages)), [label for label, _ in stages])
+axes[1].invert_yaxis()
+axes[1].set_xlim(0.0, 1.15)
+axes[1].set_xlabel("Fraction of the planet's photons remaining")
+plt.show()
 ```
 
 An {class}`optixstuff.Observatory` holds one telescope and its instruments, so that a second
@@ -329,11 +364,11 @@ grid_nm = np.linspace(525.0, 575.0, 100)
 flux_curve = np.asarray(star.photon_flux_density(wavelength_nm=jnp.asarray(grid_nm), time_d=0.0, dist_pc=10.0))
 flux_nodes = np.asarray(star.photon_flux_density(wavelength_nm=jnp.asarray(nodes_nm), time_d=0.0, dist_pc=10.0))
 fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.6), layout="constrained")
-axes[0].plot(grid_nm, flux_curve / 1e6)
-axes[0].plot(nodes_nm, flux_nodes / 1e6, "o", color="C1", label="nodes")
+axes[0].plot(grid_nm, flux_curve / 1e6, color=color["star leakage"], label="star")
+axes[0].plot(nodes_nm, flux_nodes / 1e6, "o", color="0.2", label="nodes")
 axes[0].set_ylabel("Star flux density\n"r"[$10^6$ photons/s/m$^2$/nm]")
 axes[0].legend(frameon=False)
-axes[1].vlines(nodes_nm, 0.0, weights_nm, color="C1", lw=3)
+axes[1].vlines(nodes_nm, 0.0, weights_nm, color="0.2", lw=3)
 axes[1].set_ylim(0.0, None)
 axes[1].set_ylabel("Weight [nm]")
 for ax in axes:
@@ -397,6 +432,23 @@ print(f"expected pixel (column, row): ({column:.1f}, {row:.1f})")
 print(f"brightest planet pixel:        ({peak_col}, {peak_row})")
 ```
 
+The same check as a picture: the cross is the pixel the scene and the orientation rule predict, and the
+square is the brightest pixel of the planet image.
+
+```{code-cell} ipython3
+fig, ax = plt.subplots(figsize=(3.8, 3.4), layout="constrained")
+ep.plot.imshow_log(
+    np.asarray(rates.planet)[0], ax=ax, extent=extent, floor=1e-5, cmap=cmap, colorbar="figure", cbar_label="e$^-$/s/pixel"
+)
+ax.plot(float(east), float(north), "+", color="w", markersize=14, mew=1.5)
+ax.add_patch(plt.Rectangle((half - peak_col * 0.01, -half + peak_row * 0.01), -0.01, 0.01, fill=False, color="w", lw=1.2))
+ax.set_xlim(float(east) + 0.08, float(east) - 0.08)
+ax.set_ylim(float(north) - 0.08, float(north) + 0.08)
+ax.set_xlabel("East offset [arcsec]")
+ax.set_ylabel("North offset [arcsec]")
+plt.show()
+```
+
 The centre of a 64-pixel image is at 31.5 in both directions, because the optical axis lies
 between the middle pixels of an even grid.
 At zero roll, rows increase to the north and columns to the west. The
@@ -405,24 +457,22 @@ rotates with `roll_deg`.
 
 ## Add the sources
 
-The total image is the sum of the sources. The row below adds them one at a time on a shared
-scale: the planet alone, then the star's leakage, then the local zodi. {meth}`optixstuff.Rates.total`
-adds every field in one call, and a Poisson-limited detector's mean is the sum.
+The total image is the sum of the sources, and {meth}`optixstuff.Rates.total` adds every field in one call:
+a Poisson-limited detector's mean is the sum. The left panel is the total. The right panel shows what the sum
+hides, the fraction of each pixel's light that comes from the planet, which is close to one only in the pixels
+of the planet's core.
 
 ```{code-cell} ipython3
 total = rates.total()
-planet_image = np.asarray(rates.planet)[0]
-with_leakage = planet_image + np.asarray(rates.star_leakage)[0]
-fig, axes = plt.subplots(1, 3, figsize=(9.2, 3.1), layout="constrained")
-ep.plot.compare_row(
-    [planet_image, with_leakage, np.asarray(total)[0]],
-    ["Planet", "+ star leakage", "+ local zodi (the total)"],
-    axes=axes,
-    extent=extent,
-    floor=1e-6,
-    cmap=cmap,
-    cbar_label="e$^-$/s/pixel",
+planet_share = np.asarray(rates.planet)[0] / np.asarray(total)[0]
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.2), layout="constrained")
+ep.plot.imshow_log(
+    np.asarray(total)[0], ax=axes[0], extent=extent, floor=1e-6, cmap=cmap, colorbar="figure", cbar_label="e$^-$/s/pixel"
 )
+share = axes[1].imshow(planet_share, extent=extent, origin="lower", cmap=hwostyle.colormaps.Colormaps("light").intensity, vmin=0.0, vmax=1.0)
+fig.colorbar(share, ax=axes[1], label="Planet share of the pixel")
+axes[0].set_title("Total")
+axes[1].set_title("Planet fraction")
 for ax in axes:
     ax.set_xlabel("East offset [arcsec]")
 axes[0].set_ylabel("North offset [arcsec]")

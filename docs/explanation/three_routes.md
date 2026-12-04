@@ -47,6 +47,7 @@ import tempfile
 from pathlib import Path
 
 import equinox as eqx
+import eyepiece as ep
 import hwostyle
 import jax.numpy as jnp
 import matplotlib
@@ -250,23 +251,31 @@ for t in terms:
     assert np.abs(sc / ap - 1).max() < (2e-2 if t != "local_zodi" else 1e-5)
 ```
 
-The figure shows the same differences on a logarithmic axis, one marker per band, with the tolerance the
-cell above asserts. Where a marker is not drawn the difference is zero to rounding.
+The figure shows the same differences on a logarithmic axis, one marker per band. The short vertical line on each
+row is the tolerance the cell above asserts, and a marker at the left edge, $10^{-9}$, is a difference of zero to rounding.
 
 ```{code-cell} ipython3
-fig, ax = plt.subplots(figsize=(5.4, 3.0), layout="constrained")
+fig, ax = plt.subplots(figsize=(5.6, 3.0), layout="constrained")
+tolerance = {"aperture": {"planet": 3e-3, "star_leakage": 1e-5, "local_zodi": 1e-5},
+             "scalar": {"planet": 2e-2, "star_leakage": 2e-2, "local_zodi": 1e-5}}
 rows = []
 for t in terms:
     ap, sc = np.asarray(getattr(aperture, t)), np.asarray(getattr(scalar, t))
-    rows.append((t.replace("_", " "), "aperture / image", np.abs(ap / image[t] - 1)))
-    rows.append((t.replace("_", " "), "scalar / aperture", np.abs(sc / ap - 1)))
-for row, (term, pair, diffs) in enumerate(rows):
-    ax.plot(np.maximum(diffs, 1e-9), np.full(diffs.shape, row), "o", color="C0" if pair.startswith("aperture") else "C1")
-ax.set_yticks(range(len(rows)), [f"{term}: {pair}" for term, pair, _ in rows], fontsize=7)
+    rows.append((t.replace("_", " "), "aperture / image", np.abs(ap / image[t] - 1), tolerance["aperture"][t]))
+    rows.append((t.replace("_", " "), "scalar / aperture", np.abs(sc / ap - 1), tolerance["scalar"][t]))
+for row, (term, pair, diffs, tol) in enumerate(rows):
+    first = pair.startswith("aperture")
+    ax.plot(np.maximum(diffs, 1e-9), np.full(diffs.shape, row), "o" if first else "s", color="0.15" if first else "0.55")
+    ax.plot([tol, tol], [row - 0.3, row + 0.3], color="k", lw=1.5)
+ax.plot([], [], "o", color="0.15", label="aperture / image")
+ax.plot([], [], "s", color="0.55", label="scalar / aperture")
+ax.plot([], [], "k-", lw=1.5, label="asserted tolerance")
+ax.set_yticks(range(len(rows)), [f"{term}" for term, *_ in rows], fontsize=8)
 ax.invert_yaxis()
 ax.set_xscale("log")
 ax.set_xlim(1e-9, 1e-1)
-ax.set_xlabel("Absolute relative difference (floored at $10^{-9}$)")
+ax.set_xlabel("Absolute relative difference")
+ax.legend(frameon=False, fontsize=7, loc="upper left")
 plt.show()
 ```
 
@@ -311,7 +320,7 @@ axes[1].imshow(np.asarray(weights)[0], extent=(-half, half, -half, half), cmap="
 axes[0].set_title("Planet, electrons/s")
 axes[1].set_title("Aperture weights $w$")
 for ax in axes:
-    ax.add_patch(plt.Circle((float(x), float(y)), 0.7 * band_lod, fill=False, color="C1", lw=1.4))
+    ax.add_patch(plt.Circle((float(x), float(y)), 0.7 * band_lod, fill=False, color="0.2", lw=1.4))
     ax.set_xlim(float(x) - 3.2 * lod, float(x) + 3.2 * lod)
     ax.set_ylim(float(y) - 3.2 * lod, float(y) + 3.2 * lod)
     ax.set_xlabel("Detector x offset [arcsec]")

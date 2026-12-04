@@ -137,6 +137,10 @@ import coronagraphoto as cp
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
 cmap = hwostyle.colormaps.Colormaps("light").readouts
+styles = ep.style.SourceStyles(
+    ["planet", "star leakage", "local zodi", "exozodi", "detector", "residual", "thermal"]
+)
+color = {name: styles[name]["color"] for name in ("planet", "star leakage", "local zodi", "exozodi", "detector", "residual", "thermal")}
 matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 logging.getLogger("yippy").setLevel(logging.ERROR)
 
@@ -207,9 +211,9 @@ kernels = np.asarray(response.kernels)[0, 0]
 fig, axes = plt.subplots(2, 2, figsize=(4.4, 4.4), layout="constrained")
 for (py, px), ax in zip(((0, 0), (0, 1), (1, 0), (1, 1)), axes.ravel()):
     image = ax.imshow(kernels[py, px], cmap="gray_r", vmin=0.0, vmax=1.0, origin="lower")
-    ax.set_title(f"phase ({py}, {px}), sum {kernels[py, px].sum():.2f}", fontsize=8)
-    ax.set_xlabel("Pixel column")
-    ax.set_ylabel("Pixel row")
+    ax.set_title(f"phase ({py}, {px}), sum {kernels[py, px].sum():.2f}", fontsize=9)
+fig.supxlabel("Pixel column")
+fig.supylabel("Pixel row")
 fig.colorbar(image, ax=axes, label="Weight $w$", shrink=0.8)
 plt.show()
 ```
@@ -222,18 +226,22 @@ is a bilinear lookup in this map (shown for the middle wavelength node).
 mid = response.throughput.shape[2] // 2
 half = 64 * 0.01 / 2
 east, north = (float(v) for v in scene.positions(jnp.array([40.6]))[:, 0, 0])
+crop = 3  # the outermost lattice rows hold no data
+lattice = np.asarray(record.star_leakage)[0, 0, mid][crop:-crop, crop:-crop]
+half_c = lattice.shape[0] * 0.005 / 2
 fig, ax = plt.subplots(figsize=(4.4, 3.6), layout="constrained")
 ep.plot.imshow_log(
-    np.asarray(record.star_leakage)[0, 0, mid],
+    lattice,
     ax=ax,
-    extent=(half, -half, -half, half),
+    extent=(half_c, -half_c, -half_c, half_c),
     floor=1e-5,
     cmap=cmap,
     colorbar="figure",
     cbar_label="Photons/s/nm in the aperture",
 )
-ax.plot(east, north, "o", mfc="none", mec="w", ms=10, label="planet, day 40.6")
-ax.legend(frameon=False, loc="upper right", labelcolor="w", fontsize=8)
+ax.plot(east, north, "o", mfc="none", mec="w", ms=10)
+ax.annotate("planet, day 40.6", (east, north), textcoords="offset points", xytext=(14, -22), fontsize=9,
+            bbox=dict(boxstyle="round", fc="w", ec="0.4", alpha=0.9), arrowprops=dict(arrowstyle="-", color="w"))
 ax.set_xlabel("East offset [arcsec]")
 ax.set_ylabel("North offset [arcsec]")
 plt.show()
@@ -318,13 +326,13 @@ import optixstuff as ox
 sources = scene.sources(record.quadrature, record.resolution, 40.6)
 rates = cp.aperture_rates(record, east, north, planet=sources.planets[:, :, 0, 0], time_d=40.6)
 electrons = detector.electrons(rates)
-t_grid = np.geomspace(1e2, 1e10, 100)
+t_grid = np.geomspace(1e2, 1e8, 100)
 fig, ax = plt.subplots(figsize=(4.6, 3.2), layout="constrained")
-for residual, label in ((0.0, "no residual"), (1 / 30, "residual 1/30")):
+for residual, label, c, ls in ((0.0, "no residual", "0.55", "--"), (1 / 30, "residual 1/30", "0.15", "-")):
     pp = ox.PostProcessing(residual, 0.0, background_variance_factor=2.0)
-    ax.loglog(t_grid, [float(ox.snr(electrons, detector, t, frame_time_s=100.0, post_processing=pp)[0]) for t in t_grid], label=label)
+    ax.loglog(t_grid, [float(ox.snr(electrons, detector, t, frame_time_s=100.0, post_processing=pp)[0]) for t in t_grid], color=c, linestyle=ls, label=label)
 ceiling = float(electrons.planet[0]) / (float(electrons.star_leakage[0]) / 30)
-ax.axhline(ceiling, color="0.5", linestyle=":", label="ceiling")
+ax.axhline(ceiling, color=color["residual"], linestyle=":", label="ceiling")
 ax.set_xlabel("Exposure time [s]")
 ax.set_ylabel("Signal-to-noise ratio")
 ax.legend(frameon=False, loc="lower right", fontsize=8)
