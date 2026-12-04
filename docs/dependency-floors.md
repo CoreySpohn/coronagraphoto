@@ -32,6 +32,9 @@ each pin is deleted once its release is published.
 | Docs | sphinx-autoapi | 3.0.0 |
 | Docs | sphinxcontrib-mermaid | 0.9.2 |
 | Docs | ipython | 8.18.1 |
+| Docs | matplotlib | 3.11 |
+| Docs | eyepiece | 0.16.0 |
+| Docs | hwostyle | 1.4.0 |
 | Test | pytest | 7.3.2 |
 | Test | hypothesis | 6.79.1 |
 | Test | pytest-xdist | 2.5 |
