@@ -172,5 +172,3 @@ rolls.
 Select record fields for per-source access. See
 [rate and observation contracts](docs/explanation/rate_vs_readout.md) and
 [JAX and memory](docs/explanation/performance.md) for details.
-
-Upgrading from coronagraphoto 7.x: see the [migration guide](docs/migration.md).

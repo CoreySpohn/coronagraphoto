@@ -25,8 +25,6 @@ See the [README quick start](https://github.com/CoreySpohn/coronagraphoto#quick-
 [how an exposure time is computed](https://optixstuff.readthedocs.io/en/latest/explanation/exposure_time.html), and
 [JAX and memory](explanation/performance).
 
-Upgrading from 7.0: see [Moving from 7.0 to 8.0](migration).
-
 ```{toctree}
 :maxdepth: 1
 :caption: Get started
@@ -34,11 +32,9 @@ Upgrading from 7.0: see [Moving from 7.0 to 8.0](migration).
 
 installation
 dependency-floors
-migration
 ```
 
 <!-- TODO(post-1.0): write tutorials/01_first_simulation and re-add to toctree. -->
-
 
 ```{toctree}
 :maxdepth: 1
