@@ -42,15 +42,15 @@ An observation is described by five objects, each with one owner.
 The symbols are those of [jaxedith](https://jaxedith.readthedocs.io/en/latest/explanation/conventions.html):
 $A$ is the collecting area and $T$ the throughput of the optics, without the detector; $F$ and $P$ are
 the star's and planet's photon flux densities; $L_\mathrm{zodi}$ and $L_\mathrm{disk}$ are the zodi and
-disk photon radiances; $\Omega$ is the solid angle of a pixel. One node is, for each source:
+disk photon radiances; $\Omega_\mathrm{pix}$ is the solid angle of one pixel (in jaxedith, $\Omega$ is the solid angle of the whole aperture). One node is, for each source:
 
 - `planet`: $A\,T\,P \times$ the fraction of the planet's light that the coronagraph delivers to
   each pixel (its point-spread function at the planet's position), summed over the scene's planets.
 - `star_leakage`: $A\,T\,F \times$ the fraction of the star's light that leaks into each pixel,
   plus the positive time-dependent speckle excess of an instrument that has a speckle field.
-- `local_zodi`: $A\,T\,L_\mathrm{zodi}\,\Omega \times$ the coronagraph's response to a uniform sky in
+- `local_zodi`: $A\,T\,L_\mathrm{zodi}\,\Omega_\mathrm{pix} \times$ the coronagraph's response to a uniform sky in
   each pixel.
-- `exozodi`: $A\,T \times$ the disk's radiance times $\Omega$, passed through the coronagraph's
+- `exozodi`: $A\,T \times$ the disk's radiance times $\Omega_\mathrm{pix}$, passed through the coronagraph's
   field-dependent response.
 
 Each of these is a photon rate per nanometre. {func}`coronagraphoto.photon_rates` keeps them

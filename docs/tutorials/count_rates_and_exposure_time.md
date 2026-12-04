@@ -19,7 +19,8 @@ equation, and then checks the time against simulated noisy images.
 
 The same system as before is rebuilt in the folded cell below: the Sun-like star and
 Earth-like planet at 10 pc, the EAC1 coronagraph, a 64 by 64 detector with 10 mas pixels, a
-525 to 575 nm band, and the planet observed on day 40.6.
+525 to 575 nm band, and the planet observed on day 40.6. The [jaxedith tutorials](https://jaxedith.readthedocs.io/en/latest/tutorials/exposure_time.html) observe
+the planet on day 0 instead, where it is farther from the star in lambda/D.
 
 ```{code-cell} ipython3
 :tags: [hide-input]
@@ -381,6 +382,33 @@ print(f"optixstuff.exposure_time: {float(result.time_s[0]):.1f} s, valid = {bool
 The two agree to rounding, because the library implements this equation. What the
 library adds is the detector's statistics for $b$ and the bookkeeping for many planets at once.
 The time is continuous; a real exposure is a whole number of frames.
+
+The frame time of 100 s is a choice. The photon-counting convention of AYO and pyEDITH picks the frame
+time so that a pixel holds a fixed small number of electrons per frame, and
+{func}`jaxedith.photon_counting_frame_time` implements it. The cell below reads that frame time from the same
+rates and recomputes the exposure time.
+
+```{code-cell} ipython3
+import jaxedith
+
+pc_frame_s = float(jaxedith.photon_counting_frame_time(rates, detector)[0])
+pc_result = ox.exposure_time(
+    electrons, detector, 7.0, frame_time_s=pc_frame_s, post_processing=post_processing
+)
+change = float(pc_result.time_s[0]) / float(result.time_s[0]) - 1
+print(f"photon-counting frame time {pc_frame_s:.1f} s gives {float(pc_result.time_s[0]):.1f} s, {change:+.1%} against 100 s")
+```
+
+The frame time barely moves the answer here, because dark current and clock-induced charge are small beside the
+sky and the leakage, so the 100 s frames used for the images are a fair choice for the time as well.
+
+The [jaxedith tutorial](https://jaxedith.readthedocs.io/en/latest/tutorials/exposure_time.html) works the
+same calculation for a system with an exozodi, a flat toy leakage curve, the planet at day 0 (a larger
+separation than here) and the photon-counting frame time, and finds a much longer time. Most of the difference is the exozodi, which carries
+most of the variance there and is absent here. The toy leakage, which is larger than this
+coronagraph's, comes next. Counting the aperture with squared pixel weights in the variance (an ideal aperture
+in jaxedith has variance equal to the mean) also shortens the time here, and the planet's rate, the zodi
+and the frame time matter least.
 
 ```{code-cell} ipython3
 no_reference = ox.PostProcessing(residual, 0.0, background_variance_factor=1.0)

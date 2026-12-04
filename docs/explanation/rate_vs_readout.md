@@ -126,7 +126,7 @@ and discretization must be included in an image's numerical error budget.
 ### Precision
 
 For an AB magnitude 5 star and a planet at 0.05 arcsec on a 48 × 48 detector
-at zero roll (1600 nodes over 500–600 nm), the float32 `expected` image agreed
+at zero roll (1600 nodes over 500-600 nm), the float32 `expected` image agreed
 with float64 to 1.46 × 10⁻⁶ of the float64 image peak at the worst pixel
 and the detector-summed planet electron rate agreed to 5.11 × 10⁻⁷ of its
 float64 value, so use float64 when you need finer agreement.

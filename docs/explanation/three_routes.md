@@ -27,7 +27,7 @@ reads less of the coronagraph. The printed numbers below say how much.
 - The **aperture route**, `aperture_record` and `aperture_rates`, renders the
   star and the sky once, sums them in the aperture at every half-pixel
   position, and reads the table at the planet's position.
-- The **scalar route**, `jaxedith.rates` on `coro.curves(rule)`, reads
+- The **scalar route**, [`jaxedith.rates`](https://jaxedith.readthedocs.io/en/latest/autoapi/jaxedith/index.html#jaxedith.rates) on `coro.curves(rule)`, reads
   radial curves of the coronagraph. It never renders an image.
 
 All three end in `Detector.electrons`, which applies the quantum efficiency
@@ -257,8 +257,10 @@ the star's leakage and by close to a percent for the planet.
 
 Three limits are documented, and none of them is an error.
 
-**One azimuth.** The curves are one radial cut, measured along the +x axis of
-the coronagraph frame. They carry no azimuthal structure, so the scalar route
+**One azimuth.** The curves carry no azimuthal structure. For a two-dimensional product, such as the one
+here, `coro.curves(rule)` uses the default rule `aperture_ring_mean`, which averages the leakage over position angle
+at each separation; a single cut along the +x axis of the coronagraph frame is available only by asking for
+`leakage_rule="aperture_mean"`, and is the default only for a one-dimensional product. Either way the scalar route
 cannot follow a coronagraph whose leakage depends on position angle. The
 aperture and image routes read the planet's own position. The curves are also
 read at the band-centre lambda/D for every wavelength node of the band.
