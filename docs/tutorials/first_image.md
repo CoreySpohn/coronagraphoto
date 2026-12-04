@@ -1,0 +1,400 @@
+---
+file_format: mystnb
+kernelspec:
+  name: python3
+  display_name: Python 3
+mystnb:
+  execution_mode: force
+---
+
+# Simulate a detector image, one piece at a time
+
+A coronagraph removes most of a star's light and leaves a faint planet next to a sea of
+leaked starlight, zodiacal light and detector noise. Before anyone builds the instrument
+they want to know what that picture looks like: is the planet visible, how bright is the
+background beside it, and how does the answer change when the pixel scale, the throughput
+or the day of the observation changes? This tutorial builds that picture for a Sun-like
+star 10 pc away with an Earth-like planet at 1 AU, one object at a time, printing each
+object before it is used.
+
+An image needs three descriptions, and each has one owner:
+
+- a scene, the sky around one star, from [skyscapes](https://skyscapes.readthedocs.io/en/latest/),
+- an observatory, a telescope with named instrument configurations (a coronagraph and a
+  detector each), from [optixstuff](https://optixstuff.readthedocs.io/en/latest/),
+- an exposure, the commanded event (which bands, which day, which roll), also from optixstuff.
+
+{mod}`coronagraphoto` holds none of them. It reads all three and returns the electrons
+the detector would collect.
+
+```{code-cell} ipython3
+import eyepiece as ep
+import hwostyle
+import jax
+import jax.numpy as jnp
+import matplotlib.pyplot as plt
+import numpy as np
+from hwoutils.constants import Mearth2kg, Msun2kg, rad2arcsec
+from optixstuff import (
+    ConstantThroughput,
+    Detector,
+    FramePlan,
+    Instrument,
+    Observatory,
+    Telescope,
+)
+from optixstuff.spectral import Band
+from skyscapes import AYOZodi, Scene
+from skyscapes.physical_model import LambertianPhysicalModel
+from skyscapes.scene import BlackbodyStar, Planet
+from yippy import fetch_yip, open_yip
+
+import coronagraphoto as cp
+
+jax.config.update("jax_enable_x64", True)
+hwostyle.use("light")
+```
+
+```{code-cell} ipython3
+:tags: [hide-cell]
+
+import logging
+
+matplotlib = __import__("matplotlib")
+matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
+logging.getLogger("yippy").setLevel(logging.ERROR)
+```
+
+## The scene
+
+A scene is built from a star, a planet and the orbit that connects them. Here is the
+shared example system of this documentation, the same one the
+[orbix](https://orbix.readthedocs.io/en/latest/) and
+[skyscapes](https://skyscapes.readthedocs.io/en/latest/tutorials/first_scene.html) tutorials
+use: a Sun-like star, an Earth-like planet with a Lambert albedo of 0.3 on a nearly circular
+orbit at 1 AU tilted 60 degrees from face-on, and the zodiacal light of the solar system
+as seen from an observer at that sky position. The skyscapes tutorial builds each piece
+in turn, so here the construction is one cell.
+
+```{code-cell} ipython3
+star = BlackbodyStar(teff_K=5772.0, radius_m=6.957e8)
+planet = Planet(jnp.ones(1), LambertianPhysicalModel(Ag=jnp.array([0.3])))
+scene = Scene.from_classical(
+    star,
+    planet,
+    star_mass_Msun=1.0,
+    planet_mass_Msun=jnp.array([Mearth2kg / Msun2kg]),
+    dist_pc=10.0,
+    a_AU=jnp.array([1.0]),
+    e=jnp.array([0.0167]),
+    i_rad=jnp.deg2rad(jnp.array([60.0])),
+    W_rad=jnp.array([0.0]),
+    w_rad=jnp.array([0.0]),
+    M0_rad=jnp.array([0.0]),
+    local_zodi=AYOZodi(),
+    ra_deg=100.0,
+    dec_deg=-20.0,
+)
+print(scene)
+```
+
+The scene answers questions about the sky in days from its own epoch. The planet's offset
+from the star in arcseconds, east first and north second, at four times through the year:
+
+```{code-cell} ipython3
+times_d = jnp.array([0.0, 40.6, 91.3, 182.6])
+print("east:  ", np.round(scene.positions(times_d)[0, 0], 4))
+print("north: ", np.round(scene.positions(times_d)[1, 0], 4))
+```
+
+On day 0 the planet is due north of the star, about a tenth of an arcsecond away. The orbit
+is tilted, so over a year the planet traces a thin ellipse north to south and its distance
+from the star changes by roughly a factor of two. Which of these days can a coronagraph see?
+That depends on the coronagraph.
+
+## The coronagraph
+
+A coronagraph is described by a Yield Input Package (YIP), a directory of images that
+records how the instrument treats a point source at every position in the field. yippy
+reads it, and `fetch_yip` downloads a small public one on first use: an actively corrected
+vortex design for a 7.2 m telescope, labelled EAC1. `prepare()` turns the files into
+the object that the simulator reads.
+
+```{code-cell} ipython3
+coronagraph = open_yip(fetch_yip("eac1_aavc_2d")).prepare()
+print(coronagraph)
+print(coronagraph.pupil)
+```
+
+Two curves summarise it. The throughput is the fraction of a planet's light that lands in a
+circular aperture of radius 0.7 $\lambda/D$ centred on the planet, and the leakage is the
+fraction of the star's light that lands in the same aperture at the same place. Both are
+functions of the separation from the star in units of $\lambda/D$, the diffraction scale of
+the telescope.
+
+```{code-cell} ipython3
+curves = coronagraph.curves()
+separation = np.linspace(2.0, 25.0, 300)
+throughput = curves.evaluate("throughput", separation)
+leakage = curves.evaluate("leakage_fraction", separation, stellar_diameter_lod=0.0)
+
+fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.8), layout="constrained")
+axes[0].plot(separation, throughput)
+axes[1].semilogy(separation, leakage)
+for ax in axes:
+    ax.axvline(curves.iwa_lod, color="0.5", linestyle=":")
+    ax.set_xlabel(r"Separation [$\lambda/D$]")
+axes[0].set_ylabel("Planet throughput")
+axes[1].set_ylabel("Star leakage fraction")
+plt.show()
+print(f"inner working angle: {curves.iwa_lod:.2f} lambda/D")
+```
+
+The dotted line is the inner working angle. Inside it the coronagraph still passes some
+planet light, but not enough to count as a detection, so a planet there is treated as lost. The scale of the horizontal axis is set by the
+telescope: one $\lambda/D$ at 550 nm is the wavelength over the diameter, in arcseconds.
+
+```{code-cell} ipython3
+diameter_m = 7.2
+lod_arcsec = 550e-9 / diameter_m * rad2arcsec
+print(f"lambda/D at 550 nm, by hand: {lod_arcsec:.5f} arcsec")
+print(f"lambda/D from the YIP frame: {float(coronagraph.frame.lod_to_arcsec(550.0)):.5f} arcsec")
+```
+
+Now the days can be sorted. Dividing each separation by $\lambda/D$ puts it on the same scale
+as the working angle:
+
+```{code-cell} ipython3
+separation_arcsec = jnp.hypot(*scene.positions(times_d)[:, 0, 0])
+print("separation [lambda/D]:", np.round(separation_arcsec / lod_arcsec, 2))
+print(f"inner working angle:   {curves.iwa_lod:.2f}")
+```
+
+Day 91.3 puts the planet inside the working angle, where it counts as lost.
+Days 0 and 182.6 are clear of it, but the planet lies on the north-south axis, so an image
+cannot tell east from west. Day 40.6 is clear of the working angle and has the planet well to
+one side of the axis, so east and north are both exercised. That is the day the rest of this
+page uses.
+
+## The telescope, the instrument and the observatory
+
+The YIP was computed for a particular pupil, and the telescope must match it, so the
+telescope is built from the pupil the YIP carries. An {class}`optixstuff.Instrument` is one
+named configuration of the optical path, with these inputs:
+
+- `name`, the string an exposure uses to select it,
+- `attenuating_elements`, the optical elements whose transmission multiplies every
+  source, here a single constant throughput of 0.4,
+- `coronagraph`, the object above,
+- `detector`, which turns photons into electrons and owns every noise term.
+
+The detector is a {class}`optixstuff.Detector`: a pixel scale, an image shape, a quantum
+efficiency, a dark current, clock-induced charge per frame and a read noise. These values
+describe an electron-multiplying CCD with negligible read noise.
+
+A pixel scale of 10 mas is a choice. Sampling the point-spread function at the Nyquist rate
+needs a pixel no larger than half of $\lambda/D$, and the cell below prints that size at
+550 nm. A 10 mas pixel is a little coarser, a common compromise between sampling and field
+of view for a first look.
+
+```{code-cell} ipython3
+detector = Detector(
+    pixel_scale_arcsec=0.01,
+    shape=(64, 64),
+    qe=0.9,
+    dark_current_e_per_pixel_s=3e-5,
+    clock_induced_charge_e_per_pixel_frame=1e-3,
+)
+instrument = Instrument(
+    "imager",
+    attenuating_elements=(ConstantThroughput(throughput=0.4),),
+    coronagraph=coronagraph,
+    detector=detector,
+)
+observatory = Observatory(Telescope(coronagraph.pupil), (instrument,))
+print(f"Nyquist pixel at 550 nm: {lod_arcsec / 2 * 1000:.1f} mas")
+print(f"field of view: {64 * 0.01:.2f} arcsec = {64 * 0.01 / lod_arcsec:.1f} lambda/D across")
+```
+
+An {class}`optixstuff.Observatory` holds one telescope and its instruments, so that a second
+configuration (a spectrograph, a second coronagraph) can share the telescope.
+
+## The exposure and the wavelengths
+
+An exposure says when and what to observe. It holds no scene and no optics, so the same
+exposure serves any target. Its inputs are:
+
+- the `bands`, a sequence of wavelength intervals in nm,
+- the `epoch`, the date that `time_d` counts from (the scene's epoch here),
+- the `instrument` name,
+- `time_d`, the start of the collection in days from `epoch`,
+- `roll_deg`, the position angle of detector +y, north through east,
+- `plan`, a {class}`optixstuff.FramePlan` with the length of one frame and the number of frames.
+
+The band is 525 to 575 nm because this YIP is a band-averaged product, 10 percent wide, and
+the simulator refuses a band much wider than the product (its blur would be wrong). The
+exposure is 36 frames of 100 s.
+
+```{code-cell} ipython3
+exposure = cp.build_exposure(
+    (Band(525.0, 575.0),),
+    epoch=scene.epoch,
+    instrument="imager",
+    time_d=40.6,
+    roll_deg=0.0,
+    plan=FramePlan(frame_time_s=100.0, n_frames=36),
+)
+print(exposure)
+```
+
+Photon rates depend on wavelength through the star's spectrum, the planet's albedo, the
+detector's quantum efficiency and the zodi, so the simulator integrates over the band with a
+few wavelength nodes and weights. {func}`coronagraphoto.build_sampling` chooses them from
+what the observatory and the scene declare.
+
+```{code-cell} ipython3
+sampling = cp.build_sampling(observatory, exposure, scene=scene)
+print(sampling.quadrature)
+print("weights sum to the band width [nm]:", float(sampling.quadrature.weights_nm.sum()))
+```
+
+The weights are nanometre widths, so the sum of the weights is the width of the band, and a
+rate per nanometre times the weights is a rate in the band.
+
+## A noiseless image
+
+{func}`coronagraphoto.expected` renders the mean electron rate in every pixel: for each
+node it renders each source through the coronagraph, applies the detector's quantum
+efficiency, and adds the results with the node weights.
+
+```{code-cell} ipython3
+rates = cp.expected(scene, observatory, exposure, sampling=sampling)
+print(rates)
+```
+
+The printout shows one image per source. The planet, the leaked starlight and the local zodi
+are nonzero here. The exozodi, the thermal emission of a warm telescope and the field
+sources are zero because this scene and instrument have none. The three maps, each on its own
+scale because they differ by orders of magnitude:
+
+```{code-cell} ipython3
+half = 64 * 0.01 / 2
+extent = (half, -half, -half, half)  # east to the left, north up
+fig, axes = plt.subplots(1, 3, figsize=(9.2, 3.1), layout="constrained")
+for ax, name in zip(axes, ("planet", "star_leakage", "local_zodi")):
+    ep.plot.imshow_log(
+        np.asarray(getattr(rates, name))[0],
+        ax=ax,
+        extent=extent,
+        floor=1e-6,
+        cbar_label="e$^-$/s/pixel",
+    )
+    ax.set_title(name.replace("_", " "))
+    ax.set_xlabel("East offset [arcsec]")
+axes[0].set_ylabel("North offset [arcsec]")
+plt.show()
+```
+
+The planet is a single compact blob, the star's leakage is a pattern of speckles that fills
+the field, and the local zodi is a nearly flat floor with a hole at the centre where the
+coronagraph blocks the sky as well. The coronagraph's response multiplies all three.
+
+The planet should be where the scene says it is. The scene's east and north offsets, the
+pixel size and the orientation rule (east to the left and north up at zero roll) fix the
+pixel by hand, and the brightest pixel of the planet image should be next to it.
+
+```{code-cell} ipython3
+east, north = scene.positions(jnp.array([40.6]))[:, 0, 0]
+column = 31.5 - float(east) / 0.01  # columns increase to the west
+row = 31.5 + float(north) / 0.01  # rows increase to the north
+peak_row, peak_col = np.unravel_index(np.argmax(rates.planet[0]), (64, 64))
+print(f"expected pixel (column, row): ({column:.1f}, {row:.1f})")
+print(f"brightest planet pixel:        ({peak_col}, {peak_row})")
+```
+
+The centre of a 64-pixel image is at 31.5 in both directions, because the optical axis lies
+between the middle pixels of an even grid.
+At zero roll, rows increase to the north and columns to the west. The
+[orientation page](../explanation/image_orientation.md) draws the convention, and how it
+rotates with `roll_deg`.
+
+## Add the sources
+
+The total image is the sum of the sources. {meth}`optixstuff.Rates.total` adds every
+field, and a Poisson-limited detector's mean is the sum.
+
+```{code-cell} ipython3
+total = rates.total()
+fig, ax = plt.subplots(figsize=(4.3, 3.6), layout="constrained")
+ep.plot.imshow_log(
+    np.asarray(total)[0],
+    ax=ax,
+    extent=extent,
+    floor=1e-6,
+    colorbar="figure",
+    cbar_label="e$^-$/s/pixel",
+)
+ax.set_xlabel("East offset [arcsec]")
+ax.set_ylabel("North offset [arcsec]")
+plt.show()
+print(f"brightest planet pixel / brightest leakage pixel: {float(rates.planet.max() / rates.star_leakage.max()):.1f}")
+```
+
+In the sum the planet is the brightest feature of the field, but the ratio printed above
+is not large: the brightest speckle is within a factor of a few of the planet's peak. The
+leakage is a fixed pattern that a data-reduction step can model and remove, and the noise
+is not, so the next question is what noise does to the picture.
+
+## A noisy observation
+
+{func}`coronagraphoto.observe` does what `expected` does and then draws a random image
+from the detector's noise model: Poisson shot noise on every source, dark current,
+clock-induced charge and read noise, for every frame in the plan. It takes a
+JAX random key, and the same key gives the same image.
+
+```{code-cell} ipython3
+data = cp.observe(jax.random.PRNGKey(0), scene, observatory, exposure, sampling=sampling)
+print(data)
+```
+
+The result is an {class}`optixstuff.ExposureData`: the image of electrons collected over all
+the frames, the exposure that produced it, and the build stamps that record how it was made.
+Dividing by the total exposure time gives a rate that can be set beside the noiseless image.
+
+```{code-cell} ipython3
+seconds = 36 * 100.0
+fig, axes = plt.subplots(1, 2, figsize=(7.4, 3.3), layout="constrained")
+ep.plot.compare_row(
+    [np.asarray(total)[0] * seconds, np.asarray(data.image.data)[0]],
+    ["Expected electrons", "One noisy draw"],
+    axes=axes,
+    extent=extent,
+    floor=0.1,
+    cbar_label="e$^-$ per pixel",
+)
+for ax in axes:
+    ax.set_xlabel("East offset [arcsec]")
+axes[0].set_ylabel("North offset [arcsec]")
+plt.show()
+print(f"expected electrons: {float(total.sum() * seconds):.0f}")
+print(f"drawn electrons:    {int(data.image.data.sum())}")
+```
+
+The noisy frame scatters around the expected one, and the totals agree to within the
+scatter that counting statistics allow. The planet is still the brightest spot, now sitting
+on a floor of shot noise. Another key gives another draw, and the average of many draws
+approaches the expected image. That is the division of labour between the two readers:
+`expected` is the tool for the mean, for gradients and for likelihoods, and `observe` is
+the tool for what the noise does.
+
+## What you can do now
+
+You can describe a scene, a coronagraph, an instrument and an exposure, render the
+noiseless rate of every source with `expected`, and draw a noisy detector image with
+`observe`. You also know why each input exists: the pixel scale is set by
+$\lambda/D$, the band by the width of the coronagraph product, and the day by whether the
+planet is clear of the inner working angle.
+
+The next page, [count rates and an exposure time](count_rates_and_exposure_time.md), asks how many seconds are needed
+before the planet is detected at a chosen signal-to-noise ratio, and answers with the same
+objects.
