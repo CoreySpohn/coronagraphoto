@@ -95,3 +95,8 @@ once per instrument. `optixstuff.snr` and `optixstuff.exposure_time` then read
 `detector.mean_and_variance`, so the analytic exposure time and a drawn image
 share one statistical model. See
 [aperture rates and exposure time](exposure_time).
+
+To see the objects built step by step, start with the [first image tutorial](../tutorials/first_image).
+The exposure-time calculator that shares these records is [jaxedith](https://jaxedith.readthedocs.io/en/latest/),
+and its equations are in
+[optixstuff](https://optixstuff.readthedocs.io/en/latest/explanation/exposure_time.html).

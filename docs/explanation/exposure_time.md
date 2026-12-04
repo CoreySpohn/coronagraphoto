@@ -134,12 +134,12 @@ exozodi is fixed on the sky. `aperture_rates(..., roll_deg=...)` reads the
 first group where the planet falls at the requested roll and the exozodi where
 it fell at `record.pointing.roll_deg`. The record stores the exposure's
 `Pointing` at build time. `roll_deg` is the position angle of detector +y, as
-in `build_exposure`.
+in `build_exposure`; the [image orientation page](image_orientation) draws the convention.
 
 ## S/N and exposure time
 
 The reduction belongs to optixstuff, which the jaxedith analytic path also
-ends at; [how an exposure time is computed](https://optixstuff.readthedocs.io/en/latest/explanation/exposure_time.html) follows both roads. In short:
+ends at (the [jaxedith docs](https://jaxedith.readthedocs.io/en/latest/) build its calculator on the same equations); [how an exposure time is computed](https://optixstuff.readthedocs.io/en/latest/explanation/exposure_time.html) follows both roads. In short:
 
 `snr(rates, detector, time_s, frame_time_s=..., post_processing=...)` and
 `exposure_time(rates, detector, target_snr, frame_time_s=..., post_processing=...)`
@@ -237,3 +237,7 @@ the aperture sum of local-zodi images rendered at that time to rounding
 (4e-15 relative). A read with its S/N and exposure time costs about 0.25
 microseconds per planet when batched on one CPU core, whether the time is
 shared by the batch or differs on every read.
+
+For the same quantities built up by hand on the shared example, see
+[count rates and exposure time](../tutorials/count_rates_and_exposure_time) and
+[exposure times for a scene](../how-to/exposure_times_for_a_scene).
