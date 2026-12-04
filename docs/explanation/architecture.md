@@ -1,3 +1,12 @@
+---
+file_format: mystnb
+kernelspec:
+  name: python3
+  display_name: Python 3
+mystnb:
+  execution_mode: force
+---
+
 # Architecture
 
 Take the planet's electron rate from the [count rates tutorial](../tutorials/count_rates_and_exposure_time).
@@ -58,6 +67,125 @@ node by node, and {func}`coronagraphoto.expected` passes each node through
 `Detector.electrons` (the quantum efficiency and the survival fraction) and adds the nodes with their
 weights, holding one node's images at a time. {func}`coronagraphoto.observe` calls `Detector.draw`
 after all electron terms have been accumulated.
+
+The system of the [first tutorial](../tutorials/first_image) is rebuilt in the folded cell, so the page can
+run the accumulation it describes.
+
+```{code-cell} ipython3
+:tags: [hide-input]
+
+import logging
+
+import equinox as eqx
+import eyepiece as ep
+import hwostyle
+import jax
+import jax.numpy as jnp
+import matplotlib
+import matplotlib.pyplot as plt
+import numpy as np
+import optixstuff as ox
+from hwoutils.constants import Mearth2kg, Msun2kg
+from optixstuff import (
+    ConstantThroughput,
+    Detector,
+    FramePlan,
+    Instrument,
+    Observatory,
+    Telescope,
+)
+from optixstuff.apertures import Circular
+from optixstuff.spectral import Band
+from skyscapes import AYOZodi, Scene
+from skyscapes.physical_model import LambertianPhysicalModel
+from skyscapes.scene import BlackbodyStar, Planet
+from yippy import fetch_yip, open_yip
+
+import coronagraphoto as cp
+
+jax.config.update("jax_enable_x64", True)
+hwostyle.use("light")
+cmap = hwostyle.colormaps.Colormaps("light").readouts
+matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
+logging.getLogger("yippy").setLevel(logging.ERROR)
+
+star = BlackbodyStar(teff_K=5772.0, radius_m=6.957e8)
+planet = Planet(jnp.ones(1), LambertianPhysicalModel(Ag=jnp.array([0.3])))
+scene = Scene.from_classical(
+    star,
+    planet,
+    star_mass_Msun=1.0,
+    planet_mass_Msun=jnp.array([Mearth2kg / Msun2kg]),
+    dist_pc=10.0,
+    a_AU=jnp.array([1.0]),
+    e=jnp.array([0.0167]),
+    i_rad=jnp.deg2rad(jnp.array([60.0])),
+    W_rad=jnp.array([0.0]),
+    w_rad=jnp.array([0.0]),
+    M0_rad=jnp.array([0.0]),
+    local_zodi=AYOZodi(),
+    ra_deg=100.0,
+    dec_deg=-20.0,
+)
+coronagraph = open_yip(fetch_yip("eac1_aavc_2d")).prepare()
+detector = Detector(
+    pixel_scale_arcsec=0.01,
+    shape=(64, 64),
+    qe=0.9,
+    dark_current_e_per_pixel_s=3e-5,
+    clock_induced_charge_e_per_pixel_frame=1e-3,
+)
+observatory = Observatory(
+    Telescope(coronagraph.pupil),
+    (
+        Instrument(
+            "imager",
+            attenuating_elements=(ConstantThroughput(throughput=0.4),),
+            coronagraph=coronagraph,
+            detector=detector,
+        ),
+    ),
+)
+exposure = cp.build_exposure(
+    (Band(525.0, 575.0),),
+    epoch=scene.epoch,
+    instrument="imager",
+    time_d=40.6,
+    plan=FramePlan(frame_time_s=100.0, n_frames=36),
+)
+sampling = cp.build_sampling(observatory, exposure, scene=scene)
+```
+
+The left panel below is the planet's photon rate, summed over the image, at each of the twelve nodes. The right
+panel is the running total of electrons as the nodes are passed through the detector and added with their
+weights, one at a time, which is what `expected` carries in its scan. The last value is the planet's total from
+`expected`.
+
+```{code-cell} ipython3
+photons = cp.photon_rates(scene, observatory, exposure, sampling=sampling)
+nodes_nm = np.asarray(sampling.quadrature.nodes_nm)[0]
+weights_nm = np.asarray(sampling.quadrature.weights_nm)[0]
+per_node_photons = np.asarray(photons.planet)[0].sum(axis=(1, 2))
+qe_nodes = np.array([float(detector.quantum_efficiency(w)) for w in nodes_nm])
+running = np.cumsum(per_node_photons * weights_nm * qe_nodes * float(detector.survival_fraction))
+expected_total = float(np.asarray(cp.expected(scene, observatory, exposure, sampling=sampling).planet).sum())
+print(f"running total after the last node: {running[-1]:.5f} electrons/s")
+print(f"expected, planet field:            {expected_total:.5f} electrons/s")
+
+fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.9), layout="constrained")
+axes[0].plot(nodes_nm, per_node_photons, "o", color="C0")
+axes[0].set_ylim(0.0, 1.25 * per_node_photons.max())
+axes[0].set_xlabel("Wavelength of the node [nm]")
+axes[0].set_ylabel("Planet photons/s/nm, whole image")
+axes[1].step(np.arange(1, 13), running, where="post", color="C0")
+axes[1].plot(np.arange(1, 13), running, "o", color="C0", ms=3)
+axes[1].axhline(expected_total, color="0.5", linestyle="--", label="expected")
+axes[1].set_xticks(range(1, 13))
+axes[1].set_xlabel("Nodes added")
+axes[1].set_ylabel("Planet electrons/s, running total")
+axes[1].legend(frameon=False, loc="lower right")
+plt.show()
+```
 
 ```mermaid
 flowchart LR

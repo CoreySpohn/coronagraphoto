@@ -1,3 +1,12 @@
+---
+file_format: mystnb
+kernelspec:
+  name: python3
+  display_name: Python 3
+mystnb:
+  execution_mode: force
+---
+
 # Photon rates, electron rates and observations
 
 The [first tutorial](../tutorials/first_image) gets three different answers for one planet and one
@@ -21,6 +30,121 @@ node axis, which is why it is the one to use for large images ([JAX and memory](
 Use `photon_rates` when the node-by-node spectrum of a source is the point. Use `expected` for the
 mean, for gradients and for likelihoods. Use `observe` for what the noise does: discrete noisy draws are not
 differentiable physical forward models. Reusing a key reproduces the image.
+
+The three answers for the planet of the tutorial system, rebuilt in the folded cell, are drawn side by side below.
+The left panel is the photon rate at each wavelength node (the planet's spectrum, summed over the image), the
+middle one the band-integrated electron rate per pixel, and the right one one noisy draw of the frame plan.
+
+```{code-cell} ipython3
+:tags: [hide-input]
+
+import logging
+
+import equinox as eqx
+import eyepiece as ep
+import hwostyle
+import jax
+import jax.numpy as jnp
+import matplotlib
+import matplotlib.pyplot as plt
+import numpy as np
+import optixstuff as ox
+from hwoutils.constants import Mearth2kg, Msun2kg
+from optixstuff import (
+    ConstantThroughput,
+    Detector,
+    FramePlan,
+    Instrument,
+    Observatory,
+    Telescope,
+)
+from optixstuff.apertures import Circular
+from optixstuff.spectral import Band
+from skyscapes import AYOZodi, Scene
+from skyscapes.physical_model import LambertianPhysicalModel
+from skyscapes.scene import BlackbodyStar, Planet
+from yippy import fetch_yip, open_yip
+
+import coronagraphoto as cp
+
+jax.config.update("jax_enable_x64", True)
+hwostyle.use("light")
+cmap = hwostyle.colormaps.Colormaps("light").readouts
+matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
+logging.getLogger("yippy").setLevel(logging.ERROR)
+
+star = BlackbodyStar(teff_K=5772.0, radius_m=6.957e8)
+planet = Planet(jnp.ones(1), LambertianPhysicalModel(Ag=jnp.array([0.3])))
+scene = Scene.from_classical(
+    star,
+    planet,
+    star_mass_Msun=1.0,
+    planet_mass_Msun=jnp.array([Mearth2kg / Msun2kg]),
+    dist_pc=10.0,
+    a_AU=jnp.array([1.0]),
+    e=jnp.array([0.0167]),
+    i_rad=jnp.deg2rad(jnp.array([60.0])),
+    W_rad=jnp.array([0.0]),
+    w_rad=jnp.array([0.0]),
+    M0_rad=jnp.array([0.0]),
+    local_zodi=AYOZodi(),
+    ra_deg=100.0,
+    dec_deg=-20.0,
+)
+coronagraph = open_yip(fetch_yip("eac1_aavc_2d")).prepare()
+detector = Detector(
+    pixel_scale_arcsec=0.01,
+    shape=(64, 64),
+    qe=0.9,
+    dark_current_e_per_pixel_s=3e-5,
+    clock_induced_charge_e_per_pixel_frame=1e-3,
+)
+observatory = Observatory(
+    Telescope(coronagraph.pupil),
+    (
+        Instrument(
+            "imager",
+            attenuating_elements=(ConstantThroughput(throughput=0.4),),
+            coronagraph=coronagraph,
+            detector=detector,
+        ),
+    ),
+)
+exposure = cp.build_exposure(
+    (Band(525.0, 575.0),),
+    epoch=scene.epoch,
+    instrument="imager",
+    time_d=40.6,
+    plan=FramePlan(frame_time_s=100.0, n_frames=36),
+)
+sampling = cp.build_sampling(observatory, exposure, scene=scene)
+```
+
+```{code-cell} ipython3
+photons = cp.photon_rates(scene, observatory, exposure, sampling=sampling)
+mean = cp.expected(scene, observatory, exposure, sampling=sampling)
+draw = cp.observe(jax.random.PRNGKey(0), scene, observatory, exposure, sampling=sampling)
+nodes_nm = np.asarray(sampling.quadrature.nodes_nm)[0]
+half = 64 * 0.01 / 2
+fig, axes = plt.subplots(1, 3, figsize=(10.0, 3.1), layout="constrained")
+per_node = np.asarray(photons.planet)[0].sum(axis=(1, 2))
+axes[0].plot(nodes_nm, per_node, "o-", color="C0", ms=3)
+axes[0].set_ylim(0.0, 1.25 * per_node.max())
+axes[0].set_xlabel("Wavelength of the node [nm]")
+axes[0].set_ylabel("Photons/s/nm, whole image")
+axes[0].set_title("photon_rates")
+ep.plot.imshow_log(np.asarray(mean.planet)[0], ax=axes[1], extent=(half, -half, -half, half), floor=1e-5, cmap=cmap, colorbar="figure", cbar_label="e$^-$/s/pixel")
+axes[1].set_title("expected")
+ep.plot.imshow_log(np.asarray(draw.image.data)[0], ax=axes[2], extent=(half, -half, -half, half), floor=0.1, cmap=cmap, colorbar="figure", cbar_label="e$^-$ per pixel, all sources")
+axes[2].set_title("observe")
+for ax in axes[1:]:
+    ax.set_xlabel("East offset [arcsec]")
+axes[1].set_ylabel("North offset [arcsec]")
+plt.show()
+```
+
+The middle panel has the planet only; the right panel holds every source, so its noise floor is the
+sum of the leakage and the zodi and the planet stands out less.
 
 ## Building the inputs
 

@@ -49,6 +49,7 @@ import coronagraphoto as cp
 
 jax.config.update("jax_enable_x64", True)
 hwostyle.use("light")
+cmap = hwostyle.colormaps.Colormaps("light").readouts
 matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 logging.getLogger("yippy").setLevel(logging.ERROR)
 
@@ -116,6 +117,24 @@ response = cp.aperture_response(
 record = cp.aperture_record(scene, observatory, exposure, response, sampling=sampling)
 ```
 
+The response holds the throughput of the aperture against separation, the one part of the read that is the
+same for every planet. The figure marks the separations the planet visits through the year.
+
+```{code-cell} ipython3
+step_arcsec = float(response.separation_step_arcsec)
+ring_lod = np.arange(response.throughput.shape[-1]) * step_arcsec / float(coronagraph.frame.lod_to_arcsec(550.0))
+mid = response.throughput.shape[2] // 2
+supported = np.asarray(response.throughput_supported)[0, mid]
+year_lod = np.hypot(*np.asarray(scene.positions(jnp.linspace(0.0, 365.25, 200)))[:, 0, :]) / float(coronagraph.frame.lod_to_arcsec(550.0))
+fig, ax = plt.subplots(figsize=(4.6, 3.0), layout="constrained")
+ax.plot(ring_lod[supported], np.asarray(response.throughput)[0, 0, mid][supported], "o-", ms=3, color="C0")
+ax.axvspan(year_lod.min(), year_lod.max(), color="C1", alpha=0.2, label="separations in the year")
+ax.set_xlabel(r"Separation [$\lambda/D$]")
+ax.set_ylabel("Aperture throughput")
+ax.legend(frameon=False, loc="lower right", fontsize=8)
+plt.show()
+```
+
 ## Read every planet at every time
 
 {func}`coronagraphoto.scene_aperture_rates` reads the planets of a scene at an array of times,
@@ -157,7 +176,9 @@ axes[0].legend(frameon=False, loc="upper center")
 axes[0].set_ylabel(r"Separation [$\lambda/D$]")
 axes[1].semilogy(times_d, contrast)
 axes[1].set_ylabel("Contrast at 550 nm")
-axes[2].semilogy(np.asarray(times_d)[valid], hours[valid], "o")
+axes[2].semilogy(np.asarray(times_d)[valid], hours[valid], "o", color="C0")
+axes[2].plot(np.asarray(times_d)[~valid], np.full(int((~valid).sum()), 0.03), "x", color="0.2", transform=axes[2].get_xaxis_transform(), label="no valid time")
+axes[2].legend(frameon=False, loc="upper center", fontsize=8)
 axes[2].set_xlabel("Day of the year")
 axes[2].set_ylabel("Time to S/N = 7 [hours]")
 plt.show()
@@ -168,11 +189,31 @@ print(f"shortest valid time: {np.nanmin(hours):.2f} hours")
 The separation dips twice a year, because the tilted orbit carries the planet in front of and
 behind the star. The contrast has one broad maximum and falls by more than an order of magnitude near the
 second dip, where the planet is close to new phase. The time follows the contrast: it is
-shortest while the planet is bright, climbs as the contrast falls, and the days with no marker are
+shortest while the planet is bright, climbs as the contrast falls, and the days marked with a cross are
 the days when the planet is at the residual floor, so no time is long enough. A valid time
 below the dotted line, the inner working angle, means that the tables hold data
 there. The simulator applies no working-angle cut; whether to attempt a planet that close is a
 choice a survey makes, and the tables only say what the exposure would cost.
+
+The same times on the sky make the dependence on geometry visible. Each marker below is one of the 49 days, placed
+where the planet is and coloured by its time to S/N = 7; the crosses are the days with no valid time.
+
+```{code-cell} ipython3
+track = np.asarray(scene.positions(times_d))[:, 0, :]
+fig, ax = plt.subplots(figsize=(4.4, 3.8), layout="constrained")
+ax.add_patch(plt.Circle((0.0, 0.0), coronagraph.curves().iwa_lod * lod_arcsec, fill=False, color="0.4", linestyle=":", label="inner working angle"))
+ax.plot(0.0, 0.0, "*", color="C2", markersize=14, markeredgecolor="0.3")
+points = ax.scatter(track[0][valid], track[1][valid], c=hours[valid], norm=matplotlib.colors.LogNorm(), cmap=cmap, edgecolor="0.3", zorder=3)
+ax.plot(track[0][~valid], track[1][~valid], "x", color="0.2", label="no valid time")
+fig.colorbar(points, ax=ax, label="Time to S/N = 7 [hours]")
+ax.set_xlim(0.16, -0.16)
+ax.set_ylim(-0.16, 0.16)
+ax.set_aspect("equal")
+ax.set_xlabel("East offset [arcsec]")
+ax.set_ylabel("North offset [arcsec]")
+ax.legend(frameon=False, loc="lower right", fontsize=8)
+plt.show()
+```
 
 ## Add the day to a batch
 

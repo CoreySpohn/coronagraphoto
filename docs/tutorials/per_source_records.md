@@ -238,6 +238,31 @@ for name in names:
     print(f"  {name:13s} {float(np.asarray(getattr(rates, name))[0][box].sum()):.5f}")
 ```
 
+The box and the four sums are drawn below: the total image with the 3 by 3 box around the planet, and the
+box sums as bars on a logarithmic axis, each source in its own colour.
+
+```{code-cell} ipython3
+fig, axes = plt.subplots(1, 2, figsize=(8.0, 3.2), layout="constrained", gridspec_kw={"width_ratios": [1, 1.2]})
+ep.plot.imshow_log(
+    np.asarray(total)[0],
+    ax=axes[0],
+    extent=(half, -half, -half, half),
+    floor=1e-5,
+    cmap=cmap,
+    colorbar="figure",
+    cbar_label="e$^-$/s/pixel",
+)
+axes[0].add_patch(plt.Rectangle((east + 0.015, north - 0.015), -0.03, 0.03, fill=False, color="w", lw=1.2))
+axes[0].set_xlabel("East offset [arcsec]")
+axes[0].set_ylabel("North offset [arcsec]")
+box_sums = [float(np.asarray(getattr(rates, name))[0][box].sum()) for name in names]
+axes[1].barh([name.replace("_", " ") for name in names][::-1], box_sums[::-1], color=["C3", "C2", "C1", "C0"])
+axes[1].set_xscale("log")
+axes[1].tick_params(which="minor", labelbottom=False)
+axes[1].set_xlabel("Electrons/s in the 3 by 3 box")
+plt.show()
+```
+
 Around the planet the planet's own light is the largest term, the zodi comes next, and the
 star's leakage and the exozodi are smaller. The ordering belongs to this system, this disk and this day. These sums are over a 3 by 3 box of 9
 pixels, so the planet's number is larger than the planet's aperture sum in the
@@ -260,6 +285,21 @@ for name in ("planet", "star_leakage", "local_zodi", "exozodi"):
     streamed = np.asarray(getattr(rates, name))
     retained = np.asarray(getattr(electrons, name))
     print(f"{name:13s} largest difference / peak: {np.abs(streamed - retained).max() / streamed.max():.1e}")
+```
+
+The node axis is the wavelength axis of each source, so the figure below plots the photon rate of each source in
+the 3 by 3 box at the twelve nodes, before they are added into the band, relative to each source's mean over the nodes. The planet, the star's leakage and the exozodi all carry the Sun's spectrum, so their curves lie on top of each other; the local zodi has its own, shallower slope.
+
+```{code-cell} ipython3
+nodes_nm = np.asarray(disk_sampling.quadrature.nodes_nm)[0]
+fig, ax = plt.subplots(figsize=(4.8, 3.2), layout="constrained")
+for name, color in zip(names, ("C0", "C1", "C2", "C3")):
+    per_node = np.asarray(getattr(photons, name))[0][:, box[0], box[1]].sum(axis=(1, 2))
+    ax.plot(nodes_nm, per_node / per_node.mean(), "o-", color=color, ms=3, label=name.replace("_", " "))
+ax.set_xlabel("Wavelength [nm]")
+ax.set_ylabel("Photon rate in the 3 by 3 box,\nrelative to the band mean")
+ax.legend(frameon=False, fontsize=8, loc="center left", bbox_to_anchor=(1.0, 0.5))
+plt.show()
 ```
 
 The two differ at rounding. Use `photon_rates` when the per-node images are the point,

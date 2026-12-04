@@ -47,7 +47,10 @@ import tempfile
 from pathlib import Path
 
 import equinox as eqx
+import hwostyle
 import jax.numpy as jnp
+import matplotlib
+import matplotlib.pyplot as plt
 import numpy as np
 import yippy
 from hwoutils.constants import Mearth2kg, Msun2kg
@@ -71,6 +74,9 @@ from yippy.writer import yip_header
 
 import coronagraphoto as cp
 import jaxedith
+
+hwostyle.use("light")
+matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 
 # The synthetic response: planet tables on a one lambda/D lattice of offsets.
 step, sigma, reach = 0.5, 0.7, 8
@@ -244,6 +250,26 @@ for t in terms:
     assert np.abs(sc / ap - 1).max() < (2e-2 if t != "local_zodi" else 1e-5)
 ```
 
+The figure shows the same differences on a logarithmic axis, one marker per band, with the tolerance the
+cell above asserts. Where a marker is not drawn the difference is zero to rounding.
+
+```{code-cell} ipython3
+fig, ax = plt.subplots(figsize=(5.4, 3.0), layout="constrained")
+rows = []
+for t in terms:
+    ap, sc = np.asarray(getattr(aperture, t)), np.asarray(getattr(scalar, t))
+    rows.append((t.replace("_", " "), "aperture / image", np.abs(ap / image[t] - 1)))
+    rows.append((t.replace("_", " "), "scalar / aperture", np.abs(sc / ap - 1)))
+for row, (term, pair, diffs) in enumerate(rows):
+    ax.plot(np.maximum(diffs, 1e-9), np.full(diffs.shape, row), "o", color="C0" if pair.startswith("aperture") else "C1")
+ax.set_yticks(range(len(rows)), [f"{term}: {pair}" for term, pair, _ in rows], fontsize=7)
+ax.invert_yaxis()
+ax.set_xscale("log")
+ax.set_xlim(1e-9, 1e-1)
+ax.set_xlabel("Absolute relative difference (floored at $10^{-9}$)")
+plt.show()
+```
+
 The uniform terms agree to rounding where the routes share a table: the star's
 leakage is the same flat map in the image and aperture routes, and the local
 zodi is a flat sky in all three. The planet is different. The image route
@@ -271,6 +297,27 @@ than the sum of weights, by about 0.4 divided by the aperture radius in
 pixels. The aperture route carries that, so its variance is lower than the
 scalar route's, and the scalar S/N is lower than the aperture S/N by half that
 or less. Use `aperture_rates` when the pixel scale matters.
+
+The aperture's pixel weights are drawn below on the planet's image in the first band, with the circle of radius
+0.7 lambda/D that they approximate. Pixels on the edge carry a weight between 0 and 1, and the sum of the squared
+weights is smaller than the sum of the weights by exactly those edge pixels.
+
+```{code-cell} ipython3
+half = 48 * 0.2 * lod / 2
+band_lod = float(coro.at_wavelength(bands[0].center_nm).source_grid.frame.lod_to_arcsec(bands[0].center_nm))
+fig, axes = plt.subplots(1, 2, figsize=(6.6, 3.1), layout="constrained")
+axes[0].imshow(np.asarray(images.planet)[0], extent=(-half, half, -half, half), cmap=hwostyle.colormaps.Colormaps("light").readouts, origin="lower")
+axes[1].imshow(np.asarray(weights)[0], extent=(-half, half, -half, half), cmap="gray_r", vmin=0.0, vmax=1.0, origin="lower")
+axes[0].set_title("Planet, electrons/s")
+axes[1].set_title("Aperture weights $w$")
+for ax in axes:
+    ax.add_patch(plt.Circle((float(x), float(y)), 0.7 * band_lod, fill=False, color="C1", lw=1.4))
+    ax.set_xlim(float(x) - 3.2 * lod, float(x) + 3.2 * lod)
+    ax.set_ylim(float(y) - 3.2 * lod, float(y) + 3.2 * lod)
+    ax.set_xlabel("Detector x offset [arcsec]")
+axes[0].set_ylabel("Detector y offset [arcsec]")
+plt.show()
+```
 
 ```{code-cell} ipython3
 radius_pixels = 0.7 / 0.2

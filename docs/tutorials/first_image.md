@@ -113,6 +113,26 @@ print("east: ", np.round(positions[0, 0], 4))
 print("north:", np.round(positions[1, 0], 4))
 ```
 
+The offsets are easier to read as a path on the sky. The grey curve is the planet's year, the star
+sits at the origin, and east is to the left as on the sky.
+
+```{code-cell} ipython3
+orbit = np.asarray(scene.positions(jnp.linspace(0.0, 365.25, 200)))[:, 0, :]
+fig, ax = plt.subplots(figsize=(3.6, 3.6), layout="constrained")
+ax.plot(orbit[0], orbit[1], color="0.75", lw=1.5, zorder=1)
+ax.plot(0.0, 0.0, "*", color="C2", markersize=14, markeredgecolor="0.3", label="star", zorder=2)
+ax.scatter(np.asarray(positions[0, 0]), np.asarray(positions[1, 0]), color="C0", edgecolor="0.2", zorder=3, label="planet")
+for day, e, n in zip(np.asarray(times_d), np.asarray(positions[0, 0]), np.asarray(positions[1, 0])):
+    ax.annotate(f"day {day:g}", (e, n), textcoords="offset points", xytext=(-8, 0), ha="right", va="center", fontsize=8)
+ax.set_xlim(0.16, -0.16)
+ax.set_ylim(-0.16, 0.16)
+ax.set_aspect("equal")
+ax.set_xlabel("East offset [arcsec]")
+ax.set_ylabel("North offset [arcsec]")
+ax.legend(frameon=False, loc="lower right", fontsize=8)
+plt.show()
+```
+
 On day 0 the planet is due north of the star, about a tenth of an arcsecond away. The orbit
 is tilted, so over a year the planet traces a thin ellipse north to south and its distance
 from the star changes by roughly a factor of two. Which of these days can a coronagraph see?
@@ -185,6 +205,28 @@ separation_arcsec = jnp.hypot(*positions[:, 0, :])
 for day, separation_lod in zip(times_d, separation_arcsec / lod_arcsec):
     print(f"day {float(day):6.1f}: {float(separation_lod):5.2f} lambda/D")
 print(f"inner working angle: {curves.iwa_lod:.2f} lambda/D")
+```
+
+The same path with the working angle drawn as a circle shows which days fall outside it. Filled markers
+are outside the working angle and the open one is inside.
+
+```{code-cell} ipython3
+iwa_arcsec = curves.iwa_lod * lod_arcsec
+outside = np.asarray(separation_arcsec) > iwa_arcsec
+fig, ax = plt.subplots(figsize=(3.6, 3.6), layout="constrained")
+ax.plot(orbit[0], orbit[1], color="0.75", lw=1.5, zorder=1)
+ax.add_patch(plt.Circle((0.0, 0.0), iwa_arcsec, fill=False, color="0.4", linestyle=":", label="inner working angle"))
+ax.plot(0.0, 0.0, "*", color="C2", markersize=14, markeredgecolor="0.3", zorder=2)
+for day, e, n, out in zip(np.asarray(times_d), np.asarray(positions[0, 0]), np.asarray(positions[1, 0]), outside):
+    ax.scatter(e, n, facecolor="C0" if out else "none", edgecolor="0.2", zorder=3)
+    ax.annotate(f"day {day:g}", (e, n), textcoords="offset points", xytext=(-8, 0), ha="right", va="center", fontsize=8)
+ax.set_xlim(0.16, -0.16)
+ax.set_ylim(-0.16, 0.16)
+ax.set_aspect("equal")
+ax.set_xlabel("East offset [arcsec]")
+ax.set_ylabel("North offset [arcsec]")
+ax.legend(frameon=False, loc="lower right", fontsize=8)
+plt.show()
 ```
 
 Day 91.3 puts the planet inside the working angle, where a survey would not look. Days 0 and
@@ -277,7 +319,27 @@ print("weights sum to the band width [nm]:", float(sampling.quadrature.weights_n
 ```
 
 The weights are nanometre widths, so the sum of the weights is the width of the band, and a
-rate per nanometre times the weights is a rate in the band.
+rate per nanometre times the weights is a rate in the band. The nodes sit on the star's spectrum
+(left) and carry the weights (right):
+
+```{code-cell} ipython3
+nodes_nm = np.asarray(sampling.quadrature.nodes_nm)[0]
+weights_nm = np.asarray(sampling.quadrature.weights_nm)[0]
+grid_nm = np.linspace(525.0, 575.0, 100)
+flux_curve = np.asarray(star.photon_flux_density(wavelength_nm=jnp.asarray(grid_nm), time_d=0.0, dist_pc=10.0))
+flux_nodes = np.asarray(star.photon_flux_density(wavelength_nm=jnp.asarray(nodes_nm), time_d=0.0, dist_pc=10.0))
+fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.6), layout="constrained")
+axes[0].plot(grid_nm, flux_curve / 1e6)
+axes[0].plot(nodes_nm, flux_nodes / 1e6, "o", color="C1", label="nodes")
+axes[0].set_ylabel("Star flux density\n"r"[$10^6$ photons/s/m$^2$/nm]")
+axes[0].legend(frameon=False)
+axes[1].vlines(nodes_nm, 0.0, weights_nm, color="C1", lw=3)
+axes[1].set_ylim(0.0, None)
+axes[1].set_ylabel("Weight [nm]")
+for ax in axes:
+    ax.set_xlabel("Wavelength [nm]")
+plt.show()
+```
 
 ## A noiseless image
 
@@ -343,23 +405,27 @@ rotates with `roll_deg`.
 
 ## Add the sources
 
-The total image is the sum of the sources. {meth}`optixstuff.Rates.total` adds every
-field, and a Poisson-limited detector's mean is the sum.
+The total image is the sum of the sources. The row below adds them one at a time on a shared
+scale: the planet alone, then the star's leakage, then the local zodi. {meth}`optixstuff.Rates.total`
+adds every field in one call, and a Poisson-limited detector's mean is the sum.
 
 ```{code-cell} ipython3
 total = rates.total()
-fig, ax = plt.subplots(figsize=(4.3, 3.6), layout="constrained")
-ep.plot.imshow_log(
-    np.asarray(total)[0],
-    ax=ax,
+planet_image = np.asarray(rates.planet)[0]
+with_leakage = planet_image + np.asarray(rates.star_leakage)[0]
+fig, axes = plt.subplots(1, 3, figsize=(9.2, 3.1), layout="constrained")
+ep.plot.compare_row(
+    [planet_image, with_leakage, np.asarray(total)[0]],
+    ["Planet", "+ star leakage", "+ local zodi (the total)"],
+    axes=axes,
     extent=extent,
     floor=1e-6,
     cmap=cmap,
-    colorbar="figure",
     cbar_label="e$^-$/s/pixel",
 )
-ax.set_xlabel("East offset [arcsec]")
-ax.set_ylabel("North offset [arcsec]")
+for ax in axes:
+    ax.set_xlabel("East offset [arcsec]")
+axes[0].set_ylabel("North offset [arcsec]")
 plt.show()
 print(f"brightest planet pixel / brightest leakage pixel: {float(rates.planet.max() / rates.star_leakage.max()):.1f}")
 ```

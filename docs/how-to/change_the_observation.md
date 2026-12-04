@@ -106,13 +106,28 @@ sampling = cp.build_sampling(observatory, exposure, scene=scene)
 
 `time_d` is days from `exposure.epoch`, the start of the collection. Replace it with
 {func}`dataclasses.replace` and reuse the same sampling, because the wavelength nodes do not depend on
-the day.
+the day. The first figure shows where the planet is on each of the three days, and the second renders it
+there.
 
 ```{code-cell} ipython3
 from dataclasses import replace
 
 days = (0.0, 40.6, 182.6)
 half = 64 * 0.01 / 2
+orbit = np.asarray(scene.positions(jnp.linspace(0.0, 365.25, 200)))[:, 0, :]
+marks = np.asarray(scene.positions(jnp.array(days)))[:, 0, :]
+fig, ax = plt.subplots(figsize=(3.4, 3.4), layout="constrained")
+ax.plot(orbit[0], orbit[1], color="0.75", lw=1.5)
+ax.plot(0.0, 0.0, "*", color="C2", markersize=14, markeredgecolor="0.3")
+ax.scatter(marks[0], marks[1], color="C0", edgecolor="0.2", zorder=3)
+for day, e, n in zip(days, marks[0], marks[1]):
+    ax.annotate(f"day {day:g}", (e, n), textcoords="offset points", xytext=(-8, 0), ha="right", va="center", fontsize=8)
+ax.set_xlim(0.16, -0.16)
+ax.set_ylim(-0.16, 0.16)
+ax.set_aspect("equal")
+ax.set_xlabel("East offset [arcsec]")
+ax.set_ylabel("North offset [arcsec]")
+plt.show()
 planets = [
     np.asarray(
         cp.expected(scene, observatory, replace(exposure, time_d=day), sampling=sampling).planet
@@ -183,7 +198,7 @@ degrees north points to the right and east up, so the planet swings to the right
 A band changes the wavelength nodes and every spectral factor, so
 a new exposure and a new sampling are built. The comparison below sums the pixels within
 0.25 arcsec of the star, where the coronagraph's tables hold data at both wavelengths. The band must stay within the coronagraph
-product's fractional width, so a wider band is split into tiles that are observed separately.
+product's fractional width, so a wider band is split into tiles that are observed separately. The images below show the planet and the star's leakage in each band, one row per source. The dashed circle is the 0.25 arcsec radius used for the sums below it; the bright corners of the blue leakage lie outside the region where the coronagraph's tables hold data at both wavelengths.
 
 ```{code-cell} ipython3
 blue = cp.build_exposure(
@@ -202,6 +217,24 @@ for name in ("planet", "star_leakage", "local_zodi"):
     blue_sum = np.asarray(getattr(blue_rates, name))[0][inside].sum()
     green_sum = np.asarray(getattr(green_rates, name))[0][inside].sum()
     print(f"{name:13s} blue band / green band: {blue_sum / green_sum:.2f}")
+
+fig, axes = plt.subplots(2, 2, figsize=(6.4, 6.0), layout="constrained")
+for row, (name, floor) in zip(axes, (("planet", 1e-5), ("star_leakage", 1e-6))):
+    ep.plot.compare_row(
+        [np.asarray(getattr(blue_rates, name))[0], np.asarray(getattr(green_rates, name))[0]],
+        [f"{name.replace('_', ' ')}, 475 to 525 nm", f"{name.replace('_', ' ')}, 525 to 575 nm"],
+        axes=row,
+        extent=(half, -half, -half, half),
+        floor=floor,
+        cmap=cmap,
+        cbar_label="e$^-$/s/pixel",
+    )
+    row[0].set_ylabel("North offset [arcsec]")
+for ax in axes.ravel():
+    ax.add_patch(plt.Circle((0.0, 0.0), 0.25, fill=False, color="w", linestyle="--", lw=1.0))
+for ax in axes[1]:
+    ax.set_xlabel("East offset [arcsec]")
+plt.show()
 ```
 
 Several bands in one exposure give one image per band along the leading axis, each with its own
@@ -212,14 +245,31 @@ nodes. A band wider than the product allows is refused with the tiles that fit; 
 
 The frame plan sets the number of frames and the length of each. It affects `observe`, which
 draws one noisy image for the whole plan, and the noise terms that scale per frame, but not
-the mean rates that `expected` returns.
+the mean rates that `expected` returns. The two noisy images below share one scale, so the longer exposure shows the same field with less relative scatter.
 
 ```{code-cell} ipython3
 short = replace(exposure, plan=FramePlan(frame_time_s=100.0, n_frames=4))
 long = replace(exposure, plan=FramePlan(frame_time_s=100.0, n_frames=100))
+noisy = []
 for label, ex in (("4 frames", short), ("100 frames", long)):
     data = cp.observe(jax.random.PRNGKey(0), scene, observatory, ex, sampling=sampling)
+    noisy.append(np.asarray(data.image.data)[0])
     print(f"{label:10s} electrons in the image: {float(data.image.data.sum()):.0f}")
+
+fig, axes = plt.subplots(1, 2, figsize=(6.6, 3.1), layout="constrained")
+ep.plot.compare_row(
+    noisy,
+    ["4 frames (400 s)", "100 frames (10 000 s)"],
+    axes=axes,
+    extent=(half, -half, -half, half),
+    floor=0.1,
+    cmap=cmap,
+    cbar_label="e$^-$ per pixel",
+)
+for ax in axes:
+    ax.set_xlabel("East offset [arcsec]")
+axes[0].set_ylabel("North offset [arcsec]")
+plt.show()
 ```
 
 Electrons collected grow with the number of frames. The total of the 100 frames is

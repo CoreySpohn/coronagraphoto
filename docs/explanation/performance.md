@@ -14,6 +14,8 @@ detector is 64 by 64 pixels and the band has 12 wavelength nodes. `photon_rates`
 source term at every node, and `expected` keeps one node's images at a time:
 
 ```{code-cell} ipython3
+import numpy as np
+
 bands, nodes, ny, nx, terms, bytes_per_value = 1, 12, 64, 64, 6, 8
 retained = terms * bands * nodes * ny * nx * bytes_per_value / 2**20
 streamed = terms * bands * ny * nx * bytes_per_value / 2**20
@@ -24,7 +26,30 @@ print(f"a 1024 by 1024 image with 100 nodes: {terms * bands * nodes * ny * nx * 
 ```
 
 Both are small for the tutorial and unaffordable for a large image with many nodes, which is why
-`expected` and `observe` stream. The rest of this page says how.
+`expected` and `observe` stream. The figure draws the same count for three image sizes: the retained
+memory grows with the number of nodes, and the streamed memory does not.
+
+```{code-cell} ipython3
+import hwostyle
+import matplotlib
+import matplotlib.pyplot as plt
+
+hwostyle.use("light")
+matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
+
+node_counts = np.array([1, 3, 10, 30, 100, 300])
+fig, ax = plt.subplots(figsize=(4.8, 3.2), layout="constrained")
+for size, color in ((64, "C0"), (256, "C1"), (1024, "C2")):
+    per_image = terms * size * size * bytes_per_value / 2**30
+    ax.loglog(node_counts, per_image * node_counts, color=color, label=f"{size} by {size}, retained")
+    ax.loglog(node_counts, np.full(node_counts.shape, per_image), color=color, linestyle="--", label=f"{size} by {size}, streamed")
+ax.set_xlabel("Wavelength nodes")
+ax.set_ylabel("Memory for the source terms [GiB]")
+ax.legend(frameon=False, fontsize=7, loc="center left", bbox_to_anchor=(1.0, 0.5))
+plt.show()
+```
+
+The rest of this page says how.
 
 `photon_rates` retains a `(W, Q, ny, nx)` image per source term. `expected` returns band-integrated output
 from a `lax.scan` that carries only `(W, ny, nx)` electron arrays, renders one node, applies the

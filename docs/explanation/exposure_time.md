@@ -1,3 +1,12 @@
+---
+file_format: mystnb
+kernelspec:
+  name: python3
+  display_name: Python 3
+mystnb:
+  execution_mode: force
+---
+
 # Aperture rates, S/N and exposure time
 
 The image readers answer "what does the detector see". A survey or scheduling
@@ -90,6 +99,146 @@ record in `variance` summed with squared weights. The detector's quantum efficie
 noise enter afterwards, so one record serves any detector setting, frame time
 and post-processing assumption.
 
+The system of the [first tutorial](../tutorials/first_image) is rebuilt in the folded cell, and the three tables
+of the first two steps are built on it.
+
+```{code-cell} ipython3
+:tags: [hide-input]
+
+import logging
+
+import equinox as eqx
+import eyepiece as ep
+import hwostyle
+import jax
+import jax.numpy as jnp
+import matplotlib
+import matplotlib.pyplot as plt
+import numpy as np
+import optixstuff as ox
+from hwoutils.constants import Mearth2kg, Msun2kg
+from optixstuff import (
+    ConstantThroughput,
+    Detector,
+    FramePlan,
+    Instrument,
+    Observatory,
+    Telescope,
+)
+from optixstuff.apertures import Circular
+from optixstuff.spectral import Band
+from skyscapes import AYOZodi, Scene
+from skyscapes.physical_model import LambertianPhysicalModel
+from skyscapes.scene import BlackbodyStar, Planet
+from yippy import fetch_yip, open_yip
+
+import coronagraphoto as cp
+
+jax.config.update("jax_enable_x64", True)
+hwostyle.use("light")
+cmap = hwostyle.colormaps.Colormaps("light").readouts
+matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
+logging.getLogger("yippy").setLevel(logging.ERROR)
+
+star = BlackbodyStar(teff_K=5772.0, radius_m=6.957e8)
+planet = Planet(jnp.ones(1), LambertianPhysicalModel(Ag=jnp.array([0.3])))
+scene = Scene.from_classical(
+    star,
+    planet,
+    star_mass_Msun=1.0,
+    planet_mass_Msun=jnp.array([Mearth2kg / Msun2kg]),
+    dist_pc=10.0,
+    a_AU=jnp.array([1.0]),
+    e=jnp.array([0.0167]),
+    i_rad=jnp.deg2rad(jnp.array([60.0])),
+    W_rad=jnp.array([0.0]),
+    w_rad=jnp.array([0.0]),
+    M0_rad=jnp.array([0.0]),
+    local_zodi=AYOZodi(),
+    ra_deg=100.0,
+    dec_deg=-20.0,
+)
+coronagraph = open_yip(fetch_yip("eac1_aavc_2d")).prepare()
+detector = Detector(
+    pixel_scale_arcsec=0.01,
+    shape=(64, 64),
+    qe=0.9,
+    dark_current_e_per_pixel_s=3e-5,
+    clock_induced_charge_e_per_pixel_frame=1e-3,
+)
+observatory = Observatory(
+    Telescope(coronagraph.pupil),
+    (
+        Instrument(
+            "imager",
+            attenuating_elements=(ConstantThroughput(throughput=0.4),),
+            coronagraph=coronagraph,
+            detector=detector,
+        ),
+    ),
+)
+exposure = cp.build_exposure(
+    (Band(525.0, 575.0),),
+    epoch=scene.epoch,
+    instrument="imager",
+    time_d=40.6,
+    plan=FramePlan(frame_time_s=100.0, n_frames=36),
+)
+sampling = cp.build_sampling(observatory, exposure, scene=scene)
+```
+
+```{code-cell} ipython3
+response = cp.aperture_response(
+    observatory.select("imager"),
+    sampling.quadrature,
+    n_separations=32,
+    n_angles=12,
+    max_separation_arcsec=0.4,
+)
+record = cp.aperture_record(scene, observatory, exposure, response, sampling=sampling)
+```
+
+The response stores the aperture's pixel weights for a source centred on each half-pixel phase. The four
+panels show those weights in one band for the four phases of the source in a pixel (y phase, x phase), so a source
+that moves by half a pixel gets a different aperture.
+
+```{code-cell} ipython3
+kernels = np.asarray(response.kernels)[0, 0]
+fig, axes = plt.subplots(2, 2, figsize=(4.4, 4.4), layout="constrained")
+for (py, px), ax in zip(((0, 0), (0, 1), (1, 0), (1, 1)), axes.ravel()):
+    image = ax.imshow(kernels[py, px], cmap="gray_r", vmin=0.0, vmax=1.0, origin="lower")
+    ax.set_title(f"phase ({py}, {px}), sum {kernels[py, px].sum():.2f}", fontsize=8)
+    ax.set_xlabel("Pixel column")
+    ax.set_ylabel("Pixel row")
+fig.colorbar(image, ax=axes, label="Weight $w$", shrink=0.8)
+plt.show()
+```
+
+The record holds the star's leakage summed in that aperture at every half-pixel position of the detector,
+so the table has twice as many entries across as the detector has pixels. Reading it at the planet's position
+is a bilinear lookup in this map (shown for the middle wavelength node).
+
+```{code-cell} ipython3
+mid = response.throughput.shape[2] // 2
+half = 64 * 0.01 / 2
+east, north = (float(v) for v in scene.positions(jnp.array([40.6]))[:, 0, 0])
+fig, ax = plt.subplots(figsize=(4.4, 3.6), layout="constrained")
+ep.plot.imshow_log(
+    np.asarray(record.star_leakage)[0, 0, mid],
+    ax=ax,
+    extent=(half, -half, -half, half),
+    floor=1e-5,
+    cmap=cmap,
+    colorbar="figure",
+    cbar_label="Photons/s/nm in the aperture",
+)
+ax.plot(east, north, "o", mfc="none", mec="w", ms=10, label="planet, day 40.6")
+ax.legend(frameon=False, loc="upper right", labelcolor="w", fontsize=8)
+ax.set_xlabel("East offset [arcsec]")
+ax.set_ylabel("North offset [arcsec]")
+plt.show()
+```
+
 ## Local zodi and the observation time
 
 The local zodi on the detector is the instrument's response to a uniform sky
@@ -158,6 +307,29 @@ two for differential imaging, as in AYO and pyEDITH, one when no reference
 image is subtracted. Both calculators require the `post_processing` argument:
 there is no default, so no residual and a factor of one must be stated as
 `PostProcessing(background_variance_factor=1.0)`.
+
+The residual term is what makes the curve flatten. The figure reads the planet's rates from the record and
+plots S/N against time for no residual and for a residual of 1/30 of the star's leakage, with the ceiling
+$p / (\text{residual} \times \text{leakage})$ that the second curve approaches.
+
+```{code-cell} ipython3
+import optixstuff as ox
+
+sources = scene.sources(record.quadrature, record.resolution, 40.6)
+rates = cp.aperture_rates(record, east, north, planet=sources.planets[:, :, 0, 0], time_d=40.6)
+electrons = detector.electrons(rates)
+t_grid = np.geomspace(1e2, 1e10, 100)
+fig, ax = plt.subplots(figsize=(4.6, 3.2), layout="constrained")
+for residual, label in ((0.0, "no residual"), (1 / 30, "residual 1/30")):
+    pp = ox.PostProcessing(residual, 0.0, background_variance_factor=2.0)
+    ax.loglog(t_grid, [float(ox.snr(electrons, detector, t, frame_time_s=100.0, post_processing=pp)[0]) for t in t_grid], label=label)
+ceiling = float(electrons.planet[0]) / (float(electrons.star_leakage[0]) / 30)
+ax.axhline(ceiling, color="0.5", linestyle=":", label="ceiling")
+ax.set_xlabel("Exposure time [s]")
+ax.set_ylabel("Signal-to-noise ratio")
+ax.legend(frameon=False, loc="lower right", fontsize=8)
+plt.show()
+```
 
 `optixstuff.exposure_time` returns `optixstuff.ExposureTime(time_s, valid)`. The time is continuous;
 round it to whole frames with `optixstuff.frames_for_time`. A target that no
