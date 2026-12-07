@@ -122,7 +122,8 @@ print(scene_leinert.local_zodi)
 
 The aperture record holds the uniform-sky response once and reads the radiance at each time, so a
 year of observations costs one record. The local-zodi rate in the aperture around the planet, at
-49 times spread through one year:
+49 times spread through one year. The detector reads one trial (one planet at one time), so
+`per_trial` maps it over the read with `jax.vmap`:
 
 ```{code-cell} ipython3
 response = cp.aperture_response(
@@ -138,7 +139,18 @@ times_d = jnp.linspace(0.0, 365.25, 49)
 def zodi_rate(the_scene):
     record = cp.aperture_record(the_scene, observatory, exposure, response, sampling=sampling)
     rates = cp.scene_aperture_rates(record, the_scene, times_d)
-    return np.asarray(detector.electrons(rates).local_zodi)[0, 0]
+    return np.asarray(per_trial(detector.electrons, rates).local_zodi)[0, 0]
+
+
+def per_trial(consumer, rates):
+    """Apply a one-trial consumer to every planet and time of a scene read."""
+    batch = rates.batch_shape
+
+    def axes(axis):
+        return jax.tree.map(lambda x: axis if jnp.shape(x)[-2:] == batch else None, rates)
+
+    over_times = jax.vmap(consumer, in_axes=(axes(-1),), out_axes=-1)
+    return jax.vmap(over_times, in_axes=(axes(-2),), out_axes=-2)(rates)
 
 
 leinert = zodi_rate(scene_leinert)

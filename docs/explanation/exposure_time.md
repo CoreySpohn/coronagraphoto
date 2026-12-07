@@ -380,9 +380,12 @@ times = by_time(easts, norths, contrasts, observation_times_d)
 `scene_aperture_rates(record, scene, time_d)` is that read mapped over every
 planet of a scene and every time in `time_d`, with the positions and planet photon flux densities
 taken from the scene at the record's wavelength nodes. Its `Rates` fields have
-shape `(W, Q, K, T)`, so `optixstuff.exposure_time(rates, detector, 7.0,
-frame_time_s=100.0, post_processing=...)` returns one time per band, planet and time; a planet with
-`scene.valid` False reads zero and its time is invalid.
+shape `(W, Q, K, T)` and its status word `(K, T)`, one per trial, as a `jax.vmap`
+output. The detector and `optixstuff.exposure_time` read one trial, so map them
+over the planet and time axes (the
+[scene how-to](../how-to/exposure_times_for_a_scene.md) does this) for one time
+per band, planet and time; a planet with `scene.valid` False reads zero and its
+time is invalid.
 
 ## What the tables do not hold
 

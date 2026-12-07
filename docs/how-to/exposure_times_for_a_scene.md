@@ -143,18 +143,40 @@ plt.show()
 
 {func}`coronagraphoto.scene_aperture_rates` reads the planets of a scene at an array of times,
 taking each planet's position and flux from the scene. The fields of the result have shape `(W, Q, K, T)`:
-bands, wavelength nodes, planets and times. The detector's quantum efficiency and survival fraction then turn photons into electrons and integrate the nodes, and
+bands, wavelength nodes, planets and times. Each planet at each time is one trial with its own
+status word, so `Rates.status` has shape `(K, T)`. The detector and the calculator read one trial at
+a time, so `per_trial` maps them over the last two axes with `jax.vmap`. The detector's quantum
+efficiency and survival fraction turn photons into electrons and integrate the nodes, and
 {func}`optixstuff.exposure_time` turns the electrons into one time per band, planet and day.
 
 ```{code-cell} ipython3
 times_d = jnp.linspace(0.0, 365.25, 49)
 post_processing = ox.PostProcessing(1 / 30, 0.0, background_variance_factor=2.0)
 
+
+def per_trial(consumer, rates):
+    """Apply a one-trial consumer to every planet and time of a scene read."""
+    batch = rates.batch_shape
+
+    def axes(axis):
+        return jax.tree.map(lambda x: axis if jnp.shape(x)[-2:] == batch else None, rates)
+
+    over_times = jax.vmap(consumer, in_axes=(axes(-1),), out_axes=-1)
+    return jax.vmap(over_times, in_axes=(axes(-2),), out_axes=-2)(rates)
+
+
+def solve(trial):
+    return ox.exposure_time(
+        detector.electrons(trial),
+        detector,
+        7.0,
+        frame_time_s=100.0,
+        post_processing=post_processing,
+    )
+
+
 rates = cp.scene_aperture_rates(record, scene, times_d)
-electrons = detector.electrons(rates)
-result = ox.exposure_time(
-    electrons, detector, 7.0, frame_time_s=100.0, post_processing=post_processing
-)
+result = per_trial(solve, rates)
 print("photon rates (W, Q, K, T):", rates.planet.shape)
 print("exposure times (W, K, T): ", result.time_s.shape)
 ```
@@ -228,14 +250,7 @@ planet's contrast. A function from a time to an exposure time, jitted:
 ```{code-cell} ipython3
 @jax.jit
 def time_to_snr(times_d):
-    rates = cp.scene_aperture_rates(record, scene, times_d)
-    return ox.exposure_time(
-        detector.electrons(rates),
-        detector,
-        7.0,
-        frame_time_s=100.0,
-        post_processing=post_processing,
-    )
+    return per_trial(solve, cp.scene_aperture_rates(record, scene, times_d))
 
 again = time_to_snr(times_d)
 print("same as the eager read:", bool(np.allclose(np.asarray(again.time_s), np.asarray(result.time_s), equal_nan=True)))
