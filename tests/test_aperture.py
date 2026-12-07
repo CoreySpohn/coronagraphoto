@@ -830,29 +830,26 @@ def test_scene_route_is_a_vmap_of_the_read_and_feeds_the_calculator(plateau):
     batch = rates.batch_shape
     assert batch == (2, 3)
 
-    def trial(k, t):
-        """One trial of the batched record, as the calculator reads it."""
+    def axes(axis):
+        """Map the batched fields, which end in the (K, T) trial axes."""
         return jax.tree.map(
-            lambda x: x[..., k, t] if jnp.shape(x)[-2:] == batch else x, rates
+            lambda x: axis if jnp.shape(x)[-2:] == batch else None, rates
         )
 
-    times_s, valids = [], []
-    for k in range(batch[0]):
-        for t in range(batch[1]):
-            one = ox.exposure_time(
-                trial(k, t),
-                _sel(observatory).detector,
-                7.0,
-                frame_time_s=100.0,
-                post_processing=_NO_RESIDUAL,
-            )
-            times_s.append(one.time_s)
-            valids.append(one.valid)
-    solved = ox.ExposureTime(
-        jnp.stack(times_s, -1).reshape(-1, *batch),
-        jnp.stack(valids, -1).reshape(-1, *batch),
-        rates.status,
+    def solve(trial):
+        return ox.exposure_time(
+            trial,
+            _sel(observatory).detector,
+            7.0,
+            frame_time_s=100.0,
+            post_processing=_NO_RESIDUAL,
+        )
+
+    over_times = jax.vmap(solve, in_axes=(axes(-1),), out_axes=-1)
+    solved = eqx.filter_jit(jax.vmap(over_times, in_axes=(axes(-2),), out_axes=-2))(
+        rates
     )
+    assert solved.status.shape == batch
     assert solved.time_s.shape == solved.valid.shape == (1, 2, 3)
     assert np.all(np.asarray(solved.valid[:, 0])) and not solved.valid[:, 1].any()
     assert np.all(np.isnan(np.asarray(solved.time_s[:, 1])))
