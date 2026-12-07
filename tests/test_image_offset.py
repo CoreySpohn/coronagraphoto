@@ -21,7 +21,7 @@ from conftest import (
 )
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
-from optixstuff import AbstractSpeckleField, ConstantThroughput
+from optixstuff import AbstractSpeckleField, ConstantThroughput, SpeckleRealization
 from optixstuff.grids import Image, Measure
 from optixstuff.spectral import Band, Quadrature
 from skyscapes import PrecomputedZodi
@@ -195,7 +195,7 @@ class _Speckle(AbstractSpeckleField):
 
     def realize(self, *, wavelength_nm, elapsed_s=0.0):
         """The same cell integrals at every node and time."""
-        return Image(
+        image = Image(
             self.data,
             self.grid,
             (),
@@ -203,6 +203,7 @@ class _Speckle(AbstractSpeckleField):
             "stellar_flux_fraction",
             "linear",
         )
+        return SpeckleRealization(image, 0)
 
 
 def _full_render(path):

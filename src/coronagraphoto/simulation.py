@@ -22,8 +22,10 @@ A roll changes the position angle of detector +y, north through east.
 """
 
 from collections.abc import Sequence
+from typing import Literal
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.epoch import Epoch
@@ -38,6 +40,7 @@ from optixstuff import (
     Pointing,
     Rates,
     SpectralSampling,
+    status_ok,
 )
 from optixstuff.coronagraph import (
     AbstractCoronagraph,
@@ -608,9 +611,15 @@ def photon_rates(
             sets the tolerance of the detector's negative-rate floor, can be
             higher than the default's. :func:`observe` has no such option.
 
+    ``Rates.status`` is the bitwise or of the speckle field's word at every
+    node (``NO_LINEAR_BOUND`` for a linear field with no remainder bound) and
+    NONFINITE for a node outside every declared band. No pixel is changed
+    because of a bit; a consumer that drops the word applies its own
+    ``unverified`` policy.
+
     Returns:
         The photon integrands in photons/s/nm/pixel, with the ``supported``
-        and ``static_supported`` flags of shape (W, ny, nx).
+        and ``static_supported`` flags of shape (W, ny, nx) and the status word.
 
     Raises:
         NotImplementedError: The exposure has an explicit pointing offset, or a
@@ -657,8 +666,15 @@ def expected(
 
     ``supported`` of shape (W, ny, nx) is False where any node of the band
     reads beyond a product's data (see :func:`photon_rates`); the band-integrated
-    planet, star leakage, local zodi and exozodi are zero there.
-    ``static_supported`` is the same flag without the speckle field.
+    planet, star leakage, local zodi and exozodi are zero there before the
+    detector frame; an installed inter-pixel coupling can then move light into
+    such a pixel from a supported neighbour. ``static_supported`` is the same
+    flag without the speckle field.
+
+    The electrons leave through ``SelectedInstrument.detector_frame``: an
+    installed pixel response and pixel records act on them, and the record is
+    tagged as the detector frame. ``Rates.status`` merges the speckle word as
+    in :func:`photon_rates`, the detector's yield and the frame's words.
 
     Field sources and galaxies are placed as seen from ``observatory.observer``
     (see :func:`photon_rates`). The coverage check of the observer's trajectory
@@ -708,6 +724,7 @@ def observe(
     exposure: Exposure,
     *,
     sampling: SpectralSampling,
+    unverified: Literal["reject", "allow"] = "reject",
 ) -> ExposureData:
     """Draw one detector observation and retain its exposure.
 
@@ -715,10 +732,19 @@ def observe(
     ``exposure.plan``, which is required. Plan fields are scalar or (W,), with W
     matching the band axis. Detector noise is drawn once after combining all
     source terms. The roll lives on ``data.exposure.pointing``, not on the
-    image grid. The variance and flags are absent and every pixel is marked
-    valid. ``built_at`` records the producer, its version, the detector class
-    and the sampling's ``layout`` stamp, so two observations built from one
-    sampling stack.
+    image grid. The variance and flags are absent, and every pixel is marked
+    valid when the status word is admitted (below). ``built_at`` records the
+    producer, its version, the detector class and the sampling's ``layout``
+    stamp, so two observations built from one sampling stack.
+
+    An image drops the status word of the expected rates, so the policy is
+    applied here (``optixstuff.status_ok``). Where the word is not admitted,
+    every pixel is marked invalid and the image is NaN; the detector draws such
+    a trial from zero rates, so a fatal render cannot raise in the draw. The
+    image is always floating: an integer draw is returned in the rates' dtype.
+    A fatal bit is never admitted. Under ``unverified="allow"`` a word holding
+    only unverified bits (``optixstuff.UNVERIFIED_BITS``) is drawn as usual
+    and ``built_at`` records ``unverified="allow"``.
 
     Args:
         key: JAX PRNG key for the detector noise draw.
@@ -726,6 +752,8 @@ def observe(
         observatory: The observatory to render with, including its detector.
         exposure: The commanded event, with the required frame plan.
         sampling: The wavelength rule built for this event.
+        unverified: ``"reject"`` (default) or ``"allow"``, keyword-only and
+            static.
 
     Returns:
         The measured electrons, with axes (band, y, x), and their exposure.
@@ -736,10 +764,13 @@ def observe(
             the sampling bands, the instrument is not named in the
             observatory, or the scene has field sources or galaxies and the
             observatory states no observer or one whose trajectory misses the
-            event time.
+            event time, or ``unverified`` is neither ``"reject"`` nor
+            ``"allow"``.
         hwoutils.provenance.StampMismatchError: The sampling was built for other
             hardware.
     """
+    # Refuse an unknown policy before the render.
+    status_ok(0, unverified=unverified)
     _require_on_axis(exposure)
     if exposure.plan is None:
         raise ValueError("observe needs an exposure built with a FramePlan")
@@ -751,7 +782,21 @@ def observe(
         sampling,
         static_beyond_speckle=False,
     )
-    electrons = _draw(sel.detector, key, rates, exposure.plan)
+    admitted = status_ok(rates.status, unverified=unverified)
+    # A refused trial is drawn from zero rates, so a NaN or negative rate of a
+    # fatal render cannot trip the detector's checks before it is masked.
+    drawn = jax.tree.map(
+        lambda x: (
+            jnp.where(admitted, x, jnp.zeros((), x.dtype))
+            if eqx.is_inexact_array(x)
+            else x
+        ),
+        rates,
+    )
+    electrons = _draw(sel.detector, key, drawn, exposure.plan)
+    if not jnp.issubdtype(electrons.dtype, jnp.floating):
+        electrons = electrons.astype(rates.planet.dtype)
+    electrons = jnp.where(admitted, electrons, electrons.dtype.type(jnp.nan))
     image = Image(
         electrons,
         _detector_grid(sel, None),
@@ -759,12 +804,15 @@ def observe(
         Measure.integral(),
         "electrons",
     )
+    policy = {"unverified": "allow"} if unverified == "allow" else {}
     built_at = merge_stamps(
         build_stamps(
             producer="coronagraphoto.observe",
             producer_version=__version__,
             detector=type(sel.detector).__name__,
+            **policy,
         ),
         quadrature_facts(sampling.quadrature, values=True),
     )
-    return ExposureData(image, exposure, built_at=built_at)
+    valid = jnp.broadcast_to(admitted, electrons.shape)
+    return ExposureData(image, exposure, valid=valid, built_at=built_at)

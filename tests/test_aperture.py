@@ -43,6 +43,7 @@ from optixstuff import (
     Detector,
     FramePlan,
     SimplePupil,
+    SpeckleRealization,
 )
 from optixstuff.apertures import DEFAULT_APERTURE_RULE, Circular, HalfMaximum
 from optixstuff.grids import Frame, Image, Measure, PixelGrid, SkyOrientation
@@ -826,12 +827,31 @@ def test_scene_route_is_a_vmap_of_the_read_and_feeds_the_calculator(plateau):
         np.testing.assert_array_equal(rates.n_pix[:, 0, t], single.n_pix)
     for field in (rates.planet, rates.star_leakage, rates.n_pix, rates.exozodi):
         assert np.all(np.asarray(field[..., 1, :]) == 0.0)
-    solved = ox.exposure_time(
-        rates,
-        _sel(observatory).detector,
-        7.0,
-        frame_time_s=100.0,
-        post_processing=_NO_RESIDUAL,
+    batch = rates.batch_shape
+    assert batch == (2, 3)
+
+    def trial(k, t):
+        """One trial of the batched record, as the calculator reads it."""
+        return jax.tree.map(
+            lambda x: x[..., k, t] if jnp.shape(x)[-2:] == batch else x, rates
+        )
+
+    times_s, valids = [], []
+    for k in range(batch[0]):
+        for t in range(batch[1]):
+            one = ox.exposure_time(
+                trial(k, t),
+                _sel(observatory).detector,
+                7.0,
+                frame_time_s=100.0,
+                post_processing=_NO_RESIDUAL,
+            )
+            times_s.append(one.time_s)
+            valids.append(one.valid)
+    solved = ox.ExposureTime(
+        jnp.stack(times_s, -1).reshape(-1, *batch),
+        jnp.stack(valids, -1).reshape(-1, *batch),
+        rates.status,
     )
     assert solved.time_s.shape == solved.valid.shape == (1, 2, 3)
     assert np.all(np.asarray(solved.valid[:, 0])) and not solved.valid[:, 1].any()
@@ -1470,13 +1490,14 @@ class _CentralField(ox.AbstractSpeckleField):
 
     def realize(self, *, wavelength_nm, elapsed_s=0.0):
         """Ten times the static floor in every cell."""
-        return Image(
+        image = Image(
             jnp.full(self.grid.shape, 1e-8 * self.grid.pixel_area),
             self.grid,
             (),
             Measure.integral(),
             "stellar_flux_fraction",
         )
+        return SpeckleRealization(image, 0)
 
 
 def test_aperture_beyond_the_field_reads_zero_inside_the_static_table():

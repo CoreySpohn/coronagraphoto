@@ -17,6 +17,7 @@ from hwoutils.numerics import COARSEST
 from hwoutils.precision import PrecisionError, like, precision_of
 from hwoutils.provenance import warn_unverified
 from optixstuff import (
+    NONFINITE,
     Rates,
 )
 from optixstuff.coronagraph import (
@@ -142,12 +143,14 @@ def _node_rates(
     galaxy, with its centre ``galaxy_centres``, or None), ``diameter`` (stellar
     angular diameter in arcsec) and ``node_star``, the star the disk is
     rendered against. Returns the
-    component images and two booleans (ny, nx) of detector pixels covered at
+    component images, two booleans (ny, nx) of detector pixels covered at
     this node: the static coverage, the AND of ``coverage`` over every
     coronagraph product the render reads, each with the reach of the read
     ``resample`` performs, and the coverage of the speckle field's grid (all
-    True without a field). Nothing is reflected or extrapolated, so the light
-    at an uncovered pixel is not modeled; the caller zeroes it.
+    True without a field), and the int32 status word of the speckle
+    realization at this node (zero without a field). Nothing is reflected or
+    extrapolated, so the light at an uncovered pixel is not modeled; the
+    caller zeroes it.
 
     With ``defer_scenes`` the disk and the galaxies are not passed through the
     scene operator here. Their node flux, times the node gain, is returned as
@@ -187,6 +190,7 @@ def _node_rates(
     )
     leakage = stellar.data
     speckle_covered = jnp.ones(grid.shape, bool)
+    word = jnp.zeros((), jnp.int32)
     supported = coverage(
         products.stellar_grid,
         detector_pixels(products.stellar_grid),
@@ -203,9 +207,11 @@ def _node_rates(
         # epoch. Its coverage is kept apart from the static products'. The
         # excess is signed (coherent interference can lower the floor); only
         # the total leakage is clipped at zero below.
-        excess = speckle.realize(
+        realization = speckle.realize(
             wavelength_nm=wavelength_nm, elapsed_s=speckle.elapsed_s(speckle_time_d)
         )
+        excess = realization.image
+        word = realization.status
         leakage = leakage + onto_detector(excess)
         speckle_covered = coverage(
             replace(excess.grid.to_arcsec(wavelength_nm), orientation=grid.orientation),
@@ -357,7 +363,7 @@ def _node_rates(
     )
     if deferred:
         components["scenes"] = deferred
-    return components, supported, speckle_covered
+    return components, supported, speckle_covered, word
 
 
 def _routed_children(coro, quadrature):
@@ -509,8 +515,9 @@ def _node_function(
     ``w`` is the traced node wavelength and ``(i, j)`` its band and node index
     in the sampling's quadrature. The sources are read once, on the sampling's
     quadrature and resolution, and each node takes its row. Works for any model
-    count; the result is ``(components, static, speckle)``, the static and
-    speckle coverage of :func:`_node_rates`.
+    count; the result is ``(components, static, speckle, word)``, the static
+    and speckle coverage and the speckle status word of :func:`_node_rates`. A
+    node outside every declared band adds NONFINITE to its word.
 
     A band-averaged product's planet source images are read once per observing
     band at its centre and passed into the checkpoint. Each node weights them
@@ -626,12 +633,15 @@ def _node_function(
     def node(w, i, j):
         covering = _covering_models(models, w, jnp)
         covered = jnp.any(covering)
-        rates, static, speckle = jax.lax.switch(jnp.argmax(covering), branches, w, i, j)
+        rates, static, speckle, word = jax.lax.switch(
+            jnp.argmax(covering), branches, w, i, j
+        )
         # A node outside every declared band has no performance model.
         return (
             jax.tree.map(lambda x: jnp.where(covered, x, x.dtype.type(jnp.nan)), rates),
             static,
             speckle,
+            word | jnp.where(covered, 0, NONFINITE).astype(jnp.int32),
         )
 
     return remat(node)
@@ -731,8 +741,9 @@ def _render(
 ):
     """Render every node of one observation as a single traced program.
 
-    Returns the component images and the (W, ny, nx) static and speckle
-    support, which :func:`_run` wraps in the Rates record. The product terms
+    Returns the component images, the (W, ny, nx) static and speckle
+    support, and the trial status word, the bitwise or of every node's speckle
+    word, which :func:`_run` wraps in the Rates record. The product terms
     are zeroed where the strict support (both) is False, or only where the
     static support is False when ``static_beyond_speckle``. Without
     ``companions_and_field`` the planets, field point sources and field
@@ -836,7 +847,7 @@ def _render(
                 return node(w, i, j)
             return node(w, i, j, samples[i])
 
-        values, static, speckle = jax.lax.map(
+        values, static, speckle, words = jax.lax.map(
             mapped,
             (quadrature.nodes_nm[bands, nodes], bands, nodes),
         )
@@ -849,7 +860,8 @@ def _render(
             for c in (static, speckle)
         )
         kept = static if static_beyond_speckle else static & speckle
-        return _zero_unsupported(values, kept[:, None]), static, speckle
+        status = jnp.bitwise_or.reduce(words)
+        return _zero_unsupported(values, kept[:, None]), static, speckle, status
 
     # Stream each band with its accumulated rate, shared PSFs and one node image.
     def render_band(i):
@@ -858,12 +870,15 @@ def _render(
 
         def read_node(node_and_weight):
             w, weight, j = node_and_weight
-            components, static_node, speckle_node = band_node(w, i, j)
+            components, static_node, speckle_node, word_node = band_node(w, i, j)
             components = dict(components)
             scenes = components.pop("scenes", {})
             single = Quadrature(row.bands, w[None, None], weight[None, None])
             photons = Rates(
-                single, "photon", **jax.tree.map(lambda x: x[None, None], components)
+                single,
+                "photon",
+                status=word_node,
+                **jax.tree.map(lambda x: x[None, None], components),
             )
             electrons = sel.detector.electrons(photons)
             values = {name: getattr(electrons, name)[0] for name in components}
@@ -874,6 +889,7 @@ def _render(
                     Rates(
                         single,
                         "photon",
+                        status=word_node,
                         **{k: image.data[None, None] for k, image in scenes.items()},
                     )
                 )
@@ -881,15 +897,22 @@ def _render(
                     k: replace(image, data=getattr(yielded, k)[0])
                     for k, image in scenes.items()
                 }
-            return values, static_node, speckle_node
+                return (
+                    values,
+                    static_node,
+                    speckle_node,
+                    electrons.status | yielded.status,
+                )
+            return values, static_node, speckle_node, electrons.status
 
         def step(carry, node_and_weight):
-            total, static, speckle = carry
-            values, static_node, speckle_node = read_node(node_and_weight)
+            total, static, speckle, word = carry
+            values, static_node, speckle_node, word_node = read_node(node_and_weight)
             return (
                 jax.tree.map(lambda a, b: a + b, total, values),
                 static & static_node,
                 speckle & speckle_node,
+                word | word_node,
             ), None
 
         real = _real_counts(quadrature)[i]
@@ -897,15 +920,16 @@ def _render(
         # The detector result sets each carry's dtype. Keep every node in the
         # same scan so the reduction order and checkpointing stay the same.
         first = jax.tree.map(lambda x: x[0], xs)
-        template, _, _ = (
+        template, _, _, _ = (
             read_node(first)
             if jax.config.jax_disable_jit
             else jax.eval_shape(read_node, first)
         )
         initial = jax.tree.map(lambda x: jnp.zeros(x.shape, x.dtype), template)
         everywhere = jnp.ones(grid.shape, bool)
-        total, static, speckle = jax.lax.scan(
-            step, (initial, everywhere, everywhere), xs
+        clean = jnp.zeros((), jnp.int32)
+        total, static, speckle, status = jax.lax.scan(
+            step, (initial, everywhere, everywhere, clean), xs
         )[0]
         if fold:
             total = _apply_scene_operator(
@@ -916,13 +940,14 @@ def _render(
                 shift_pix,
             )
         kept = static if static_beyond_speckle else static & speckle
-        return _zero_unsupported(total, kept), static, speckle
+        return _zero_unsupported(total, kept), static, speckle, status
 
     rows = [render_band(i) for i in range(len(quadrature.bands))]
     return (
         jax.tree.map(lambda *x: jnp.stack(x), *(row[0] for row in rows)),
         jnp.stack([row[1] for row in rows]),
         jnp.stack([row[2] for row in rows]),
+        jnp.bitwise_or.reduce(jnp.stack([row[3] for row in rows])),
     )
 
 
@@ -952,10 +977,14 @@ def _run(
 
     The record always carries both flags: ``supported`` is the static support
     AND the speckle field's, and ``static_supported`` the static support alone
-    (the two are equal without a field).
+    (the two are equal without a field). Its status word merges the speckle
+    realization's words, a node outside every declared band (NONFINITE), and
+    for electrons the detector's yield. Electron rates leave through
+    ``sel.detector_frame``, which applies any installed pixel records and pixel
+    response, merges their words and tags the record as the detector frame.
     """
     quadrature = sampling.quadrature
-    values, static, speckle = _render(
+    values, static, speckle, status = _render(
         scene,
         sel,
         observer,
@@ -976,13 +1005,15 @@ def _run(
     axis, carrier = (
         (quadrature, "photon") if kind == "photons" else (quadrature.bands, "electron")
     )
-    return Rates(
+    rates = Rates(
         axis,
         carrier,
         supported=static & speckle,
         static_supported=static,
+        status=status,
         **values,
     )
+    return rates if kind == "photons" else sel.detector_frame(rates)
 
 
 def _refuse_numpy_leaves(scene):

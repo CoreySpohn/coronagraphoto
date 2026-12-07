@@ -13,6 +13,7 @@ import warnings
 from dataclasses import replace
 from pathlib import Path
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -28,7 +29,7 @@ from conftest import (
     with_zodi,
 )
 from hwoutils.testing import PeakUlps, stored_reference, ulps
-from optixstuff import MultiBandCoronagraph
+from optixstuff import HEAD_ACCURACY, MultiBandCoronagraph
 from optixstuff.coronagraph import SceneRender
 from optixstuff.grids import Frame, Image, Measure, PixelGrid
 from optixstuff.spectral import Band
@@ -296,6 +297,30 @@ def test_wavelength_independent_operator_folds_the_band(
         error = np.max(np.abs(images[name] - reference[name]))
         print(f"{name} max |difference| / peak = {error / peak:.3e}")
         assert error <= tolerance * peak, name
+
+
+@pytest.mark.medium(reason="one 256 by 256 render of twelve nodes")
+def test_folded_disk_keeps_the_detector_word(tmp_path, monkeypatch, operator_calls):
+    """Fails if the yield of the folded disk flux drops its status word.
+
+    The disk flux of a folded band is converted by the detector apart from
+    the node images. A detector double adds HEAD_ACCURACY only to a record
+    with no star leakage, which is that conversion, so the bit reaches
+    ``expected`` only if the fold keeps the word. The band folds once. Exact.
+    """
+    scene, path, exposure, sampling = band_scene_problem(tmp_path)
+    detector = type(path.instruments[0].detector)
+    real = detector.electrons
+
+    def flagged(self, rates):
+        out = real(self, rates)
+        flag = HEAD_ACCURACY if jnp.ndim(rates.star_leakage) == 0 else 0
+        return eqx.tree_at(lambda r: r.status, out, out.status | flag)
+
+    monkeypatch.setattr(detector, "electrons", flagged)
+    rates = cp.expected(scene, path, exposure, sampling=sampling)
+    assert len(operator_calls) == 1
+    assert int(rates.status) == HEAD_ACCURACY
 
 
 @pytest.mark.medium(reason="three 256 by 256 renders of twelve nodes")

@@ -241,6 +241,11 @@ class ApertureRecord(eqx.Module):
         built_at: Build facts: the response's and the sampling's stamps under
             the prefixes ``response`` and ``sampling``, and the producer.
             Facts of the hardware and layout, shared by a stack of records.
+        status: The int32 status word of the render the record was built
+            from (the speckle field's word at every node, as in
+            :func:`coronagraphoto.photon_rates`), zero by default. Every read
+            carries it in ``Rates.status``; a stack of records holds one word
+            per record.
     """
 
     sampling: SpectralSampling
@@ -264,6 +269,9 @@ class ApertureRecord(eqx.Module):
     reads: tuple[str, ...] = eqx.field(static=True)
     _separation_limit_words: Array | None = None
     built_at: Stamps = eqx.field(static=True, default=(), kw_only=True)
+    status: Array = eqx.field(
+        default=0, converter=lambda x: jnp.asarray(x, jnp.int32), kw_only=True
+    )
 
     @property
     def quadrature(self) -> Quadrature:
@@ -1140,6 +1148,7 @@ def aperture_record(
         scene.epoch,
         reads,
         _separation_limit_words=response._separation_limit_words,
+        status=images.status,
         built_at=built_at,
     )
 
@@ -1532,6 +1541,7 @@ def aperture_rates(
             n_pix=zero(n_pix[moment]),
             variance=variance,
             supported=supported,
+            status=record.status,
         )
 
     return rates(0, rates(1))

@@ -28,7 +28,7 @@ import pytest
 from conftest import make_path, make_system, with_zodi
 from hwoutils.epoch import Epoch
 from hwoutils.testing import PeakUlps, stored_reference
-from optixstuff import AbstractSpeckleField, FramePlan
+from optixstuff import AbstractSpeckleField, FramePlan, SpeckleRealization
 from optixstuff.grids import Frame, Image, Measure, PixelGrid
 from optixstuff.spectral import Band
 from orbix.observatory import GeocentricObserver
@@ -80,7 +80,7 @@ class _Patch(AbstractSpeckleField):
 
     def realize(self, *, wavelength_nm, elapsed_s=0.0):
         """The same cell integrals at every node and time."""
-        return Image(
+        image = Image(
             self.data,
             self.grid,
             (),
@@ -88,6 +88,7 @@ class _Patch(AbstractSpeckleField):
             "stellar_flux_fraction",
             "linear",
         )
+        return SpeckleRealization(image, 0)
 
 
 def _rich_problem():

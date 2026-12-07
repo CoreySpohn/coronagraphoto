@@ -6,6 +6,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+import optixstuff as ox
 import pytest
 from conftest import (
     centroid,
@@ -18,7 +19,9 @@ from hwoutils.constants import s2d
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
 from hwoutils.precision import PrecisionError
-from optixstuff import AbstractSpeckleField, FramePlan
+from hwoutils.provenance import stamp_value
+from hwoutils.testing import ulps
+from optixstuff import AbstractSpeckleField, FramePlan, SpeckleRealization
 from optixstuff.grids import (
     Frame,
     Image,
@@ -56,13 +59,8 @@ class Halo(AbstractSpeckleField):
             .at[5, 6]
             .set(64e-10 * (self.level + jnp.cos(elapsed_s * s2d)))
         )
-        return Image(
-            data,
-            self.grid,
-            (),
-            Measure.integral(),
-            "stellar_flux_fraction",
-        )
+        image = Image(data, self.grid, (), Measure.integral(), "stellar_flux_fraction")
+        return SpeckleRealization(image, 0)
 
 
 @pytest.mark.float64_only(reason="speckle clock rebasing at nonzero epoch_d")
@@ -275,14 +273,16 @@ class Patch(AbstractSpeckleField):
     data: jax.Array
     epoch: Epoch = eqx.field(static=True, default=Epoch(2451545.0))
     epoch_d: float = eqx.field(static=True, converter=float, default=0.0)
+    # A leaf, so a flagged patch reuses the clean patch's compiled render.
+    word: jax.Array = eqx.field(default=0, converter=jnp.int32, kw_only=True)
 
     def spectral_breaks_nm(self):
         """The excess is achromatic."""
         return np.empty(0)
 
     def realize(self, *, wavelength_nm, elapsed_s=0.0):
-        """The same cell integrals at every node and time."""
-        return Image(
+        """The same cell integrals at every node and time, with ``word``."""
+        image = Image(
             self.data,
             self.grid,
             (),
@@ -290,6 +290,7 @@ class Patch(AbstractSpeckleField):
             "stellar_flux_fraction",
             self.reconstruction,
         )
+        return SpeckleRealization(image, self.word)
 
 
 _FRAME = Frame(550.0, 6.0, "circumscribed")
@@ -562,8 +563,10 @@ class MaskedPatch(Patch):
 
     def realize(self, *, wavelength_nm, elapsed_s=0.0):
         """The Patch values where the mask holds, exactly 0.0 elsewhere."""
-        image = super().realize(wavelength_nm=wavelength_nm, elapsed_s=elapsed_s)
-        return replace(image, data=jnp.where(self.mask, image.data, 0.0))
+        realization = super().realize(wavelength_nm=wavelength_nm, elapsed_s=elapsed_s)
+        image = realization.image
+        image = replace(image, data=jnp.where(self.mask, image.data, 0.0))
+        return SpeckleRealization(image, realization.status)
 
 
 def test_masked_field_support_ends_at_its_data():
@@ -644,8 +647,10 @@ class ChromaticRamp(Patch):
 
     def realize(self, *, wavelength_nm, elapsed_s=0.0):
         """Return the chromatic cell integrals in the field's own frame."""
-        image = super().realize(wavelength_nm=wavelength_nm, elapsed_s=elapsed_s)
-        return replace(image, data=image.data * wavelength_nm / 600.0)
+        realization = super().realize(wavelength_nm=wavelength_nm, elapsed_s=elapsed_s)
+        image = realization.image
+        image = replace(image, data=image.data * wavelength_nm / 600.0)
+        return SpeckleRealization(image, realization.status)
 
 
 def test_band_product_preserves_node_wavelength_for_speckles(gaussian_observation):
@@ -721,3 +726,160 @@ def test_a_field_on_another_epoch_is_refused_in_x32_with_its_owner_and_remedy(
         rtol=4 * np.finfo(float).eps,
         atol=0,
     )
+
+
+def _without_word(rates):
+    """The record with its word cleared, to compare everything else bitwise."""
+    return eqx.tree_at(lambda r: r.status, rates, jnp.int32(0))
+
+
+def test_expected_merges_speckle_word():
+    """Fails if the renderer drops, alters or acts on the speckle word.
+
+    A field reporting NO_LINEAR_BOUND, or NONFINITE, gives that word in
+    ``Rates.status`` of ``expected`` and of ``photon_rates``; every rate and
+    flag equals the word-0 render bit for bit, so no pixel changes because of
+    a bit. ``expected`` is in the detector frame. Exact.
+    """
+    scene, path, exposure, sampling = _setup(4.0)
+    field = _patch(32, 0.25, "linear")
+    read = eqx.filter_jit(cp.expected)
+    clean = read(scene, _with(path, field), exposure, sampling=sampling)
+    assert int(clean.status) == 0 and clean.frame == "detector"
+    for word in (ox.NO_LINEAR_BOUND, ox.NONFINITE):
+        flagged_path = _with(path, replace(field, word=word))
+        flagged = read(scene, flagged_path, exposure, sampling=sampling)
+        assert int(flagged.status) == word
+        for a, b in zip(
+            jax.tree.leaves(_without_word(flagged)), jax.tree.leaves(clean), strict=True
+        ):
+            assert np.asarray(a).tobytes() == np.asarray(b).tobytes()
+    photons = cp.photon_rates(scene, flagged_path, exposure, sampling=sampling)
+    assert int(photons.status) == ox.NONFINITE
+
+
+class NodeWordPatch(Patch):
+    """A Patch reporting OUT_OF_LINEAR_RANGE below 550 nm, else NO_LINEAR_BOUND."""
+
+    def realize(self, *, wavelength_nm, elapsed_s=0.0):
+        """The Patch's cell integrals with a word set by the node wavelength."""
+        image = super().realize(wavelength_nm=wavelength_nm, elapsed_s=elapsed_s)
+        word = jnp.where(
+            wavelength_nm < 550.0, ox.OUT_OF_LINEAR_RANGE, ox.NO_LINEAR_BOUND
+        )
+        return SpeckleRealization(image.image, word)
+
+
+def test_every_node_word_reaches_the_record():
+    """Fails if a reader keeps one node's word instead of the or over nodes.
+
+    The two nodes of the band straddle 550 nm and their realizations report
+    disjoint bits, so both readers (the mapped photon route and the scanned
+    detector route) give their bitwise or. Exact.
+    """
+    scene, path, exposure, sampling = _setup(4.0)
+    nodes = np.asarray(sampling.quadrature.nodes_nm)
+    assert nodes.min() < 550.0 < nodes.max()
+    field = _patch(32, 0.25, "linear")
+    flagged = _with(path, NodeWordPatch(field.grid, field.reconstruction, field.data))
+    both = ox.OUT_OF_LINEAR_RANGE | ox.NO_LINEAR_BOUND
+    for read in (cp.photon_rates, cp.expected):
+        assert int(read(scene, flagged, exposure, sampling=sampling).status) == both
+
+
+def test_aperture_record_carries_the_render_word():
+    """Fails if an aperture record drops the word of the render it was built from.
+
+    A record built with a clean field holds word 0. With a field that reports
+    NO_LINEAR_BOUND the record holds that word, and both moments of a read
+    carry it, so a calculator applying the policy refuses the read. Exact.
+    """
+    scene, path, exposure, sampling = _setup(4.0)
+    response = cp.aperture_response(
+        path.select("imager"),
+        sampling.quadrature,
+        n_separations=3,
+        n_angles=4,
+        max_separation_arcsec=0.04,
+    )
+    field = _patch(32, 0.25, "linear")
+    for word in (0, ox.NO_LINEAR_BOUND):
+        flagged = _with(path, replace(field, word=word))
+        record = cp.aperture_record(
+            scene, flagged, exposure, response, sampling=sampling
+        )
+        assert int(record.status) == word
+        rates = cp.aperture_rates(record, 0.02, 0.0, contrast=1e-10, time_d=0.0)
+        assert int(rates.status) == int(rates.variance.status) == word
+
+
+@pytest.mark.medium(reason="one render and three detector draws, about 6 s cold")
+def test_observe_unverified_policy():
+    """Fails if ``observe`` draws a refused trial or changes an allowed one.
+
+    Under the default reject, a field word of NO_LINEAR_BOUND gives an image
+    that is NaN and invalid at every pixel. Under allow the same trial draws
+    the clean frame for the same key, bit for bit, all valid, and
+    ``built_at`` records the policy; a fatal NONFINITE word is refused under
+    allow too. A misspelled policy raises before the render. Exact.
+    """
+    plan = FramePlan(frame_time_s=10.0, n_frames=3.0)
+    scene, path, exposure, sampling = _setup(4.0, plan=plan)
+    field = _patch(32, 0.25, "linear")
+    key = jax.random.PRNGKey(0)
+
+    def frame(word, **policy):
+        flagged = _with(path, replace(field, word=word))
+        return cp.observe(key, scene, flagged, exposure, sampling=sampling, **policy)
+
+    clean = frame(0)
+    assert np.asarray(clean.valid).all()
+    rejected = frame(ox.NO_LINEAR_BOUND)
+    assert np.isnan(np.asarray(rejected.image.data)).all()
+    assert not np.asarray(rejected.valid).any()
+    allowed = frame(ox.NO_LINEAR_BOUND, unverified="allow")
+    assert allowed.image.data.tobytes() == clean.image.data.tobytes()
+    assert np.asarray(allowed.valid).all()
+    assert ("unverified", stamp_value("allow")) in allowed.built_at
+    assert ("unverified", stamp_value("allow")) not in clean.built_at
+    fatal = frame(ox.NONFINITE, unverified="allow")
+    assert np.isnan(np.asarray(fatal.image.data)).all()
+    assert not np.asarray(fatal.valid).any()
+    with pytest.raises(ValueError, match="unverified"):
+        frame(0, unverified="warn")
+
+
+def test_installed_pixel_response_reaches_expected():
+    """Fails if ``expected`` skips the detector frame and its pixel response.
+
+    With inter-pixel coupling installed on the detector, every component of
+    ``expected`` equals the render without it correlated with the 3 by 3
+    taps (zero beyond the frame), as ``SelectedInstrument.detector_frame``
+    defines it. Exact algebra: nine products and eight sums per pixel, 16
+    roundings at the peak of each component.
+    """
+    scene, path, exposure, sampling = _setup(4.0)
+    taps = np.array([[0.0, 0.05, 0.0], [0.1, 0.7, 0.05], [0.0, 0.1, 0.0]])
+    coupled_path = eqx.tree_at(
+        lambda p: p.instruments[0].detector.pixel_response,
+        path,
+        ox.PixelResponse(ipc_kernel=jnp.asarray(taps)),
+        is_leaf=lambda v: v is None,
+    )
+    plain = cp.expected(scene, path, exposure, sampling=sampling)
+    coupled = cp.expected(scene, coupled_path, exposure, sampling=sampling)
+    assert coupled.frame == "detector"
+    changed = False
+    for name in ("planet", "star_leakage", "local_zodi", "thermal"):
+        image = np.asarray(getattr(plain, name))[0]
+        image = np.broadcast_to(image, coupled.star_leakage.shape[1:])
+        padded = np.pad(image, 1)
+        want = sum(
+            taps[i, j] * padded[i : i + image.shape[0], j : j + image.shape[1]]
+            for i in range(3)
+            for j in range(3)
+        )
+        got = np.asarray(getattr(coupled, name))[0]
+        np.testing.assert_allclose(got, want, rtol=0, atol=ulps(16, np.abs(want).max()))
+        changed |= bool(np.any(got != image))
+    assert changed

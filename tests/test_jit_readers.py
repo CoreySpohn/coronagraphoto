@@ -404,6 +404,50 @@ def test_traced_nodes_select_the_band_model_inside_the_program():
     assert np.all(np.isnan(outside.planet))
 
 
+def test_uncovered_node_sets_nonfinite():
+    """Fails if a node outside every declared band leaves a clean word.
+
+    Its rates are NaN, which no flag marks, so both readers set NONFINITE in
+    ``Rates.status`` on the traced route; nodes inside a band leave the word
+    at zero. ``observe`` of that trial returns a NaN, all-invalid image under
+    either policy instead of raising in the detector draw, and a clean trial
+    is valid everywhere. Exact.
+    """
+    path = _two_child_observatory()
+    scene = make_system(star=FlatStar(jnp.asarray(1e6)), smooth_planet=True)
+    bands = (Band(490.0, 610.0),)
+    quadrature = Quadrature(bands, jnp.array([[495.0, 600.0]]), jnp.array([[1.0, 1.0]]))
+    exposure = _event(bands, roll_deg=10.0)
+    planned = _event(
+        bands, roll_deg=10.0, plan=FramePlan(frame_time_s=10.0, n_frames=3.0)
+    )
+    key = jax.random.PRNGKey(0)
+
+    def words(nodes):
+        sampling = _stamped(_with_nodes(quadrature, nodes), path, scene)
+        rates = tuple(
+            read(scene, path, exposure, sampling=sampling).status
+            for read in (photon_rates, coronagraphoto.expected)
+        )
+        frames = tuple(
+            observe(key, scene, path, planned, sampling=sampling, unverified=policy)
+            for policy in ("reject", "allow")
+        )
+        return rates, frames
+
+    read = eqx.filter_jit(words)
+    clean, clean_frames = read(quadrature.nodes_nm)
+    assert [int(w) for w in clean] == [0, 0]
+    for frame in clean_frames:
+        assert np.asarray(frame.valid).all()
+        assert np.isfinite(np.asarray(frame.image.data)).all()
+    outside, frames = read(jnp.array([[550.0, 600.0]]))
+    assert [int(w) for w in outside] == [ox.NONFINITE] * 2
+    for frame in frames:
+        assert not np.asarray(frame.valid).any()
+        assert np.isnan(np.asarray(frame.image.data)).all()
+
+
 def test_two_band_event_routes_each_band_to_its_child():
     """Fails if a band reads the wrong child, or a swapped band order is accepted.
 
