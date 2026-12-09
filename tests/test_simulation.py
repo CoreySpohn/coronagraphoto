@@ -1536,8 +1536,9 @@ def planned_observation():
 def test_image_readers_require_one_start_time(planned_observation, reader):
     """Fails if an image reader truncates event times or changes singleton images.
 
-    Truth: a two-element time raises ValueError and a singleton time produces
-    the same image bits as a scalar, with the same key for the detector draw.
+    Truth: a two-element or empty time raises ValueError and a singleton time
+    produces the same image bits as a scalar, with the same key for the
+    detector draw.
     """
     scene, observatory, exposure, sampling = planned_observation
     args = (jax.random.key(0),) if reader is cp.observe else ()
@@ -1546,8 +1547,9 @@ def test_image_readers_require_one_start_time(planned_observation, reader):
         result = reader(*args, scene, observatory, event, sampling=sampling)
         return result.image.data if reader is cp.observe else result
 
-    with pytest.raises(ValueError, match="time_d"):
-        read(replace(exposure, time_d=[0.0, 30.0]))
+    for times in ([0.0, 30.0], []):
+        with pytest.raises(ValueError, match="one start time"):
+            read(replace(exposure, time_d=times))
     scalar = read(exposure)
     singleton = read(replace(exposure, time_d=[0.0]))
     assert eqx.tree_equal(singleton, scalar)
@@ -1560,8 +1562,8 @@ def test_image_readers_require_one_start_time(planned_observation, reader):
 def test_aperture_record_requires_one_start_time(planned_observation):
     """Fails if a record truncates event times or changes singleton tables.
 
-    Truth: a two-element time raises ValueError and a singleton time gives the
-    same aperture record as a scalar, scalar build time included.
+    Truth: a two-element or empty time raises ValueError and a singleton time
+    gives the same aperture record as a scalar, scalar build time included.
     """
     scene, observatory, exposure, sampling = planned_observation
     response = cp.aperture_response(
@@ -1574,7 +1576,7 @@ def test_aperture_record_requires_one_start_time(planned_observation):
         )
 
     for times in ([0.0, 30.0], []):
-        with pytest.raises(ValueError, match="time_d"):
+        with pytest.raises(ValueError, match="one start time"):
             build(replace(exposure, time_d=times))
     singleton = build(replace(exposure, time_d=[0.0]))
     assert eqx.tree_equal(singleton, build(exposure))
