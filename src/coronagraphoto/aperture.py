@@ -1028,7 +1028,8 @@ def aperture_record(
             scene has lit field point sources or field galaxies.
         hwoutils.provenance.StampMismatchError: The response or the sampling was
             built for other hardware, or a cached read of a coronagraph is stale.
-        ValueError: The response does not match the instrument or quadrature.
+        ValueError: The response does not match the instrument or quadrature,
+            or ``exposure.time_d`` has more than one element.
     """
     _refuse_field_light(scene, "aperture_record")
     sel, coro, time_d, speckle_time_d = _host_stage(

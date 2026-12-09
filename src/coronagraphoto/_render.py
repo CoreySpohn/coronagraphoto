@@ -983,6 +983,12 @@ def _run(
     ``sel.detector_frame``, which applies any installed pixel records and pixel
     response, merges their words and tags the record as the detector frame.
     """
+    time_d = clocks[0]
+    if np.size(time_d) > 1:
+        raise ValueError(
+            f"exposure.time_d has shape {np.shape(time_d)}. An event has one start "
+            "time. Map a stacked event with jax.vmap for several times."
+        )
     quadrature = sampling.quadrature
     values, static, speckle, status = _render(
         scene,

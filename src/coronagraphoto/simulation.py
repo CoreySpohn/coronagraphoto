@@ -64,6 +64,7 @@ from coronagraphoto._render import (
     _planet_positions,
     _refuse_numpy_leaves,
     _require_on_axis,
+    _routed_children,
     _run,
     _source_offsets_lod,
 )
@@ -299,7 +300,7 @@ def _source_support(scene, observatory, exposure, sampling, read_positions):
         return support
     # The components the renderer holds for this quadrature, in dispatch order.
     models = (
-        tuple(coro.coronagraphs[i] for i in _band_ids(coro, scene, quadrature))
+        tuple(coro.coronagraphs[i] for i in _routed_children(coro, quadrature))
         if isinstance(coro, MultiBandCoronagraph)
         else (coro,)
     )
@@ -628,7 +629,8 @@ def photon_rates(
         ValueError: The event bands differ from the sampling bands, the
             instrument is not named in the observatory, or the scene has field
             sources or galaxies and the observatory states no observer or an
-            observer whose trajectory misses the event time.
+            observer whose trajectory misses the event time, or
+            ``exposure.time_d`` has more than one element.
         hwoutils.provenance.StampMismatchError: The sampling was built for other
             hardware.
         PrecisionError: A float32 event time would lose an epoch difference.
@@ -702,7 +704,8 @@ def expected(
         ValueError: The event bands differ from the sampling bands, the
             instrument is not named in the observatory, or the scene has field
             sources or galaxies and the observatory states no observer or an
-            observer whose trajectory misses the event time.
+            observer whose trajectory misses the event time, or
+            ``exposure.time_d`` has more than one element.
         hwoutils.provenance.StampMismatchError: The sampling was built for other
             hardware.
         PrecisionError: A float32 event time would lose an epoch difference.
@@ -764,8 +767,8 @@ def observe(
             the sampling bands, the instrument is not named in the
             observatory, or the scene has field sources or galaxies and the
             observatory states no observer or one whose trajectory misses the
-            event time, or ``unverified`` is neither ``"reject"`` nor
-            ``"allow"``.
+            event time, ``exposure.time_d`` has more than one element, or
+            ``unverified`` is neither ``"reject"`` nor ``"allow"``.
         hwoutils.provenance.StampMismatchError: The sampling was built for other
             hardware.
     """
