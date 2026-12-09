@@ -134,10 +134,10 @@ simulator must apply the coronagraph's response at every position of the sky, no
 planet's. `with_scene_operator()` builds the object that does that from the same YIP.
 
 ```{code-cell} ipython3
-from skyscapes.disk import GraterDisk
+from skyscapes.disk import from_augereau
 from zodi import SurfaceBrightnessDust
 
-disk = GraterDisk(
+disk = from_augereau(
     sma_AU=jnp.array(3.0),
     alpha_in=jnp.array(5.0),
     alpha_out=jnp.array(-3.0),
@@ -150,7 +150,9 @@ disk = GraterDisk(
     g_HG_grid=jnp.array([0.4, 0.4]),
     Ag_grid=jnp.array([0.3, 0.3]),
     amplitude=SurfaceBrightnessDust(level=3, reference_radius_au=3.0),
-    n_slices_los=41,
+    taper_width_AU=0.1,
+    reference_wavelength_nm=550.0,
+    n_los_nodes=41,
 )
 disk_scene = Scene.from_classical(
     star,

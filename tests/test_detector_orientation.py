@@ -156,11 +156,11 @@ def test_roll_moves_disk_and_planet_together(disk_kind):
         grid, jnp.array([500.0, 600.0]), jnp.stack((contrast, contrast))
     )
     if disk_kind == "parametric":
-        from skyscapes.disk import GraterDisk
+        from skyscapes.disk import from_augereau
         from zodi import DensityDust
 
         radius = 5 * scale * 10
-        disk = GraterDisk(
+        disk = from_augereau(
             amplitude=DensityDust(
                 level=1.0, profile_id="grater-1999", calibration_id="unit-profile"
             ),
@@ -175,7 +175,9 @@ def test_roll_moves_disk_and_planet_together(disk_kind):
             wavelengths_nm=jnp.array([500.0, 600.0]),
             g_HG_grid=jnp.zeros(2),
             Ag_grid=jnp.full(2, 0.5),
-            n_slices_los=24,
+            taper_width_AU=0.1 * radius,
+            reference_wavelength_nm=550.0,
+            n_los_nodes=24,
         )
     system = make_system(separation_arcsec=5 * scale, disk=disk)
     system = eqx.tree_at(lambda s: s.midplane_inc_deg, system, 60.0)
