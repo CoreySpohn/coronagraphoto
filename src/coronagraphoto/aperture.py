@@ -958,10 +958,10 @@ def aperture_record(
     hypothesis relative to the stellar photon flux density stored at build.
 
     The record is defined in the unshifted detector frame, as the planet table
-    is: a hardware image offset (``image_offset_mas`` on an element or
-    ``registration_mas`` on the detector) moves the planet and every background
-    by the same pixels, so the backgrounds are rendered without it and each
-    aperture is read where the planet's own image is. The detector edge is the
+    is: a hardware image offset (``registration_mas`` on the detector) moves
+    the planet and every background by the same pixels, so the backgrounds are
+    rendered without it and each aperture is read where the planet's own image
+    is. The detector edge is the
     exception: the record flags an aperture that leaves the unshifted image, so
     within the offset of the edge its flag can differ from the shifted image's.
     A scene whose field point sources or field

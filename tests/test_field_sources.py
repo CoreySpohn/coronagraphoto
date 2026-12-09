@@ -18,10 +18,11 @@ from conftest import (
     GaussianCoronagraph,
     make_path,
     with_instrument,
+    with_registration,
 )
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
-from optixstuff import ConstantThroughput, SourcePSFs
+from optixstuff import SourcePSFs
 from optixstuff.spectral import Band
 from orbix.observatory import GeocentricObserver, PrecomputedObserver
 from orbix.testing import FixedObserver
@@ -468,14 +469,7 @@ def test_a_hardware_image_offset_moves_a_field_source_with_the_planet():
     scene = _scene(_field([east], [north], [PLANET_FLUX]))
     base = cp.photon_rates(scene, path, exposure, sampling=sampling)
     pixel_mas = 1e3 * path.instruments[0].detector.pixel_scale_arcsec
-    moved_path = with_instrument(
-        path,
-        attenuating_elements=(
-            ConstantThroughput(
-                0.4, image_offset_mas=jnp.array([3.0, -2.0]) * pixel_mas
-            ),
-        ),
-    )
+    moved_path = with_registration(path, jnp.array([3.0, -2.0]) * pixel_mas)
     moved = cp.photon_rates(scene, moved_path, exposure, sampling=sampling)
     peak = float(jnp.max(jnp.abs(moved.planet)))
     assert peak > 0

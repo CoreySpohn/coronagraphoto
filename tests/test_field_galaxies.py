@@ -13,10 +13,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from conftest import FlatContrast, make_path, with_instrument
+from conftest import FlatContrast, make_path, with_registration
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
-from optixstuff import ConstantThroughput
 from optixstuff.spectral import Band
 from orbix.observatory import GeocentricObserver
 from orbix.testing import FixedObserver
@@ -431,12 +430,7 @@ def test_galaxies_with_a_hardware_image_offset_are_refused():
     path, exposure, sampling = _setup()
     scene = _scene(_galaxies([0.0], [0.0], [1e-3], radius=0.01))
     cp.photon_rates(scene, path, exposure, sampling=sampling)
-    moved = with_instrument(
-        path,
-        attenuating_elements=(
-            ConstantThroughput(0.4, image_offset_mas=jnp.array([1.0, 0.0])),
-        ),
-    )
+    moved = with_registration(path, jnp.array([1.0, 0.0]))
     with pytest.raises(NotImplementedError, match=r"field galaxies.*image offset"):
         cp.photon_rates(scene, moved, exposure, sampling=sampling)
 

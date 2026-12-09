@@ -402,6 +402,18 @@ def with_instrument(observatory, **fields):
     return replace(observatory, instruments=(replace(instrument, **fields),))
 
 
+def with_registration(observatory, registration_mas):
+    """The observatory whose detector carries the image displacement in mas."""
+    (instrument,) = observatory.instruments
+    detector = eqx.tree_at(
+        lambda d: d.registration_mas,
+        instrument.detector,
+        jnp.asarray(registration_mas),
+        is_leaf=lambda x: x is None,
+    )
+    return with_instrument(observatory, detector=detector)
+
+
 def make_system(
     *,
     star=None,

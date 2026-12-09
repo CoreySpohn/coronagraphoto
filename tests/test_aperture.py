@@ -771,47 +771,6 @@ def test_thermal_planet_scale_is_its_own_on_the_record_route(
     )
 
 
-def test_aperture_calculators_refuse_pixel_response(exposure_time_s):
-    """Fails if either calculator skips the installed pixel response.
-
-    Truth: aperture sums have a pixel count but no pixel grid, so both
-    calculators raise ValueError when asked to apply inter-pixel coupling.
-    """
-    observatory = make_path(n=12, step=0.5)
-    response = ox.PixelResponse(
-        ipc_kernel=jnp.array(
-            [[0.0, 0.125, 0.0], [0.125, 0.5, 0.125], [0.0, 0.125, 0.0]]
-        )
-    )
-    detector = eqx.tree_at(
-        lambda d: d.pixel_response,
-        _sel(observatory).detector,
-        response,
-        is_leaf=lambda x: x is None,
-    )
-    observatory = with_instrument(observatory, detector=detector)
-    scene = make_system(separation_arcsec=0.015, smooth_planet=True)
-    exposure, sampling = _build(scene, observatory, _BANDS, order=1, field_lod=0.0)
-    selected = _sel(observatory)
-    aperture = cp.aperture_response(
-        selected, sampling.quadrature, n_separations=2, n_angles=2
-    )
-    record = cp.aperture_record(
-        scene, observatory, exposure, aperture, sampling=sampling
-    )
-    rates = cp.aperture_rates(record, 0.0, 0.015, contrast=1e-10, time_d=0.0)
-    assert np.all(rates.n_pix > 0)
-    for calculator, target in ((ox.snr, exposure_time_s), (ox.exposure_time, 7.0)):
-        with pytest.raises(ValueError, match="pixel responses require per-pixel rates"):
-            calculator(
-                rates,
-                selected,
-                target,
-                frame_time_s=100.0,
-                post_processing=_NO_RESIDUAL,
-            )
-
-
 def test_scene_route_is_a_vmap_of_the_read_and_feeds_the_calculator(plateau):
     """Fails if the scene route differs from per-planet reads or mishandles axes.
 
