@@ -162,7 +162,7 @@ def test_roll_moves_disk_and_planet_together(disk_kind):
         radius = 5 * scale * 10
         disk = from_augereau(
             amplitude=DensityDust(
-                level=1.0, profile_id="grater-1999", calibration_id="unit-profile"
+                level=1.0, profile_id="parametric-disk", calibration_id="unit-profile"
             ),
             sma_AU=radius,
             alpha_in=5.0,
