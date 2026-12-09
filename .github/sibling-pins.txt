@@ -5,5 +5,5 @@ orbix @ git+https://github.com/CoreySpohn/orbix@193d94cee2ce0121b3bbafb33ab4d1e6
 optixstuff @ git+https://github.com/CoreySpohn/optixstuff@283701ce29d9d24131d8cf9137605e971f826260
 yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@e5b2a49371f09554cabe3ba41f138a696ebcc9c2
 skyscapes @ git+https://github.com/CoreySpohn/skyscapes@e9242b740f377f6881742f30d0120a1cccc1393f
-jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@a56c10fbba0efe42092ed103da644a85b8925c08
+jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@1314e785fe5e907ae5341ea6307aa0cfd6684fbd
 physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@451abbb723e0329a7edc81fc9137ca747b68542c
