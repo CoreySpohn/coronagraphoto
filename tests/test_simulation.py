@@ -394,10 +394,11 @@ def multiband_source_domain():
     from conftest import make_path
     from optixstuff import MultiBandCoronagraph
     from optixstuff.spectral import Band
+    from orbix.observatory import GeocentricObserver
 
     red = BoundedGaussianCoronagraph(n=40, bandpass=Band(550.0, 600.0))
     blue = BoundedGaussianCoronagraph(n=16, bandpass=Band(500.0, 550.0))
-    path = make_path(n=16, detector_n=8)
+    path = make_path(n=16, detector_n=8, observer=GeocentricObserver())
     return with_instrument(path, coronagraph=MultiBandCoronagraph((red, blue)))
 
 
@@ -456,6 +457,39 @@ def test_planet_source_support_selects_each_component(
     np.testing.assert_array_equal(
         cp.planet_source_support(scene, path, sole, sampling=sole_sampling)[:, 0, 0],
         [True],
+    )
+
+
+@pytest.mark.parametrize("probe", [cp.planet_source_support, cp.field_source_support])
+def test_multiband_source_support_with_a_field_galaxy(multiband_source_domain, probe):
+    """Fails if a field galaxy changes source flags or is imaged by a plain model.
+
+    Truth: adding a galaxy leaves planet and field point-source flags exactly
+    unchanged, and the source at 0.05 arcsec is supported in at least one band,
+    while photon rendering still requires a scene coronagraph.
+    """
+    from conftest import exposure_for
+    from optixstuff.spectral import Quadrature
+
+    from .test_field_galaxies import _galaxies, _points, _scene
+
+    path = multiband_source_domain
+    field = _points([0.05], [0.0], [1e-3])
+    without_galaxy = _scene(field=field)
+    galaxy = _galaxies([0.0], [0.0], [1e-3], radius=0.01)
+    with_galaxy = _scene(galaxies=galaxy, field=field)
+    bands = (Band(570.0, 580.0), Band(520.0, 530.0))
+    exposure, sampling = exposure_for(
+        without_galaxy,
+        Quadrature.build(bands, path.select("imager"), order=1),
+        observatory=path,
+    )
+    with pytest.raises(TypeError, match="AbstractSceneCoronagraph"):
+        cp.photon_rates(with_galaxy, path, exposure, sampling=sampling)
+    flags = probe(with_galaxy, path, exposure, sampling=sampling)
+    assert np.asarray(flags).any()
+    np.testing.assert_array_equal(
+        flags, probe(without_galaxy, path, exposure, sampling=sampling)
     )
 
 
@@ -1496,6 +1530,56 @@ def planned_observation():
         instrument, exposure, order=1, field_lod=0.0, scene=scene
     )
     return scene, instrument, exposure, sampling
+
+
+@pytest.mark.parametrize("reader", [cp.photon_rates, cp.expected, cp.observe])
+def test_image_readers_require_one_start_time(planned_observation, reader):
+    """Fails if an image reader truncates event times or changes singleton images.
+
+    Truth: a two-element or empty time raises ValueError and a singleton time
+    produces the same image bits as a scalar, with the same key for the
+    detector draw.
+    """
+    scene, observatory, exposure, sampling = planned_observation
+    args = (jax.random.key(0),) if reader is cp.observe else ()
+
+    def read(event):
+        result = reader(*args, scene, observatory, event, sampling=sampling)
+        return result.image.data if reader is cp.observe else result
+
+    for times in ([0.0, 30.0], []):
+        with pytest.raises(ValueError, match="one start time"):
+            read(replace(exposure, time_d=times))
+    scalar = read(exposure)
+    singleton = read(replace(exposure, time_d=[0.0]))
+    assert eqx.tree_equal(singleton, scalar)
+    for actual, truth in zip(
+        jax.tree.leaves(singleton), jax.tree.leaves(scalar), strict=True
+    ):
+        assert np.asarray(actual).tobytes() == np.asarray(truth).tobytes()
+
+
+def test_aperture_record_requires_one_start_time(planned_observation):
+    """Fails if a record truncates event times or changes singleton tables.
+
+    Truth: a two-element or empty time raises ValueError and a singleton time
+    gives the same aperture record as a scalar, scalar build time included.
+    """
+    scene, observatory, exposure, sampling = planned_observation
+    response = cp.aperture_response(
+        observatory.select("imager"), sampling.quadrature, n_separations=2, n_angles=2
+    )
+
+    def build(event):
+        return cp.aperture_record(
+            scene, observatory, event, response, sampling=sampling
+        )
+
+    for times in ([0.0, 30.0], []):
+        with pytest.raises(ValueError, match="one start time"):
+            build(replace(exposure, time_d=times))
+    singleton = build(replace(exposure, time_d=[0.0]))
+    assert eqx.tree_equal(singleton, build(exposure))
 
 
 def test_observe_is_the_detector_draw_of_the_expected_electrons(planned_observation):

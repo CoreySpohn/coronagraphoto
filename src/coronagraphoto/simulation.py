@@ -64,7 +64,9 @@ from coronagraphoto._render import (
     _planet_positions,
     _refuse_numpy_leaves,
     _require_on_axis,
+    _routed_children,
     _run,
+    _scalar_event_times,
     _source_offsets_lod,
 )
 from coronagraphoto._version import __version__
@@ -299,7 +301,7 @@ def _source_support(scene, observatory, exposure, sampling, read_positions):
         return support
     # The components the renderer holds for this quadrature, in dispatch order.
     models = (
-        tuple(coro.coronagraphs[i] for i in _band_ids(coro, scene, quadrature))
+        tuple(coro.coronagraphs[i] for i in _routed_children(coro, quadrature))
         if isinstance(coro, MultiBandCoronagraph)
         else (coro,)
     )
@@ -533,14 +535,17 @@ def _read(kind, scene, observatory, exposure, sampling, *, static_beyond_speckle
     :func:`observe`) takes it from the stage that already made it.
     """
     observer = _scene_observer(scene, observatory)
-    sel, coro, *clocks = _host_stage(scene, observatory, exposure, sampling)
-    _require_covered(observer, scene, clocks[0])
+    sel, coro, time_d, speckle_time_d = _host_stage(
+        scene, observatory, exposure, sampling
+    )
+    time_d, speckle_time_d = _scalar_event_times(time_d, speckle_time_d)
+    _require_covered(observer, scene, time_d)
     rates = _run(
         scene,
         sel,
         coro,
         exposure,
-        clocks,
+        (time_d, speckle_time_d),
         sampling,
         kind,
         observer=observer,
@@ -628,7 +633,8 @@ def photon_rates(
         ValueError: The event bands differ from the sampling bands, the
             instrument is not named in the observatory, or the scene has field
             sources or galaxies and the observatory states no observer or an
-            observer whose trajectory misses the event time.
+            observer whose trajectory misses the event time, or
+            ``exposure.time_d`` does not contain exactly one element.
         hwoutils.provenance.StampMismatchError: The sampling was built for other
             hardware.
         PrecisionError: A float32 event time would lose an epoch difference.
@@ -702,7 +708,8 @@ def expected(
         ValueError: The event bands differ from the sampling bands, the
             instrument is not named in the observatory, or the scene has field
             sources or galaxies and the observatory states no observer or an
-            observer whose trajectory misses the event time.
+            observer whose trajectory misses the event time, or
+            ``exposure.time_d`` does not contain exactly one element.
         hwoutils.provenance.StampMismatchError: The sampling was built for other
             hardware.
         PrecisionError: A float32 event time would lose an epoch difference.
@@ -764,8 +771,8 @@ def observe(
             the sampling bands, the instrument is not named in the
             observatory, or the scene has field sources or galaxies and the
             observatory states no observer or one whose trajectory misses the
-            event time, or ``unverified`` is neither ``"reject"`` nor
-            ``"allow"``.
+            event time, ``exposure.time_d`` does not contain exactly one element, or
+            ``unverified`` is neither ``"reject"`` nor ``"allow"``.
         hwoutils.provenance.StampMismatchError: The sampling was built for other
             hardware.
     """
