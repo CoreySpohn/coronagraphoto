@@ -951,6 +951,33 @@ def _render(
     )
 
 
+def _scalar_event_times(time_d, speckle_time_d):
+    """Return the event time on each epoch as a scalar, preserving precision.
+
+    Args:
+        time_d: The event time on the scene's epoch.
+        speckle_time_d: The event time on the speckle field's epoch, or None.
+
+    Returns:
+        The scalar scene and speckle times, with None for an absent speckle time.
+
+    Raises:
+        ValueError: An event clock does not contain exactly one time.
+    """
+    if np.size(time_d) != 1:
+        raise ValueError(
+            f"exposure.time_d has shape {np.shape(time_d)}. An event has one start "
+            "time. Map a stacked event with jax.vmap for several times."
+        )
+
+    def scalar(time):
+        if isinstance(time, jax.Array) or is_traced(time):
+            return jnp.reshape(time, ())
+        return np.reshape(time, ())
+
+    return scalar(time_d), None if speckle_time_d is None else scalar(speckle_time_d)
+
+
 def _run(
     scene,
     sel,
@@ -983,12 +1010,6 @@ def _run(
     ``sel.detector_frame``, which applies any installed pixel records and pixel
     response, merges their words and tags the record as the detector frame.
     """
-    time_d = clocks[0]
-    if np.size(time_d) > 1:
-        raise ValueError(
-            f"exposure.time_d has shape {np.shape(time_d)}. An event has one start "
-            "time. Map a stacked event with jax.vmap for several times."
-        )
     quadrature = sampling.quadrature
     values, static, speckle, status = _render(
         scene,

@@ -465,7 +465,8 @@ def test_multiband_source_support_with_a_field_galaxy(multiband_source_domain, p
     """Fails if a field galaxy changes source flags or is imaged by a plain model.
 
     Truth: adding a galaxy leaves planet and field point-source flags exactly
-    unchanged, while photon rendering still requires a scene coronagraph.
+    unchanged, and the source at 0.05 arcsec is supported in at least one band,
+    while photon rendering still requires a scene coronagraph.
     """
     from conftest import exposure_for
     from optixstuff.spectral import Quadrature
@@ -485,9 +486,10 @@ def test_multiband_source_support_with_a_field_galaxy(multiband_source_domain, p
     )
     with pytest.raises(TypeError, match="AbstractSceneCoronagraph"):
         cp.photon_rates(with_galaxy, path, exposure, sampling=sampling)
+    flags = probe(with_galaxy, path, exposure, sampling=sampling)
+    assert np.asarray(flags).any()
     np.testing.assert_array_equal(
-        probe(with_galaxy, path, exposure, sampling=sampling),
-        probe(without_galaxy, path, exposure, sampling=sampling),
+        flags, probe(without_galaxy, path, exposure, sampling=sampling)
     )
 
 
@@ -1559,7 +1561,7 @@ def test_aperture_record_requires_one_start_time(planned_observation):
     """Fails if a record truncates event times or changes singleton tables.
 
     Truth: a two-element time raises ValueError and a singleton time gives the
-    same aperture record as a scalar after matching the build time's shape.
+    same aperture record as a scalar, scalar build time included.
     """
     scene, observatory, exposure, sampling = planned_observation
     response = cp.aperture_response(
@@ -1571,10 +1573,10 @@ def test_aperture_record_requires_one_start_time(planned_observation):
             scene, observatory, event, response, sampling=sampling
         )
 
-    with pytest.raises(ValueError, match="time_d"):
-        build(replace(exposure, time_d=[0.0, 30.0]))
+    for times in ([0.0, 30.0], []):
+        with pytest.raises(ValueError, match="time_d"):
+            build(replace(exposure, time_d=times))
     singleton = build(replace(exposure, time_d=[0.0]))
-    singleton = replace(singleton, build_time_d=singleton.build_time_d.reshape(()))
     assert eqx.tree_equal(singleton, build(exposure))
 
 

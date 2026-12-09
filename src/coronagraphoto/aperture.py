@@ -83,6 +83,7 @@ from coronagraphoto._render import (
     _real_counts,
     _routed_children,
     _run,
+    _scalar_event_times,
 )
 from coronagraphoto._version import __version__
 
@@ -1029,12 +1030,13 @@ def aperture_record(
         hwoutils.provenance.StampMismatchError: The response or the sampling was
             built for other hardware, or a cached read of a coronagraph is stale.
         ValueError: The response does not match the instrument or quadrature,
-            or ``exposure.time_d`` has more than one element.
+            or ``exposure.time_d`` does not contain exactly one element.
     """
     _refuse_field_light(scene, "aperture_record")
     sel, coro, time_d, speckle_time_d = _host_stage(
         scene, observatory, exposure, sampling
     )
+    time_d, speckle_time_d = _scalar_event_times(time_d, speckle_time_d)
     quadrature = sampling.quadrature
     nodes = quadrature.nodes_nm
     unverified = check_response(response, sel, quadrature)
