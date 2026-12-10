@@ -87,6 +87,7 @@ INSCRIBED_DIAMETER_M = 6.5
 PLANET_PA_DEG = 270.0
 ZODI_KNOTS_NM = (400.0, 700.0)
 BAND_WIDTH_NM = 1.0
+EXOZODI_LAW_REL = 1e-5  # ten times the residuals of the five stars, at most 1e-6
 
 pytestmark = [
     pytest.mark.slow(
@@ -179,19 +180,9 @@ def _scene(w, scale, lod_wb, separation_lod, *, disk, diameter_lod):
     if disk == "flat":
         exozodi = _FlatDisk(w["F_zodi"] * 1e4 / arcsec2rad**2 * rescale)
     elif disk:
-        unit = AYOExozodi(level_zodis=w["nzodis"])
-        base = unit.photon_radiance_at(
-            jnp.array([w["lambda_nm"]]),
-            0.0,
-            jnp.asarray(-sep_arcsec),
-            jnp.asarray(0.0),
-            star=star,
-            dist_pc=dist,
-            inclination_deg=0.0,
-            position_angle_deg=0.0,
-        ).ravel()[0]
-        target = w["F_exozodi"] * 1e4 / arcsec2rad**2 * rescale
-        exozodi = AYOExozodi(level_zodis=w["nzodis"], flux_scale=target / base)
+        # The law carries the host star's flux and colour, so the library's own
+        # normalisation serves every star; no per-star factor is fitted.
+        exozodi = AYOExozodi(level_zodis=w["nzodis"])
     return Scene.from_classical(
         star,
         (planet,),
@@ -323,7 +314,7 @@ def _mutated(w, mutant):
         w["T_optical"] *= 1.01
     elif mutant == "zodi_p1":
         w["F_zodi"] *= 1.01
-        w["F_exozodi"] *= 1.01
+        w["nzodis"] *= 1.01
     elif mutant == "separation_p1":
         sep_factor = 1.01
     elif mutant == "shifted_centre":
@@ -764,3 +755,37 @@ def test_flat_disk_matches_local_zodi(star):
     """
     out = _route(star, ROUTE_PITCH_LOD, ROUTE_N, _inputs(star)["sp"], "flat")
     assert abs(out["CR_bez"] / out["CR_bz"] - 1.0) < 5e-3
+
+
+def _exozodi_law_over_workbook(star):
+    """The analytic law at the planet over the workbook's exozodi cell, one star."""
+    w, _, scale, lod_wb = _geometry(star)
+    scene = _scene(
+        w, scale, lod_wb, w["sp"], disk=True, diameter_lod=_diameter_lod(w, lod_wb)
+    )
+    law = scene.disk.photon_radiance_at(
+        jnp.array([w["lambda_nm"]]),
+        0.0,
+        jnp.asarray(-w["sp"] * scale),
+        jnp.asarray(0.0),
+        star=scene.star,
+        dist_pc=w["hpic_dist_pc"],
+        inclination_deg=0.0,
+        position_angle_deg=0.0,
+    ).ravel()[0]
+    target = w["F_exozodi"] * 1e4 / arcsec2rad**2 * (lod_wb / scale) ** 2
+    return float(law / target)
+
+
+@vv.case("image-radiometry", "code-verification")
+@pytest.mark.parametrize("star", ROUTE_STARS)
+def test_exozodi_law_reproduces_the_workbook_without_a_fitted_factor(star):
+    """The analytic law at its library normalisation equals the workbook's exozodi.
+
+    Fails if, with no per-star factor, the law at the planet departs from the
+    workbook's exozodi surface brightness by more than EXOZODI_LAW_REL. The
+    bound is ten times the residuals of the five stars (rounding of the
+    workbook's printed fluxes), so a host-flux or colour error of a thousandth
+    of a percent or more fails it.
+    """
+    assert abs(_exozodi_law_over_workbook(star) - 1.0) < EXOZODI_LAW_REL
