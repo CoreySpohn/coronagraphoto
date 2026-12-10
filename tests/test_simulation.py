@@ -695,8 +695,9 @@ def test_source_scales_are_linear_in_the_image_and_live_for_gradients():
     Basis: the two paths allow 32 rounding operations for scale products,
     weighted interpolation and contraction. The gradient also permits
     the depth of the forward and backward reductions. The star scale reaches
-    the leakage and the planet, the planet scale the planet, the disk scale the
-    exozodi and the zodi scale the local zodi. The set is bilinear in star and
+    the leakage, the planet and the exozodi (the AYO exozodi follows its host
+    star), the planet scale the planet, the disk scale the exozodi and the zodi
+    scale the local zodi. The set is bilinear in star and
     planet, not jointly linear. The leaf is live: the gradient of the rate
     with respect to it is the rate.
     """
@@ -733,11 +734,11 @@ def test_source_scales_are_linear_in_the_image_and_live_for_gradients():
 
     base = rates()
     for scales, factors in (
-        (dict(star=2.0), (2.0, 2.0, 1.0, 1.0)),
+        (dict(star=2.0), (2.0, 2.0, 1.0, 2.0)),
         (dict(planet=3.0), (3.0, 1.0, 1.0, 1.0)),
         (dict(disk=5.0), (1.0, 1.0, 1.0, 5.0)),
         (dict(zodi=7.0), (1.0, 1.0, 7.0, 1.0)),
-        (dict(star=2.0, planet=3.0), (6.0, 2.0, 1.0, 1.0)),
+        (dict(star=2.0, planet=3.0), (6.0, 2.0, 1.0, 2.0)),
     ):
         scaled = rates(**scales)
         for name, factor in zip(names, factors, strict=True):

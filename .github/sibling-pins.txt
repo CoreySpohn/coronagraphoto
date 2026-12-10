@@ -4,6 +4,6 @@ hwoutils @ git+https://github.com/CoreySpohn/hwoutils@60b98a848f44c4de837ee63387
 orbix @ git+https://github.com/CoreySpohn/orbix@193d94cee2ce0121b3bbafb33ab4d1e63da5f1ed
 optixstuff @ git+https://github.com/CoreySpohn/optixstuff@4f9029bae350c841d90e8f45555316c4e6f7fb60
 yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@e5b2a49371f09554cabe3ba41f138a696ebcc9c2
-skyscapes @ git+https://github.com/CoreySpohn/skyscapes@4237d43db310bf4d2af0dcdec3c2e216ab083779
+skyscapes @ git+https://github.com/CoreySpohn/skyscapes@27ef9cca515607a4d83b71e08736dcdfa11ed6df
 jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@e9123fcbdb53a152c7e861eb11439656c70190bb
 physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@c8811c872aad9e003032e2f9ddeb5dda6dcca5a4
