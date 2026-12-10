@@ -475,13 +475,21 @@ def _check_orientation(planet, sep_lod, pitch_lod, n):
 
 @cache
 def _matched(star, sep_lod, mutant=""):
-    """The reference code's geometry at one separation: no disk, 256 square."""
+    """The reference code's terms at one separation, on a 256 square at 0.25 lambda/D.
+
+    The sky terms are the rendered image's pixel at the planet times the core
+    area, the reference code's reading; the exozodi is the AYO law's disk. The
+    detector rate and the exposure time use the reference run's detector pixel
+    count and frame time (the workbook's) and its time equation (planet plus
+    twice the background variance, noise floor 0.029 of the leakage, no stray
+    light).
+    """
     w, coro, scale, lod_wb = _geometry(star)
     # pyEDITH computes its own local zodi; its flux is the input of these rows.
     w, sep_factor, centre_shift = _mutated(w | {"F_zodi": w["pyedith_F_zodi"]}, mutant)
     s = sep_lod * sep_factor
     scene = _scene(
-        w, scale, lod_wb, s, disk=False, diameter_lod=_diameter_lod(w, lod_wb)
+        w, scale, lod_wb, s, disk=True, diameter_lod=_diameter_lod(w, lod_wb)
     )
     maps = _render(w, scene, coro, MATCHED_PITCH_LOD, MATCHED_N)
     _check_orientation(maps["planet"], s, MATCHED_PITCH_LOD, MATCHED_N)
@@ -517,13 +525,26 @@ def _matched(star, sep_lod, mutant=""):
     row = MATCHED_N // 2
     col = int(np.floor(MATCHED_N // 2 + s / pitch))
     zodi_pixel = float(maps["zodi"][row, col])
+    exozodi_pixel = float(maps["exozodi"][row, col])
+    detector = _detector(w)
+    frame = w["t_photon_count"]
 
     def terms(throughput, omega_lod2):
-        return {
-            "T_core": float(throughput),
-            "omega_core": float(omega_lod2),
+        rates = {
+            "CR_p": w["F_p"] * chain * float(throughput),
             "CR_bs": w["F_star"] * chain * i_star * float(omega_lod2),
             "CR_bz": float(omega_lod2) * zodi_pixel / pitch**2,
+            "CR_bez": float(omega_lod2) * exozodi_pixel / pitch**2,
+        }
+        record = _rates_record(w, rates, w["det_npix"], 0.0)
+        bd = _detector_rate(detector, record, frame)
+        return rates | {
+            "T_core": float(throughput),
+            "omega_core": float(omega_lod2),
+            "CR_bd": bd,
+            "t_science": _exposure_time_s(
+                w, "AYO", record, detector, rates, bd, frame
+            ),
         }
 
     return {
