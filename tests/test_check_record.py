@@ -13,7 +13,7 @@ from hwoutils.numerics import roundoff
 from hwoutils.provenance import StampMismatchError
 from optixstuff.spectral import Band, Knots
 from skyscapes import LeinertZodi
-from skyscapes.disk import AYOExozodi, GraterDisk
+from skyscapes.disk import AYOExozodi, from_augereau
 from skyscapes.scene import FlatStar, Star
 from zodi import SurfaceBrightnessDust
 
@@ -69,9 +69,11 @@ def _static_scene(star_knots=(400.0, 550.0, 700.0), **disk_static):
         times_d=jnp.array([0.0]),
         flux_density_jy=jnp.array([[1.0], [2.0], [1.5]]),
     )
-    disk = GraterDisk(
+    disk = from_augereau(
         amplitude=SurfaceBrightnessDust(level=jnp.asarray(3.0)),
-        n_slices_los=8,
+        n_los_nodes=8,
+        taper_width_AU=0.1,
+        reference_wavelength_nm=550.0,
         rmin_AU=jnp.asarray(0.1),
         rmax_AU=jnp.asarray(3.0),
         wavelengths_nm=jnp.array([500.0, 650.0]),

@@ -236,7 +236,7 @@ def test_replacing_a_stars_knots_leaves_the_old_sampling_refused():
 
 def _bolometric_scene():
     """A tabulated star over 400 to 700 nm, a planet table of 595 to 700 nm, a disk."""
-    from skyscapes.disk import GraterDisk
+    from skyscapes.disk import from_augereau
     from zodi import SurfaceBrightnessDust
 
     star = Star(
@@ -244,7 +244,7 @@ def _bolometric_scene():
         times_d=jnp.array([0.0]),
         flux_density_jy=jnp.linspace(1.0, 2.0, 7)[:, None],
     )
-    disk = GraterDisk(
+    disk = from_augereau(
         sma_AU=1.0,
         alpha_in=2.0,
         alpha_out=-2.0,
@@ -257,7 +257,9 @@ def _bolometric_scene():
         g_HG_grid=jnp.zeros(2),
         Ag_grid=jnp.ones(2),
         amplitude=SurfaceBrightnessDust(level=3.0, luminosity_rule="bolometric"),
-        n_slices_los=24,
+        taper_width_AU=0.1,
+        reference_wavelength_nm=550.0,
+        n_los_nodes=24,
     )
     return make_system(
         star=star,

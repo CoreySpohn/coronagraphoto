@@ -655,10 +655,10 @@ def closure_system(scale):
     zodi radiance.
     """
     from skyscapes import PrecomputedZodi
-    from skyscapes.disk import GraterDisk
+    from skyscapes.disk import from_augereau
     from zodi import SurfaceBrightnessDust
 
-    disk = GraterDisk(
+    disk = from_augereau(
         sma_AU=1.0,
         alpha_in=2.0,
         alpha_out=-2.0,
@@ -671,7 +671,11 @@ def closure_system(scale):
         g_HG_grid=jnp.zeros(2),
         Ag_grid=jnp.ones(2),
         amplitude=SurfaceBrightnessDust(level=jnp.asarray(3.0)),
-        n_slices_los=24,
+        # The inner edge is what the exozodi closure bounds measure, so the ramp is
+        # a tenth of the 0.1 AU edge radius; a 0.1 AU ramp blurs it past the bound.
+        taper_width_AU=0.01,
+        reference_wavelength_nm=550.0,
+        n_los_nodes=24,
     )
     zodi = PrecomputedZodi(jnp.array([500.0, 600.0]), jnp.full(2, 1e12))
     return with_zodi(
