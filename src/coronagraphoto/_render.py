@@ -37,22 +37,28 @@ from optixstuff.grids import (
 )
 from optixstuff.spectral import Quadrature, merge_tolerance_nm
 
+# Handedness of the detector axes: this package renders the inside-sphere frame
+# only, so every sky-to-detector map is taken at this parity.
+_DETECTOR_PARITY = -1
+
 
 def _detector_grid(sel, orientation):
     """Construct the one sky grid shared by planets, disks and observations."""
-    if orientation is not None and orientation.parity != -1:
+    if orientation is not None and orientation.parity != _DETECTOR_PARITY:
         raise ValueError("detector pointing must have parity=-1")
     return replace(sel.detector.grid, orientation=orientation)
 
 
 def _exposure_grid(sel, pointing):
     """Read the detector grid at the commanded roll."""
-    return _detector_grid(sel, SkyOrientation(pointing.roll_deg))
+    return _detector_grid(sel, SkyOrientation(pointing.roll_deg, _DETECTOR_PARITY))
 
 
 def _source_offsets_lod(wavelength_nm, pointing, native, positions):
     """Convert sky positions to detector offsets in the source product frame."""
-    x, y = pointing.detector_offsets_arcsec(positions[0], positions[1])
+    x, y = pointing.detector_offsets_arcsec(
+        positions[0], positions[1], _DETECTOR_PARITY
+    )
     lod_arcsec = native.frame.lod_to_arcsec(wavelength_nm)
     return x / lod_arcsec, y / lod_arcsec
 

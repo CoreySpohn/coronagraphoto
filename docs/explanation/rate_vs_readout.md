@@ -187,7 +187,7 @@ The roll is `data.exposure.pointing.roll_deg`; the image grid does not carry it,
 sky to pixel is on the [image orientation](image_orientation) page. A simulated draw has no variance
 (`data.variance` is None) and no flags, and `data.valid` is detector validity: every pixel is marked
 valid, and the support of the rendered sources is not folded into it. The bands of `data.image` are the
-commanded bands of the exposure. Use `data.sky_to_pixel` to locate a target-relative sky position.
+commanded bands of the exposure. Use `data.sky_to_pixel(east, north, parity)`, with the detector parity of the instrument (-1 here), to locate a target-relative sky position.
 
 Individual sources are the fields of the record, and `.total()` is their sum. A scene with
 `local_zodi=None` has no local zodi. The speckle model is `Instrument.speckle`; construct an instrument

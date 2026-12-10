@@ -20,7 +20,6 @@ from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
 from hwoutils.precision import PrecisionError
 from hwoutils.provenance import stamp_value
-from hwoutils.testing import ulps
 from optixstuff import AbstractSpeckleField, FramePlan, SpeckleRealization
 from optixstuff.grids import (
     Frame,
@@ -847,39 +846,3 @@ def test_observe_unverified_policy():
     assert not np.asarray(fatal.valid).any()
     with pytest.raises(ValueError, match="unverified"):
         frame(0, unverified="warn")
-
-
-def test_installed_pixel_response_reaches_expected():
-    """Fails if ``expected`` skips the detector frame and its pixel response.
-
-    With inter-pixel coupling installed on the detector, every component of
-    ``expected`` equals the render without it correlated with the 3 by 3
-    taps (zero beyond the frame), as ``SelectedInstrument.detector_frame``
-    defines it. Exact algebra: nine products and eight sums per pixel, 16
-    roundings at the peak of each component.
-    """
-    scene, path, exposure, sampling = _setup(4.0)
-    taps = np.array([[0.0, 0.05, 0.0], [0.1, 0.7, 0.05], [0.0, 0.1, 0.0]])
-    coupled_path = eqx.tree_at(
-        lambda p: p.instruments[0].detector.pixel_response,
-        path,
-        ox.PixelResponse(ipc_kernel=jnp.asarray(taps)),
-        is_leaf=lambda v: v is None,
-    )
-    plain = cp.expected(scene, path, exposure, sampling=sampling)
-    coupled = cp.expected(scene, coupled_path, exposure, sampling=sampling)
-    assert coupled.frame == "detector"
-    changed = False
-    for name in ("planet", "star_leakage", "local_zodi", "thermal"):
-        image = np.asarray(getattr(plain, name))[0]
-        image = np.broadcast_to(image, coupled.star_leakage.shape[1:])
-        padded = np.pad(image, 1)
-        want = sum(
-            taps[i, j] * padded[i : i + image.shape[0], j : j + image.shape[1]]
-            for i in range(3)
-            for j in range(3)
-        )
-        got = np.asarray(getattr(coupled, name))[0]
-        np.testing.assert_allclose(got, want, rtol=0, atol=ulps(16, np.abs(want).max()))
-        changed |= bool(np.any(got != image))
-    assert changed

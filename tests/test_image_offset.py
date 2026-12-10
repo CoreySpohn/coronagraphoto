@@ -17,11 +17,12 @@ from conftest import (
     make_path,
     make_system,
     with_instrument,
+    with_registration,
     with_zodi,
 )
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
-from optixstuff import AbstractSpeckleField, ConstantThroughput, SpeckleRealization
+from optixstuff import AbstractSpeckleField, SpeckleRealization
 from optixstuff.grids import Image, Measure
 from optixstuff.spectral import Band, Quadrature
 from skyscapes import PrecomputedZodi
@@ -50,20 +51,17 @@ def _planet(scene, path, exposure, sampling):
     return rates.planet[0, 0]
 
 
-def _with_element_offset(path, offset_mas):
-    return with_instrument(
-        path,
-        attenuating_elements=(ConstantThroughput(0.4, image_offset_mas=offset_mas),),
-    )
+def _with_offset(path, offset_mas):
+    return with_registration(path, offset_mas)
 
 
 @vv.seam("optixstuff", "coronagraphoto")
 @pytest.mark.parametrize("roll_deg", [0.0, 40.0])
-def test_element_offset_rolls_the_planet_by_whole_pixels(roll_deg):
+def test_registration_rolls_the_planet_by_whole_pixels(roll_deg):
     """Fails on a wrong sign, unit or axis, or an offset that turns with the roll.
 
     Truth: np.roll of the planet rendered at the same roll without the offset.
-    An element offset of (+3, -2) detector pixels (given in mas) puts the planet
+    A detector registration of (+3, -2) detector pixels (given in mas) puts the planet
     three columns toward +x and two rows toward -y at roll 0 and at roll 40
     degrees alike: a roll turns the sky, not the detector. The support moves
     with the offset, so the comparison needs no mask exception; the rows and
@@ -79,34 +77,8 @@ def test_element_offset_rolls_the_planet_by_whole_pixels(roll_deg):
     )
     base = np.asarray(_planet(scene, path, exposure, sampling))
     pixel_mas = _pixel_mas(path)
-    moved_path = _with_element_offset(path, jnp.array([3.0, -2.0]) * pixel_mas)
+    moved_path = _with_offset(path, jnp.array([3.0, -2.0]) * pixel_mas)
     moved = np.asarray(_planet(scene, moved_path, exposure, sampling))
-    atol = roundoff(base.max(), n_ops=64, dtype=base.dtype)
-    rolled = np.roll(base, (-2, 3), axis=(0, 1))
-    inner = (slice(0, -2), slice(3, None))  # the wrapped rows and columns excluded
-    np.testing.assert_allclose(moved[inner], rolled[inner], rtol=0, atol=atol)
-    assert np.abs(moved - base).max() > 0.1 * base.max()
-
-
-@vv.seam("optixstuff", "coronagraphoto")
-def test_detector_registration_adds_to_the_element_offset():
-    """Fails if the detector owner is not summed with the element owner.
-
-    Truth: an element offset of (+1, 0) pixels plus a registration of (+2, -2)
-    pixels is the roll by (+3, -2), as above; same bound.
-    """
-    scene, path, exposure, sampling, _ = _setup()
-    base = np.asarray(_planet(scene, path, exposure, sampling))
-    pixel_mas = _pixel_mas(path)
-    path = _with_element_offset(path, jnp.array([1.0, 0.0]) * pixel_mas)
-    detector = eqx.tree_at(
-        lambda d: d.registration_mas,
-        path.instruments[0].detector,
-        jnp.array([2.0, -2.0]) * pixel_mas,
-        is_leaf=lambda x: x is None,
-    )
-    path = with_instrument(path, detector=detector)
-    moved = np.asarray(_planet(scene, path, exposure, sampling))
     atol = roundoff(base.max(), n_ops=64, dtype=base.dtype)
     rolled = np.roll(base, (-2, 3), axis=(0, 1))
     inner = (slice(0, -2), slice(3, None))  # the wrapped rows and columns excluded
@@ -123,13 +95,13 @@ def test_offset_compiles_once_and_is_differentiable(precision):
     """
     scene, path, exposure, sampling, _ = _setup()
     pixel_mas = _pixel_mas(path)
-    path = _with_element_offset(path, jnp.zeros(2))
+    path = _with_offset(path, jnp.zeros(2))
     weights = jnp.asarray(np.random.default_rng(7).normal(size=(N, N)))
     traces = []
 
     def planet(offset_mas):
         edited = eqx.tree_at(
-            lambda p: p.instruments[0].attenuating_elements[0].image_offset_mas,
+            lambda p: p.instruments[0].detector.registration_mas,
             path,
             offset_mas,
         )
@@ -242,7 +214,7 @@ def test_three_pixel_shift_moves_star_planet_speckle_and_zodi_together():
     scene, path, exposure, sampling = _full_render(make_path(n=N, step=STEP_LOD))
     base = cp.photon_rates(scene, path, exposure, sampling=sampling)
     pixel_mas = _pixel_mas(path)
-    moved_path = _with_element_offset(path, jnp.array([3.0, 0.0]) * pixel_mas)
+    moved_path = _with_offset(path, jnp.array([3.0, 0.0]) * pixel_mas)
     moved = cp.photon_rates(scene, moved_path, exposure, sampling=sampling)
 
     support = np.asarray(base.supported)[0]
@@ -330,14 +302,8 @@ def test_band_product_shift_lands_at_the_commanded_pixel_at_every_node(
     base = cp.photon_rates(scene, observatory, exposure, sampling=sampling)
     (instrument,) = observatory.instruments
     pixel_mas = 1e3 * instrument.detector.pixel_scale_arcsec
-    moved_observatory = with_instrument(
-        observatory,
-        attenuating_elements=(
-            *instrument.attenuating_elements,
-            ConstantThroughput(
-                1.0, image_offset_mas=jnp.array([3.0, -2.0]) * pixel_mas
-            ),
-        ),
+    moved_observatory = with_registration(
+        observatory, jnp.array([3.0, -2.0]) * pixel_mas
     )
     moved = cp.photon_rates(scene, moved_observatory, exposure, sampling=sampling)
     nodes = np.asarray(sampling.quadrature.nodes_nm[0])
