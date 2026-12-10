@@ -542,9 +542,7 @@ def _matched(star, sep_lod, mutant=""):
             "T_core": float(throughput),
             "omega_core": float(omega_lod2),
             "CR_bd": bd,
-            "t_science": _exposure_time_s(
-                w, "AYO", record, detector, rates, bd, frame
-            ),
+            "t_science": _exposure_time_s(w, "AYO", record, detector, rates, bd, frame),
         }
 
     return {
