@@ -1,0 +1,766 @@
+"""Cross-code benchmark of the calculator's count rates against AYO and pyEDITH.
+
+The scored cells are the rows of ``data/etc_cross_code_cases.csv``. Each row
+holds a frozen reference value, the code and cell or commit it came from, its
+kind, the cap and the basis of the cap. The inputs of each star (workbook cells,
+catalog values and the zodi flux pyEDITH computed) are frozen in
+``data/etc_cross_code_inputs.csv``; neither code is imported and no workbook is
+read.
+
+Three row families score one yield package:
+
+* ``ayo``: the AYO workbook's geometry, the exozodi disk and a circle of 0.7
+  lambda/D of the inscribed diameter about the planet, against workbook cells
+  D52 to D55. The calculator's aperture route (``aperture_response``,
+  ``aperture_record``, ``aperture_rates``) integrates each source over the
+  circle with exact pixel overlaps; it never forms a detector image, because
+  point-sample estimators must not read pixel-integrated images.
+* ``truncation``: pyEDITH's geometry, a 256 by 256 detector at 0.25 lambda/D
+  pixels, the planet at the pixel pyEDITH reads for each of two offset nodes of
+  the coronagraph package, the truncation core of the detector image, against
+  pyEDITH's frozen terms at that pixel.
+* ``circle``: the same geometry with the AYO circle in place of the truncation
+  core. Its core throughput is held to a direct integral of the same package
+  data (code verification, not cross-code); its starlight and zodi are held to
+  pyEDITH.
+
+The solution-verification tests check the route against a direct fine-pitch
+integral at four pitches with the observed order; the control tests check the
+disk route against the local zodi for one flat radiance and the planet's
+orientation.
+
+The package frame is 8 m; the workbook's lambda/D is at 7.87 m. Positions,
+pixel pitch and stellar diameter are therefore stated in lambda/D and rendered at
+the package's own lambda/D, and the zodi radiances are rescaled by the ratio of
+the two squared scales, so that photons per lambda/D squared match the workbook.
+"""
+
+import csv
+from functools import cache
+from pathlib import Path
+
+import ineedvalidation as vv
+import jax.numpy as jnp
+import numpy as np
+import pytest
+import yippy
+from hwoutils.constants import Rsun2m, arcsec2rad, pc2m, rad2arcsec
+from hwoutils.conversions import lambda_d_to_arcsec
+from hwoutils.epoch import Epoch
+from optixstuff import (
+    ConstantThroughput,
+    Detector,
+    Instrument,
+    Observatory,
+    SimplePupil,
+    Telescope,
+)
+from optixstuff.apertures import Circular
+from optixstuff.grids import Image, Measure
+from optixstuff.performance import (
+    azimuthal_mean_profile,
+    circular_aperture,
+    core_window_half_width_pix,
+    profile_radii,
+    truncation_core,
+)
+from optixstuff.spectral import Band
+from skyscapes import PrecomputedZodi
+from skyscapes.disk import AbstractDisk, AYOExozodi
+from skyscapes.physical_model import GridPhysicalModel
+from skyscapes.scene import FlatStar, Planet, Scene
+
+import coronagraphoto as cp
+
+DATA = Path(__file__).parent / "data"
+YIP = "usort_offaxis_ovc"
+NATIVE_N, NATIVE_PITCH_LOD = 128, 0.5
+# The aperture route's detector: its pixel-limited bias falls as the pitch squared.
+ROUTE_N, ROUTE_PITCH_LOD = 256, 0.0625
+ROUTE_ANGLES = 16
+MATCHED_N, MATCHED_PITCH_LOD = 256, 0.25
+# The workbook's circle: 0.7 lambda/D of the 6.5 m inscribed diameter, at the
+# workbook's 7.87 m lambda/D.
+CIRCLE_RADIUS_INSCRIBED_LOD = 0.7
+INSCRIBED_DIAMETER_M = 6.5
+# The planet sits at +x on the detector for position angle 270 degrees at roll 0.
+PLANET_PA_DEG = 270.0
+ZODI_KNOTS_NM = (400.0, 700.0)
+BAND_WIDTH_NM = 1.0
+
+pytestmark = [
+    pytest.mark.slow(
+        reason=(
+            "pitch ladders on five stars down to 0.0625 lambda/D compile the "
+            "aperture programs at four detector sizes (about 3 GB), and the "
+            "mutant rows render each star again: 142 s for the module"
+        )
+    ),
+    pytest.mark.float64_only(reason="cross-code reference values at 0.1 percent"),
+]
+
+
+def _read(name):
+    with (DATA / name).open(newline="", encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+
+
+@cache
+def _inputs(star):
+    """The frozen inputs of one star, by quantity."""
+    return {
+        r["quantity"]: float(r["value"])
+        for r in _read("etc_cross_code_inputs.csv")
+        if r["star"] == star
+    }
+
+
+@cache
+def _coronagraph():
+    return yippy.open_yip(YIP).prepare().with_scene_operator()
+
+
+class _FlatDisk(AbstractDisk):
+    """A disk of one constant photon radiance, the control for the exozodi route.
+
+    Attributes:
+        radiance: Photons per second per square metre per nm per steradian.
+        flux_scale: Dimensionless factor on the radiance.
+    """
+
+    radiance: float
+    flux_scale: float = 1.0
+
+    def _photon_radiance_at(
+        self,
+        wavelength_nm,
+        time_d,
+        east_arcsec,
+        north_arcsec,
+        *,
+        star,
+        dist_pc,
+        inclination_deg,
+        position_angle_deg,
+    ):
+        wave = jnp.asarray(wavelength_nm)
+        sky = jnp.broadcast_shapes(jnp.shape(east_arcsec), jnp.shape(north_arcsec))
+        return jnp.full(wave.shape + sky, self.radiance)
+
+
+def _scene(w, scale, lod_wb, separation_lod, *, disk, diameter_lod):
+    """Workbook-flux star, planet, zodi and (optionally) exozodi at a separation.
+
+    ``disk`` is False for none, True for the analytic exozodi scaled to the
+    workbook's exozodi flux at the planet, or ``"flat"`` for a constant
+    radiance equal to the local zodi's.
+    """
+    dist = w["hpic_dist_pc"]
+    sep_arcsec = separation_lod * scale
+    rescale = (lod_wb / scale) ** 2
+    star = FlatStar(
+        flux_phot_per_nm_m2=w["F_star"] * 1e4,
+        fixed_diameter_arcsec=diameter_lod * scale,
+    )
+    contrast = w["F_p"] / w["F_star"]
+    planet = Planet(
+        jnp.ones(1),
+        GridPhysicalModel(
+            jnp.asarray(ZODI_KNOTS_NM),
+            jnp.array([0.0, 90.0, 180.0]),
+            jnp.full((1, 2, 3), contrast),
+        ),
+    )
+    zodi = PrecomputedZodi(
+        jnp.asarray(ZODI_KNOTS_NM),
+        jnp.full(2, w["F_zodi"] * 1e4 / arcsec2rad**2 * rescale),
+    )
+    exozodi = None
+    if disk == "flat":
+        exozodi = _FlatDisk(w["F_zodi"] * 1e4 / arcsec2rad**2 * rescale)
+    elif disk:
+        unit = AYOExozodi(level_zodis=w["nzodis"])
+        base = unit.photon_radiance_at(
+            jnp.array([w["lambda_nm"]]),
+            0.0,
+            jnp.asarray(-sep_arcsec),
+            jnp.asarray(0.0),
+            star=star,
+            dist_pc=dist,
+            inclination_deg=0.0,
+            position_angle_deg=0.0,
+        ).ravel()[0]
+        target = w["F_exozodi"] * 1e4 / arcsec2rad**2 * rescale
+        exozodi = AYOExozodi(level_zodis=w["nzodis"], flux_scale=target / base)
+    return Scene.from_classical(
+        star,
+        (planet,),
+        star_mass_Msun=w["hpic_mass_Msun"],
+        planet_mass_Msun=3e-6,
+        dist_pc=dist,
+        epoch=Epoch(2451545.0),
+        ra_deg=100.0,
+        dec_deg=-20.0,
+        a_AU=jnp.array([sep_arcsec * dist]),
+        e=jnp.zeros(1),
+        W_rad=jnp.deg2rad(PLANET_PA_DEG),
+        i_rad=jnp.zeros(1),
+        w_rad=jnp.zeros(1),
+        M0_rad=jnp.zeros(1),
+        epoch_d=0.0,
+        disk=exozodi,
+        local_zodi=zodi,
+    )
+
+
+def _hardware(w, coro, pitch_lod, n):
+    """The one-instrument observatory of a star: workbook area, throughput, QE."""
+    scale = float(coro.frame.lod_to_arcsec(w["lambda_nm"]))
+    detector = Detector(
+        pixel_scale_arcsec=pitch_lod * scale, shape=(n, n), qe=w["QE"] * w["dQE"]
+    )
+    return Observatory(
+        Telescope(
+            SimplePupil(
+                circumscribed_diameter_m=float(coro.frame.diameter_m),
+                collecting_area_m2=w["A"] / 1e4,
+            )
+        ),
+        (
+            Instrument(
+                "imager",
+                attenuating_elements=(ConstantThroughput(w["T_optical"]),),
+                coronagraph=coro,
+                detector=detector,
+            ),
+        ),
+        None,
+    )
+
+
+def _event(w, scene, observatory):
+    """The exposure and sampling of one narrow band about the band centre.
+
+    Both codes evaluate at the band centre and multiply by the bandwidth, so the
+    render is a narrow band about the centre and the rates are scaled by the
+    workbook bandwidth over the rendered width.
+    """
+    band = Band(w["lambda_nm"] - BAND_WIDTH_NM / 2, w["lambda_nm"] + BAND_WIDTH_NM / 2)
+    exposure = cp.build_exposure(
+        (band,), epoch=scene.epoch, instrument="imager", time_d=0.0, roll_deg=0.0
+    )
+    sampling = cp.build_sampling(
+        observatory, exposure, scene=scene, order=2, field_lod=0.0
+    )
+    return exposure, sampling
+
+
+def _render(w, scene, coro, pitch_lod, n):
+    """Electrons per second per pixel of each source, on one band."""
+    observatory = _hardware(w, coro, pitch_lod, n)
+    exposure, sampling = _event(w, scene, observatory)
+    images = cp.expected(scene, observatory, exposure, sampling=sampling)
+    to_workbook_band = w["dlambda_nm"] / BAND_WIDTH_NM
+    return {
+        name: to_workbook_band * np.asarray(getattr(images, field))[0]
+        for name, field in (
+            ("planet", "planet"),
+            ("star", "star_leakage"),
+            ("zodi", "local_zodi"),
+            ("exozodi", "exozodi"),
+        )
+    }
+
+
+def _chain(w):
+    """Electrons per second per unit flux density (photons/cm2/nm/s) at the primary."""
+    return w["dlambda_nm"] * w["A"] * w["T_optical"] * w["QE"] * w["dQE"]
+
+
+def _geometry(star):
+    w = _inputs(star)
+    coro = _coronagraph()
+    scale = float(coro.frame.lod_to_arcsec(w["lambda_nm"]))
+    lod_wb = float(lambda_d_to_arcsec(1.0, w["lambda_nm"], w["D"]))
+    return w, coro, scale, lod_wb
+
+
+def _circle_radius_lod(w):
+    return CIRCLE_RADIUS_INSCRIBED_LOD * w["D"] / INSCRIBED_DIAMETER_M
+
+
+def _diameter_lod(w, lod_wb):
+    """Stellar diameter in workbook lambda/D, from catalog radius and distance."""
+    return (
+        2.0
+        * w["hpic_R_sun"]
+        * Rsun2m
+        / (w["hpic_dist_pc"] * pc2m)
+        * rad2arcsec
+        / lod_wb
+    )
+
+
+MUTANTS = ("shifted_centre", "qe_x2", "throughput_p1", "separation_p1", "zodi_p1")
+
+
+def _mutated(w, mutant):
+    """Inputs of a deliberately wrong calculator setup, and its position offsets.
+
+    ``qe_x2`` doubles the quantum efficiency up to the detector's bound of one
+    (a factor of 1.48 for the workbook's 0.675).
+
+    Returns the changed inputs, the factor on the separation (of the scene and
+    of the aperture centre) and the offset of the aperture centre from the
+    planet, in lambda/D.
+    """
+    w = dict(w)
+    sep_factor, centre_shift = 1.0, 0.0
+    if mutant == "qe_x2":
+        # The detector bounds QE at one, so the doubled efficiency is capped there.
+        w["QE"] = min(1.0 / w["dQE"], 2.0 * w["QE"])
+    elif mutant == "throughput_p1":
+        w["T_optical"] *= 1.01
+    elif mutant == "zodi_p1":
+        w["F_zodi"] *= 1.01
+        w["F_exozodi"] *= 1.01
+    elif mutant == "separation_p1":
+        sep_factor = 1.01
+    elif mutant == "shifted_centre":
+        centre_shift = 0.5
+    elif mutant:
+        raise ValueError(mutant)
+    return w, sep_factor, centre_shift
+
+
+@cache
+def _route(star, pitch, n, sep_lod, disk=True, mutant=""):
+    """Count rates of one star from the aperture route, in electrons per second.
+
+    The route integrates each source over the circle with exact pixel overlaps
+    and no detector sampling of the scene operator. The scene has the planet at
+    ``sep_lod`` and the aperture is centred on it; ``mutant`` names a deliberate
+    defect. Returns the four rates, the pixel count of the circle and the
+    planet's throughput (the fraction of the planet's stellar-flux-normalised
+    PSF inside the circle).
+    """
+    w, coro, scale, lod_wb = _geometry(star)
+    w, sep_factor, centre_shift = _mutated(w, mutant)
+    scene = _scene(
+        w,
+        scale,
+        lod_wb,
+        sep_lod * sep_factor,
+        disk=disk,
+        diameter_lod=_diameter_lod(w, lod_wb),
+    )
+    observatory = _hardware(w, coro, pitch, n)
+    exposure, sampling = _event(w, scene, observatory)
+    read = (sep_lod * sep_factor + centre_shift) * scale
+    response = cp.aperture_response(
+        observatory.select("imager"),
+        sampling.quadrature,
+        rule=Circular(_circle_radius_lod(w), centre="source"),
+        n_separations=2,
+        n_angles=ROUTE_ANGLES,
+        max_separation_arcsec=read,
+    )
+    record = cp.aperture_record(
+        scene, observatory, exposure, response, sampling=sampling
+    )
+    # Position angle 270 deg at roll 0 puts the planet at +x, which is west
+    # of the star on the sky: the east offset of the read is negative.
+    rates = cp.aperture_rates(
+        record,
+        -read,
+        0.0,
+        contrast=w["F_p"] / w["F_star"],
+        time_d=0.0,
+    )
+    weights = np.asarray(sampling.quadrature.weights_nm)
+    band = w["dlambda_nm"] / BAND_WIDTH_NM * w["QE"] * w["dQE"]
+
+    def total(rate):
+        return float((np.asarray(rate) * weights).sum() * band)
+
+    out = {
+        "CR_p": total(rates.planet),
+        "CR_bs": total(rates.star_leakage),
+        "CR_bz": total(rates.local_zodi),
+        "CR_bez": total(rates.exozodi),
+        "n_pix": float(np.asarray(rates.n_pix).ravel()[0]),
+    }
+    out["T_p"] = out["CR_p"] / (w["F_p"] * _chain(w))
+    return out
+
+
+@cache
+def _native_image(star):
+    """The circle sum on a pixel-integrated detector image at the workbook pitch."""
+    w, coro, scale, lod_wb = _geometry(star)
+    scene = _scene(
+        w, scale, lod_wb, w["sp"], disk=True, diameter_lod=_diameter_lod(w, lod_wb)
+    )
+    maps = _render(w, scene, coro, NATIVE_PITCH_LOD, NATIVE_N)
+    planet = maps["planet"]
+    row, col = np.unravel_index(np.argmax(planet), planet.shape)
+    box = planet[row - 2 : row + 3, col - 2 : col + 3]
+    rows, cols = np.mgrid[row - 2 : row + 3, col - 2 : col + 3]
+    centre = (
+        float((rows * box).sum() / box.sum()),
+        float((cols * box).sum() / box.sum()),
+    )
+    radius_pix = _circle_radius_lod(w) / NATIVE_PITCH_LOD
+    out = {}
+    for term, name in (
+        ("CR_p", "planet"),
+        ("CR_bs", "star"),
+        ("CR_bz", "zodi"),
+        ("CR_bez", "exozodi"),
+    ):
+        flux, _, _ = circular_aperture(
+            jnp.asarray(maps[name]),
+            radius_pix,
+            NATIVE_PITCH_LOD,
+            fixed_center=centre,
+        )
+        out[term] = float(flux)
+    return out
+
+
+def _check_orientation(planet, sep_lod, pitch_lod, n):
+    """Fail with a diagnosis if the planet image does not peak where it should.
+
+    The planet is at +x, ``sep_lod`` from the centre of the detector, for
+    position angle 270 degrees at roll 0. A sign or orientation change in the
+    scene, the sampling or the detector makes it peak elsewhere.
+    """
+    row, col = np.unravel_index(np.argmax(planet), planet.shape)
+    centre = (n - 1) / 2.0
+    expected_col = centre + sep_lod / pitch_lod
+    assert abs(row - centre) <= 1.0 and abs(col - expected_col) <= 1.5, (
+        f"planet peaks at (row {row}, column {col}), expected column "
+        f"{expected_col:.1f} on row {centre:.1f}: "
+        + (
+            "mirrored in x"
+            if abs(col - (2 * centre - expected_col)) <= 1.5
+            else "moved"
+        )
+    )
+
+
+@cache
+def _matched(star, sep_lod, mutant=""):
+    """The reference code's geometry at one separation: no disk, 256 square."""
+    w, coro, scale, lod_wb = _geometry(star)
+    # pyEDITH computes its own local zodi; its flux is the input of these rows.
+    w, sep_factor, centre_shift = _mutated(w | {"F_zodi": w["pyedith_F_zodi"]}, mutant)
+    s = sep_lod * sep_factor
+    scene = _scene(
+        w, scale, lod_wb, s, disk=False, diameter_lod=_diameter_lod(w, lod_wb)
+    )
+    maps = _render(w, scene, coro, MATCHED_PITCH_LOD, MATCHED_N)
+    _check_orientation(maps["planet"], s, MATCHED_PITCH_LOD, MATCHED_N)
+    chain = _chain(w)
+    pitch = MATCHED_PITCH_LOD
+    centre = (MATCHED_N - 1) / 2.0
+    half_width = core_window_half_width_pix(pitch)
+
+    psf = maps["planet"] / (w["F_p"] * chain)
+    t_core, omega = truncation_core(
+        jnp.asarray(psf),
+        w["psf_trunc_ratio"],
+        pitch,
+        half_width_pix=half_width,
+    )
+    radius_lod = _circle_radius_lod(w)
+    flux, _, _ = circular_aperture(
+        jnp.asarray(psf),
+        radius_lod / pitch,
+        pitch,
+        half_width_pix=half_width,
+        fixed_center=(centre, centre + (s + centre_shift) / pitch),
+    )
+    t_circle, omega_circle = float(flux), float(np.pi * radius_lod**2)
+
+    star_fraction = maps["star"] / (w["F_star"] * chain)
+    radii = profile_radii(star_fraction.shape, (centre, centre))
+    profile = np.asarray(
+        azimuthal_mean_profile(jnp.asarray(star_fraction), (centre, centre), radii)
+    )
+    i_star = float(np.interp(s / pitch, radii, profile)) / pitch**2
+
+    row = MATCHED_N // 2
+    col = int(np.floor(MATCHED_N // 2 + s / pitch))
+    zodi_pixel = float(maps["zodi"][row, col])
+
+    def terms(throughput, omega_lod2):
+        return {
+            "T_core": float(throughput),
+            "omega_core": float(omega_lod2),
+            "CR_bs": w["F_star"] * chain * i_star * float(omega_lod2),
+            "CR_bz": float(omega_lod2) * zodi_pixel / pitch**2,
+        }
+
+    return {
+        "truncation": terms(t_core, omega),
+        "circle": terms(t_circle, omega_circle),
+    }
+
+
+def _measured(row, mutant=""):
+    case, star, term = row["case"], row["star"], row["term"]
+    if case == "ayo":
+        sep = _inputs(star)["sp"]
+        return _route(star, ROUTE_PITCH_LOD, ROUTE_N, sep, True, mutant)[term]
+    return _matched(star, float(row["sep_lod"]), mutant)[case][term]
+
+
+def _row_id(row):
+    point = f"-{row['point']}" if row["point"] else ""
+    return f"{row['case']}-{row['star'].replace(' ', '')}{point}-{row['term']}"
+
+
+def score_row(row, mutant=""):
+    """Measure one case-table row and compare it with its frozen reference.
+
+    Returns the measured value, the reference, the relative deviation and
+    whether it is within the row's cap. ``mutant`` names a deliberate defect of
+    the calculator setup (see ``MUTANTS``) to measure instead.
+    """
+    reference = float(row["reference_value"])
+    measured = _measured(row, mutant)
+    deviation = measured / reference - 1.0
+    return measured, reference, deviation, abs(deviation) <= float(row["cap"])
+
+
+def _rows(selector=lambda row: True):
+    params = []
+    for row in _read("etc_cross_code_cases.csv"):
+        if not selector(row):
+            continue
+        if row["kind"] == "cross-code-benchmark":
+            mark = vv.case(
+                "image-radiometry",
+                "cross-code-benchmark",
+                reference_code=row["reference_code"],
+            )
+        else:
+            mark = vv.case("image-radiometry", row["kind"])
+        marks = [mark]
+        if row["known_miss"]:
+            marks.append(pytest.mark.xfail(strict=True, reason=row["known_miss"]))
+        params.append(pytest.param(row, id=_row_id(row), marks=marks))
+    return params
+
+
+@pytest.mark.parametrize("row", _rows())
+def test_cross_code(row):
+    """Each count-rate term agrees with its frozen reference within its cap.
+
+    Fails if the radiometric chain from scene photons to electrons in an aperture
+    (flux scale, throughput, quantum efficiency, band, the aperture or core
+    estimator) departs from the reference by more than the row's cap. The cap
+    bounds measured over reference minus one. A row that misses for an
+    explained reason is a strict xfail naming the explanation; caps are never
+    widened to pass. Rows of kind code-verification hold a term to a
+    value computed from the same yippy data and are not cross-code evidence.
+    """
+    measured, reference, deviation, within = score_row(row)
+    assert within, (
+        f"{_row_id(row)}: measured {measured:.6g}, reference {reference:.6g}, "
+        f"deviation {deviation:+.4%} against cap {float(row['cap']):g}"
+    )
+
+
+def _mutation_rows():
+    return _rows(lambda row: row["cap_basis"].startswith("mutation"))
+
+
+@pytest.mark.parametrize("row", _mutation_rows())
+def test_cap_fails_its_mutants(row):
+    """A cap labelled mutation fails every mutant named in its row.
+
+    Fails if a deliberately wrong calculator setup (shifted aperture centre,
+    doubled quantum efficiency, throughput or zodi flux raised one percent,
+    separation raised one percent) stays within the cap the row claims to
+    guard with, so the cap would not notice that defect.
+    """
+    for mutant in row["mutants"].split(";"):
+        measured, reference, deviation, within = score_row(row, mutant)
+        assert not within, (
+            f"{_row_id(row)}: mutant {mutant} gives {measured:.6g} against "
+            f"{reference:.6g} ({deviation:+.4%}), inside cap {float(row['cap']):g}"
+        )
+
+
+ROUTE_STARS = tuple(
+    dict.fromkeys(r["star"] for r in _read("etc_cross_code_inputs.csv"))
+)
+LADDER_PITCHES_LOD = (0.5, 0.25, 0.125, 0.0625)
+FIELD_LOD = 16.0
+
+
+def _observed_order(values):
+    """Observed convergence order from three levels of halved pitch, or None."""
+    d_coarse = values[0] - values[1]
+    d_fine = values[1] - values[2]
+    if d_coarse * d_fine <= 0.0:
+        return None
+    return float(np.log2(d_coarse / d_fine))
+
+
+def _extrapolate(values, order):
+    return values[-1] + (values[-1] - values[-2]) / (2.0**order - 1.0)
+
+
+@cache
+def _direct_throughput(star, pitch):
+    """Fraction of the planet's PSF inside the circle, by direct sum on a fine grid."""
+    w, coro, scale, _ = _geometry(star)
+    sep = w["sp"]
+    n = round(2.0 * 10.0 / pitch)
+    grid = Detector(pixel_scale_arcsec=pitch * scale, shape=(n, n), qe=1.0).grid
+    grid = grid.to_lod(w["lambda_nm"], coro.frame)
+    image = coro.source_psfs(
+        w["lambda_nm"], jnp.array([sep]), jnp.array([0.0]), grid=grid
+    ).image
+    ones = Image(jnp.ones(grid.shape), grid, (), Measure.integral(), "unit")
+    rule = Circular(_circle_radius_lod(w), centre="source")
+    weights = np.asarray(rule.weights(ones, (sep, 0.0)))
+    return float((np.asarray(image.data)[0] * weights).sum())
+
+
+@vv.case("image-radiometry", "solution-verification")
+@pytest.mark.parametrize("star", ROUTE_STARS)
+def test_route_converges_to_the_direct_integral(star):
+    """The aperture route converges at second order to the direct integral.
+
+    Fails if the route's throughput stops converging at the order of its
+    pixel sampling, or its extrapolated limit leaves the extrapolated limit of
+    a direct sum of the planet's PSF over the circle on a fine grid by more than
+    0.05 percent; or if the star leakage or the exozodi, held at the finest
+    pitch, is more than half a percent from its limit at the observed order
+    (order bounded to one and two). The local zodi is smooth and is held to
+    change by less than 0.3 percent over the ladder.
+    """
+    sep = _inputs(star)["sp"]
+    ladder = {
+        p: _route(star, p, round(FIELD_LOD / p), sep, True) for p in LADDER_PITCHES_LOD
+    }
+    throughput = [ladder[p]["T_p"] for p in LADDER_PITCHES_LOD]
+    orders = [_observed_order(throughput[i : i + 3]) for i in (0, 1)]
+    assert all(o is not None and 1.6 <= o <= 2.4 for o in orders), (
+        f"route throughput orders {orders}, expected about 2"
+    )
+    limit = _extrapolate(throughput, orders[-1])
+    direct = [_direct_throughput(star, p) for p in (0.25, 0.125, 0.0625)]
+    direct_order = _observed_order(direct)
+    assert direct_order is not None and 1.6 <= direct_order <= 2.4
+    direct_limit = _extrapolate(direct, direct_order)
+    assert abs(limit / direct_limit - 1.0) < 5e-4, (
+        f"route limit {limit:.6g}, direct limit {direct_limit:.6g}"
+    )
+    for term in ("CR_bs", "CR_bez"):
+        values = [ladder[p][term] for p in LADDER_PITCHES_LOD]
+        order = _observed_order(values[1:])
+        order = 1.0 if order is None else min(max(order, 1.0), 2.0)
+        bias = (values[-1] - values[-2]) / (2.0**order - 1.0) / values[-1]
+        assert abs(bias) < 5e-3, f"{term}: finest-pitch bias {bias:+.4%}"
+    zodi = np.array([ladder[p]["CR_bz"] for p in LADDER_PITCHES_LOD])
+    assert np.ptp(zodi) / zodi[-1] < 3e-3
+
+
+@vv.case("image-radiometry", "code-verification")
+@pytest.mark.parametrize("star", ROUTE_STARS)
+def test_circle_pixel_count(star):
+    """The route's pixel count of the circle is its area over the pixel area.
+
+    Fails if the aperture weights lose or double count a pixel, or the circle
+    radius or the pixel pitch is misread: the count times the pixel area must
+    equal the circle's area to 0.01 percent.
+    """
+    w = _inputs(star)
+    out = _route(star, ROUTE_PITCH_LOD, ROUTE_N, w["sp"], True)
+    area = np.pi * _circle_radius_lod(w) ** 2
+    assert abs(out["n_pix"] * ROUTE_PITCH_LOD**2 / area - 1.0) < 1e-4
+
+
+@vv.case("image-radiometry", "code-verification")
+def test_planet_peaks_at_the_expected_pixel():
+    """The planet image peaks where the position angle puts it.
+
+    Fails with a diagnosis if a sign or orientation change in the scene, the
+    sampling or the detector moves the planet: position angle 270 degrees at
+    roll 0 puts it at +x, at the workbook separation from the centre.
+    """
+    star = ROUTE_STARS[0]
+    w, coro, scale, lod_wb = _geometry(star)
+    scene = _scene(w, scale, lod_wb, w["sp"], disk=False, diameter_lod=0.0)
+    maps = _render(w, scene, coro, NATIVE_PITCH_LOD, NATIVE_N)
+    _check_orientation(maps["planet"], w["sp"], NATIVE_PITCH_LOD, NATIVE_N)
+    with pytest.raises(AssertionError, match="mirrored in x"):
+        _check_orientation(maps["planet"][:, ::-1], w["sp"], NATIVE_PITCH_LOD, NATIVE_N)
+
+
+@vv.case("image-radiometry", "code-verification")
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "a point-sample circle estimator on a pixel-integrated detector image at "
+        "0.5 lambda/D pitch reads the planet 3.1 percent below the aperture route "
+        "(which integrates with exact overlaps); the estimator contract is that "
+        "point-sample estimators must not read pixel-integrated images"
+    ),
+)
+def test_point_sample_estimator_on_pixel_integrated_image():
+    """A point-sample estimator on a pixel-integrated image matches the route.
+
+    Fails if the circle sum of the pixel-integrated planet image at the
+    workbook's pitch departs from the aperture route by more than 0.5 percent.
+    It does, so the row is a strict xfail that documents why the scored rows
+    use the route and not detector images.
+    """
+    star = ROUTE_STARS[0]
+    image = _native_image(star)["CR_p"]
+    route = _route(star, ROUTE_PITCH_LOD, ROUTE_N, _inputs(star)["sp"], True)["CR_p"]
+    assert abs(image / route - 1.0) < 5e-3
+
+
+_FLAT_REASON = (
+    "the disk route reads {gap:.1f} percent below the local-zodi route for the "
+    "same flat radiance: the control ratio is {ratio:.3f}, not one"
+)
+_FLAT_RATIOS = {
+    "HIP 32439": 0.9207,
+    "HIP 77052": 0.9605,
+    "HIP 79672": 0.9218,
+    "HIP 26779": 0.9569,
+    "HIP 113283": 0.9590,
+}
+
+
+def _flat_params():
+    params = []
+    for star, ratio in _FLAT_RATIOS.items():
+        reason = _FLAT_REASON.format(gap=100.0 * (1.0 - ratio), ratio=ratio)
+        params.append(
+            pytest.param(star, marks=pytest.mark.xfail(strict=True, reason=reason))
+        )
+    return params
+
+
+@vv.case("image-radiometry", "code-verification")
+@pytest.mark.parametrize("star", _flat_params())
+def test_flat_disk_matches_local_zodi(star):
+    """A flat disk and the local zodi of equal radiance give equal count rates.
+
+    Fails if the disk route and the local-zodi route differ by more than 0.5
+    percent for one constant radiance: both integrate the same sky radiance
+    through the same coronagraph over the same aperture, so the ratio of the
+    exozodi to the local-zodi rate must be one, the ratio of the radiances.
+    Until it is one, a shortfall of the exozodi against a reference cannot be
+    attributed to that reference's radial law.
+    """
+    out = _route(star, ROUTE_PITCH_LOD, ROUTE_N, _inputs(star)["sp"], "flat")
+    assert abs(out["CR_bez"] / out["CR_bz"] - 1.0) < 5e-3
