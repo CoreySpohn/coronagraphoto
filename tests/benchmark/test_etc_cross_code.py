@@ -1,4 +1,4 @@
-"""Cross-code benchmark of the calculator's count rates against AYO and pyEDITH.
+"""Cross-code benchmark of the calculator against AYO, EBS, EXOSIMS and pyEDITH.
 
 The scored cells are the rows of ``data/etc_cross_code_cases.csv``. Each row
 holds a frozen reference value, the code and cell or commit it came from, its
@@ -7,7 +7,10 @@ catalog values and the zodi flux pyEDITH computed) are frozen in
 ``data/etc_cross_code_inputs.csv``; neither code is imported and no workbook is
 read.
 
-Three row families score one yield package:
+The workbook (``ETC_cal_detect.xlsx``, in pyEDITH's tests/validation_tests_battery
+at commit 37bc263) holds five stars at two bands (500 nm, 100 nm wide, and 1000 nm,
+200 nm wide), each with an AYO, an EBS and an EXOSIMS column. Four families score one
+yield package:
 
 * ``ayo``: the AYO workbook's geometry, the exozodi disk and a circle of 0.7
   lambda/D of the inscribed diameter about the planet, against workbook cells
@@ -15,6 +18,19 @@ Three row families score one yield package:
   ``aperture_record``, ``aperture_rates``) integrates each source over the
   circle with exact pixel overlaps; it never forms a detector image, because
   point-sample estimators must not read pixel-integrated images.
+* ``ebs`` and ``exosims``: the same aperture route fed that column's own inputs
+  (flux, planet contrast, zodi, exozodi surface brightness at the planet, separation,
+  hardware), against that column's cells. The exozodi is the column's printed surface
+  brightness as a flat disk. The AYO, EBS and EXOSIMS apertures differ, so these rows
+  measure the spread of the codes' conventions as well as this calculator.
+* ``ayo``, ``ebs`` and ``exosims`` also score the detector rate (dark and clock-induced
+  charge over the circle's detector pixels at the printed frame time), the speckle
+  floor (0.029 of the leakage), the frame time (one over 6.73 times the aperture
+  electron rate per pixel, pyEDITH's convention) and the exposure time. The time is
+  ``optixstuff.exposure_time`` for AYO (planet and twice the background variance) and
+  the EXOSIMS detection equation for EBS and EXOSIMS (background variance only), from
+  the route's rates; the workbook's printed companion stray-light rate is added as a
+  background and is not scored.
 * ``truncation``: pyEDITH's geometry, a 256 by 256 detector at 0.25 lambda/D
   pixels, the planet at the pixel pyEDITH reads for each of two offset nodes of
   the coronagraph package, the truncation core of the detector image, against
@@ -24,10 +40,11 @@ Three row families score one yield package:
   data (code verification, not cross-code); its starlight and zodi are held to
   pyEDITH.
 
-The solution-verification tests check the route against a direct fine-pitch
-integral at four pitches with the observed order; the control tests check the
-disk route against the local zodi for one flat radiance and the planet's
-orientation.
+Caps are registered in the case table before a row is scored and are never tuned to
+a residual (see the ``cap_basis`` column). The solution-verification tests check the
+route against a direct fine-pitch integral at four pitches with the observed order;
+the control tests check the disk route against the local zodi for one flat radiance
+and the planet's orientation.
 
 The package frame is 8 m; the workbook's lambda/D is at 7.87 m. Positions,
 pixel pitch and stellar diameter are therefore stated in lambda/D and rendered at
@@ -52,10 +69,14 @@ from optixstuff import (
     Detector,
     Instrument,
     Observatory,
+    PostProcessing,
+    Rates,
     SimplePupil,
     Telescope,
+    exposure_time,
 )
 from optixstuff.apertures import Circular
+from optixstuff.exposure import FramePlan
 from optixstuff.grids import Image, Measure
 from optixstuff.performance import (
     azimuthal_mean_profile,
@@ -85,7 +106,11 @@ CIRCLE_RADIUS_INSCRIBED_LOD = 0.7
 INSCRIBED_DIAMETER_M = 6.5
 # The planet sits at +x on the detector for position angle 270 degrees at roll 0.
 PLANET_PA_DEG = 270.0
-ZODI_KNOTS_NM = (400.0, 700.0)
+# Knots of the zodi and planet tables: the band centre minus 100 nm and plus 200 nm.
+ZODI_KNOTS_OFFSET_NM = (-100.0, 200.0)
+SPECKLE_FRACTION = 0.029  # every workbook column's noise floor over its leakage rate
+PHOTON_COUNT_DIVISOR = 6.73  # pyEDITH's frame time: 1 / (6.73 * electrons/s/pixel)
+BACKGROUND_FACTOR = 2.0  # AYO's variance factor on the background
 BAND_WIDTH_NM = 1.0
 EXOZODI_LAW_REL = 1e-5  # ten times the residuals of the five stars, at most 1e-6
 
@@ -107,12 +132,16 @@ def _read(name):
 
 
 @cache
-def _inputs(star):
-    """The frozen inputs of one star, by quantity."""
+def _inputs(star, band=500.0, code="AYO"):
+    """The frozen inputs of one workbook column (star, band, code), by quantity.
+
+    Rows with no code are catalog values of the star and apply to every column.
+    """
     return {
         r["quantity"]: float(r["value"])
         for r in _read("etc_cross_code_inputs.csv")
         if r["star"] == star
+        and (not r["code"] or (float(r["band_nm"]), r["code"]) == (band, code))
     }
 
 
@@ -153,8 +182,9 @@ def _scene(w, scale, lod_wb, separation_lod, *, disk, diameter_lod):
     """Workbook-flux star, planet, zodi and (optionally) exozodi at a separation.
 
     ``disk`` is False for none, True for the analytic exozodi scaled to the
-    workbook's exozodi flux at the planet, or ``"flat"`` for a constant
-    radiance equal to the local zodi's.
+    workbook's exozodi flux at the planet, ``"flat"`` for a constant
+    radiance equal to the local zodi's, or ``"printed"`` for a constant
+    radiance equal to the workbook column's printed exozodi surface brightness.
     """
     dist = w["hpic_dist_pc"]
     sep_arcsec = separation_lod * scale
@@ -164,21 +194,24 @@ def _scene(w, scale, lod_wb, separation_lod, *, disk, diameter_lod):
         fixed_diameter_arcsec=diameter_lod * scale,
     )
     contrast = w["F_p"] / w["F_star"]
+    knots = jnp.asarray([w["lambda_nm"] + o for o in ZODI_KNOTS_OFFSET_NM])
     planet = Planet(
         jnp.ones(1),
         GridPhysicalModel(
-            jnp.asarray(ZODI_KNOTS_NM),
+            knots,
             jnp.array([0.0, 90.0, 180.0]),
             jnp.full((1, 2, 3), contrast),
         ),
     )
     zodi = PrecomputedZodi(
-        jnp.asarray(ZODI_KNOTS_NM),
+        knots,
         jnp.full(2, w["F_zodi"] * 1e4 / arcsec2rad**2 * rescale),
     )
     exozodi = None
     if disk == "flat":
         exozodi = _FlatDisk(w["F_zodi"] * 1e4 / arcsec2rad**2 * rescale)
+    elif disk == "printed":
+        exozodi = _FlatDisk(w["F_exozodi"] * 1e4 / arcsec2rad**2 * rescale)
     elif disk:
         # The law carries the host star's flux and colour, so the library's own
         # normalisation serves every star; no per-star factor is fitted.
@@ -268,8 +301,8 @@ def _chain(w):
     return w["dlambda_nm"] * w["A"] * w["T_optical"] * w["QE"] * w["dQE"]
 
 
-def _geometry(star):
-    w = _inputs(star)
+def _geometry(star, band=500.0, code="AYO"):
+    w = _inputs(star, band, code)
     coro = _coronagraph()
     scale = float(coro.frame.lod_to_arcsec(w["lambda_nm"]))
     lod_wb = float(lambda_d_to_arcsec(1.0, w["lambda_nm"], w["D"]))
@@ -325,7 +358,7 @@ def _mutated(w, mutant):
 
 
 @cache
-def _route(star, pitch, n, sep_lod, disk=True, mutant=""):
+def _route(star, pitch, n, sep_lod, disk=True, mutant="", band=500.0, code="AYO"):
     """Count rates of one star from the aperture route, in electrons per second.
 
     The route integrates each source over the circle with exact pixel overlaps
@@ -335,7 +368,7 @@ def _route(star, pitch, n, sep_lod, disk=True, mutant=""):
     planet's throughput (the fraction of the planet's stellar-flux-normalised
     PSF inside the circle).
     """
-    w, coro, scale, lod_wb = _geometry(star)
+    w, coro, scale, lod_wb = _geometry(star, band, code)
     w, sep_factor, centre_shift = _mutated(w, mutant)
     scene = _scene(
         w,
@@ -499,17 +532,129 @@ def _matched(star, sep_lod, mutant=""):
     }
 
 
+def _detector(w):
+    """The workbook column's detector: dark current, clock-induced charge, read noise.
+
+    The route's rates are electrons already (quantum efficiency applied), so the
+    detector's own yield is one.
+    """
+    return Detector(
+        pixel_scale_arcsec=w["det_pixscale"] / 1e3,
+        shape=(8, 8),
+        qe=1.0,
+        dark_current_e_per_pixel_s=w["det_DC"],
+        clock_induced_charge_e_per_pixel_frame=w["det_CIC"],
+        read_noise_e_rms=w["det_RN"],
+    )
+
+
+def _rates_record(w, rates, n_pix, stray):
+    """One aperture's band-integrated electron rates as an optixstuff record."""
+    half = w["dlambda_nm"] / 2.0
+    bands = (Band(w["lambda_nm"] - half, w["lambda_nm"] + half),)
+
+    def one(value):
+        return jnp.asarray([value])
+
+    return Rates(
+        bands,
+        "electron",
+        planet=one(rates["CR_p"]),
+        star_leakage=one(rates["CR_bs"]),
+        local_zodi=one(rates["CR_bz"]),
+        exozodi=one(rates["CR_bez"]),
+        field_sources=one(stray),
+        n_pix=n_pix,
+    )
+
+
+def _detector_rate(detector, record, frame_time_s):
+    """Dark current plus clock-induced charge over the aperture, in electrons/s."""
+    quiet = Rates(
+        record.bands,
+        "electron",
+        planet=jnp.zeros(1),
+        n_pix=record.n_pix,
+    )
+    mean, _ = detector.mean_and_variance(quiet, FramePlan(frame_time_s, 1.0))
+    return float(mean[0]) / frame_time_s
+
+
+def _exposure_time_s(w, code, record, detector, rates, bd, frame_time_s):
+    """Seconds to the workbook's S/N: the equation of the workbook column's code.
+
+    AYO's column uses planet plus twice the background variance, which
+    ``optixstuff.exposure_time`` expresses with a background factor of two. EBS
+    and EXOSIMS use the detection equation, background variance only, which the
+    calculator does not express, so it is written from the same rates.
+    """
+    snr = w["SNR"]
+    leakage = rates["CR_bs"]
+    if code == "AYO":
+        result = exposure_time(
+            record,
+            detector,
+            snr,
+            frame_time_s=frame_time_s,
+            post_processing=PostProcessing(
+                speckle_residual_fraction=SPECKLE_FRACTION,
+                background_variance_factor=BACKGROUND_FACTOR,
+            ),
+        )
+        return float(result.time_s[0])
+    background = (
+        leakage + rates["CR_bz"] + rates["CR_bez"] + w.get("CR_bstray", 0.0) + bd
+    )
+    floor = SPECKLE_FRACTION * leakage
+    return snr**2 * background / (rates["CR_p"] ** 2 - (snr * floor) ** 2)
+
+
+@cache
+def _column_terms(star, band, code):
+    """Rates, detector rate, floor, frame time and exposure time of one column."""
+    w = _inputs(star, band, code)
+    disk = True if code == "AYO" else "printed"
+    rates = _route(star, ROUTE_PITCH_LOD, ROUTE_N, w["sp"], disk, "", band, code)
+    lod_mas = float(lambda_d_to_arcsec(1.0, w["lambda_nm"], w["D"])) * 1e3
+    pixel_lod = w["det_pixscale"] / lod_mas
+    n_pix = np.pi * _circle_radius_lod(w) ** 2 / pixel_lod**2
+    stray = w.get("CR_bstray", 0.0)
+    record = _rates_record(w, rates, n_pix, stray)
+    total = sum(rates[k] for k in ("CR_p", "CR_bs", "CR_bz", "CR_bez")) + stray
+    detector = _detector(w)
+    frame = w["t_photon_count"]
+    bd = _detector_rate(detector, record, frame)
+    return {
+        "CR_p": rates["CR_p"],
+        "CR_bs": rates["CR_bs"],
+        "CR_bz": rates["CR_bz"],
+        "CR_bez": rates["CR_bez"],
+        "CR_bd": bd,
+        "CR_NF": SPECKLE_FRACTION * rates["CR_bs"],
+        "t_frame": n_pix / (PHOTON_COUNT_DIVISOR * total),
+        "t_science": _exposure_time_s(w, code, record, detector, rates, bd, frame),
+    }
+
+
 def _measured(row, mutant=""):
     case, star, term = row["case"], row["star"], row["term"]
-    if case == "ayo":
-        sep = _inputs(star)["sp"]
-        return _route(star, ROUTE_PITCH_LOD, ROUTE_N, sep, True, mutant)[term]
+    if case in ("ayo", "ebs", "exosims"):
+        code, band = row["reference_code"], float(row["band_nm"] or 500.0)
+        if term in ("CR_p", "CR_bs", "CR_bz", "CR_bez") and (band, code) == (
+            500.0,
+            "AYO",
+        ):
+            sep = _inputs(star)["sp"]
+            return _route(star, ROUTE_PITCH_LOD, ROUTE_N, sep, True, mutant)[term]
+        assert not mutant, "mutants are defined for the 500 nm AYO rates only"
+        return _column_terms(star, band, code)[term]
     return _matched(star, float(row["sep_lod"]), mutant)[case][term]
 
 
 def _row_id(row):
     point = f"-{row['point']}" if row["point"] else ""
-    return f"{row['case']}-{row['star'].replace(' ', '')}{point}-{row['term']}"
+    band = f"-{row['band_nm']}nm" if row["band_nm"] else ""
+    return f"{row['case']}-{row['star'].replace(' ', '')}{point}-{row['term']}{band}"
 
 
 def score_row(row, mutant=""):
@@ -757,9 +902,9 @@ def test_flat_disk_matches_local_zodi(star):
     assert abs(out["CR_bez"] / out["CR_bz"] - 1.0) < 5e-3
 
 
-def _exozodi_law_over_workbook(star):
-    """The analytic law at the planet over the workbook's exozodi cell, one star."""
-    w, _, scale, lod_wb = _geometry(star)
+def _exozodi_law_over_workbook(star, band=500.0):
+    """The analytic law at the planet over the AYO column's exozodi cell, one star."""
+    w, _, scale, lod_wb = _geometry(star, band)
     scene = _scene(
         w, scale, lod_wb, w["sp"], disk=True, diameter_lod=_diameter_lod(w, lod_wb)
     )
@@ -778,8 +923,9 @@ def _exozodi_law_over_workbook(star):
 
 
 @vv.case("image-radiometry", "code-verification")
+@pytest.mark.parametrize("band", (500.0, 1000.0))
 @pytest.mark.parametrize("star", ROUTE_STARS)
-def test_exozodi_law_reproduces_the_workbook_without_a_fitted_factor(star):
+def test_exozodi_law_reproduces_the_workbook_without_a_fitted_factor(star, band):
     """The analytic law at its library normalisation equals the workbook's exozodi.
 
     Fails if, with no per-star factor, the law at the planet departs from the
@@ -788,4 +934,71 @@ def test_exozodi_law_reproduces_the_workbook_without_a_fitted_factor(star):
     workbook's printed fluxes), so a host-flux or colour error of a thousandth
     of a percent or more fails it.
     """
-    assert abs(_exozodi_law_over_workbook(star) - 1.0) < EXOZODI_LAW_REL
+    assert abs(_exozodi_law_over_workbook(star, band) - 1.0) < EXOZODI_LAW_REL
+
+
+def _printed(star, band, code):
+    """The workbook column's printed values by term, from the case table."""
+    return {
+        r["term"]: float(r["reference_value"])
+        for r in _read("etc_cross_code_cases.csv")
+        if r["case"] == code.lower()
+        and r["star"] == star
+        and float(r["band_nm"] or 500.0) == band
+    }
+
+
+# EXOSIMS columns at 500 nm whose printed time was left stale against the workbook's
+# own formula cell: the printed time over that cell.
+_STALE_TIME = {
+    ("HIP 32439", 500.0, "EXOSIMS"): 1.003324,
+    ("HIP 79672", 500.0, "EXOSIMS"): 1.000601,
+    ("HIP 26779", 500.0, "EXOSIMS"): 1.004427,
+    ("HIP 113283", 500.0, "EXOSIMS"): 0.997950,
+}
+_TIME_COLUMNS = [
+    pytest.param(
+        star,
+        band,
+        code,
+        marks=(
+            pytest.mark.xfail(
+                strict=True,
+                reason=(
+                    "the printed EXOSIMS time at 500 nm is stale against the "
+                    "workbook's own formula cell, by up to 0.4 percent"
+                ),
+            )
+            if (star, band, code) in _STALE_TIME
+            else ()
+        ),
+        id=f"{code}-{star.replace(' ', '')}-{band:g}nm",
+    )
+    for code in ("AYO", "EBS", "EXOSIMS")
+    for band in (500.0, 1000.0)
+    for star in ROUTE_STARS
+]
+
+
+@vv.case("image-radiometry", "code-verification")
+@pytest.mark.parametrize(("star", "band", "code"), _TIME_COLUMNS)
+def test_time_equations_reproduce_the_printed_time_from_printed_rates(star, band, code):
+    """Fed the workbook's own printed rates, the time equations return its time.
+
+    Fails if ``_exposure_time_s`` (``optixstuff.exposure_time`` with a background
+    factor of two for AYO, the detection equation for EBS and EXOSIMS) departs
+    from the printed science time by more than 2e-5 when it is given the
+    column's printed rates, printed detector rate and printed stray-light rate.
+    The bound is the rounding of seven printed figures through a squared rate.
+    This checks the time equations before any rate of the calculator enters.
+    """
+    w = _inputs(star, band, code)
+    printed = _printed(star, band, code)
+    rates = {k: printed[k] for k in ("CR_p", "CR_bs", "CR_bz", "CR_bez")}
+    bd = printed["CR_bd"]
+    detector = Detector(
+        pixel_scale_arcsec=1e-3, shape=(8, 8), qe=1.0, dark_current_e_per_pixel_s=bd
+    )
+    record = _rates_record(w, rates, 1.0, w.get("CR_bstray", 0.0))
+    time = _exposure_time_s(w, code, record, detector, rates, bd, w["t_photon_count"])
+    assert time == pytest.approx(printed["t_science"], rel=2e-5)
