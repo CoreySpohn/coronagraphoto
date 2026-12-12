@@ -16,7 +16,15 @@ from conftest import (
     with_instrument,
 )
 from hwoutils.numerics import roundoff, sum_roundoff
-from optixstuff import Band, FramePlan, Pointing, stack_exposure_data
+from optixstuff import (
+    Band,
+    DeliveredVarianceDetector,
+    EMCCDDetector,
+    FramePlan,
+    Pointing,
+    RampPlan,
+    stack_exposure_data,
+)
 from optixstuff.grids import Measure
 
 import coronagraphoto as cp
@@ -1582,13 +1590,40 @@ def test_aperture_record_requires_one_start_time(planned_observation):
     assert eqx.tree_equal(singleton, build(exposure))
 
 
-def test_observe_is_the_detector_draw_of_the_expected_electrons(planned_observation):
-    """The same key and detector draw give bitwise identical electrons."""
+@pytest.mark.parametrize(
+    ("detector_type", "quantity"),
+    [
+        (None, "electrons"),
+        (DeliveredVarianceDetector, None),
+        pytest.param(
+            EMCCDDetector,
+            "counted frame",
+            marks=pytest.mark.float64_only(reason="EMCCD probabilities and binding"),
+        ),
+    ],
+)
+def test_observe_is_the_detector_draw_of_the_expected_electrons(
+    planned_observation, detector_type, quantity, monkeypatch
+):
+    """Fails if a draw changes value, mislabels counts or needs external variance."""
     scene, instrument, exposure, sampling = planned_observation
+    detector = instrument.select("imager").detector
+    if detector_type is not None:
+        detector = detector_type(
+            pixel_scale_arcsec=detector.pixel_scale_arcsec, shape=(1, 1)
+        )
+        instrument = with_instrument(instrument, detector=detector)
+        sampling = cp.build_sampling(
+            instrument, exposure, order=1, field_lod=0.0, scene=scene
+        )
     key = jax.random.key(0)
+    if quantity is None:
+        monkeypatch.setattr(detector_type, "draw", lambda *args: pytest.fail("sampled"))
+        with pytest.raises(ValueError, match="variance"):
+            cp.observe(key, scene, instrument, exposure, sampling=sampling)
+        return
     result = cp.observe(key, scene, instrument, exposure, sampling=sampling)
     rates = cp.expected(scene, instrument, exposure, sampling=sampling)
-    detector = instrument.instruments[0].detector
     draw = eqx.filter_jit(detector.draw)(key, rates, exposure.plan)
     actual, expected = np.asarray(result.image.data), np.asarray(draw)
     assert actual.shape == expected.shape
@@ -1597,15 +1632,18 @@ def test_observe_is_the_detector_draw_of_the_expected_electrons(planned_observat
     assert result.exposure is exposure
     assert result.image.grid.orientation is None
     assert result.image.leading_axes == ("band",)
-    assert result.image.quantity == "electrons"
+    assert result.image.quantity == quantity
+    if quantity == "counted frame":
+        assert detector.bind(result, exposure.plan).observable == quantity
     assert result.image.measure == Measure.integral()
     assert result.variance is None
     assert result.flags is None
     np.testing.assert_array_equal(result.valid, np.ones(actual.shape, dtype=bool))
-    with pytest.raises(ValueError, match="FramePlan"):
-        cp.observe(
-            key, scene, instrument, replace(exposure, plan=None), sampling=sampling
-        )
+    for plan in (None, RampPlan(1.0, 2, 1)):
+        with pytest.raises(ValueError, match="FramePlan"):
+            cp.observe(
+                key, scene, instrument, replace(exposure, plan=plan), sampling=sampling
+            )
     with pytest.raises(NotImplementedError, match="offset_mas=None"):
         pointing = Pointing(exposure.pointing.roll_deg, [0.0, 0.0])
         cp.observe(

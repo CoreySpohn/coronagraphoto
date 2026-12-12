@@ -33,6 +33,7 @@ from hwoutils.leaves import is_concrete, is_traced
 from hwoutils.precision import like, precision_of
 from hwoutils.provenance import build_stamps, merge_stamps, qualify
 from optixstuff import (
+    ELECTRON_COUNT_QUANTITIES,
     Exposure,
     ExposureData,
     FramePlan,
@@ -763,11 +764,14 @@ def observe(
             static.
 
     Returns:
-        The measured electrons, with axes (band, y, x), and their exposure.
+        The detector observable, with axes (band, y, x), and its exposure.
+        Integrated electron counts retain the quantity ``"electrons"``.
 
     Raises:
         NotImplementedError: The exposure has an explicit pointing offset.
-        ValueError: The exposure has no frame plan, the event bands differ from
+        ValueError: The plan is missing or incompatible with the detector,
+            the detector requires delivered variance or declares an unsupported
+            observable, the event bands differ from
             the sampling bands, the instrument is not named in the
             observatory, or the scene has field sources or galaxies and the
             observatory states no observer or one whose trajectory misses the
@@ -789,6 +793,18 @@ def observe(
         sampling,
         static_beyond_speckle=False,
     )
+    detector = sel.detector
+    if not isinstance(exposure.plan, detector.plan_type):
+        raise ValueError(
+            f"observe needs a {detector.plan_type.__name__} for this detector"
+        )
+    if "model" not in detector.variance_sources:
+        raise ValueError("observe requires a detector with model variance")
+    quantity = detector.observable
+    if quantity in ELECTRON_COUNT_QUANTITIES:
+        quantity = "electrons"
+    elif quantity not in ("counted frame", "electron/s"):
+        raise ValueError(f"unsupported detector observable {quantity!r}")
     admitted = status_ok(rates.status, unverified=unverified)
     # A refused trial is drawn from zero rates, so a NaN or negative rate of a
     # fatal render cannot trip the detector's checks before it is masked.
@@ -800,16 +816,16 @@ def observe(
         ),
         rates,
     )
-    electrons = _draw(sel.detector, key, drawn, exposure.plan)
-    if not jnp.issubdtype(electrons.dtype, jnp.floating):
-        electrons = electrons.astype(rates.planet.dtype)
-    electrons = jnp.where(admitted, electrons, electrons.dtype.type(jnp.nan))
+    values = _draw(detector, key, drawn, exposure.plan)
+    if not jnp.issubdtype(values.dtype, jnp.floating):
+        values = values.astype(rates.planet.dtype)
+    values = jnp.where(admitted, values, values.dtype.type(jnp.nan))
     image = Image(
-        electrons,
+        values,
         _detector_grid(sel, None),
         ("band",),
         Measure.integral(),
-        "electrons",
+        quantity,
     )
     policy = {"unverified": "allow"} if unverified == "allow" else {}
     built_at = merge_stamps(
@@ -821,5 +837,5 @@ def observe(
         ),
         quadrature_facts(sampling.quadrature, values=True),
     )
-    valid = jnp.broadcast_to(admitted, electrons.shape)
+    valid = jnp.broadcast_to(admitted, values.shape)
     return ExposureData(image, exposure, valid=valid, built_at=built_at)

@@ -28,7 +28,6 @@ from optixstuff.coronagraph import (
 from optixstuff.grids import (
     Image,
     Measure,
-    PixelGrid,
     SkyOrientation,
     coverage,
     footprint_overlap,
@@ -96,26 +95,12 @@ def _planet_samples(
     return jnp.where(psfs.valid[:, None, None], psfs.image.data, 0)
 
 
-# Disk sub-samples per source-cell side; see ``_refined``.
+# Disk and galaxy sub-samples per source-cell side.
 _DISK_SUBSAMPLE = 4
 
 # The unverified-stamp warning blames the first frame outside this package, the
 # caller's line, however many internal layers a public reader has.
 _OWN_FRAMES = (os.path.join(os.path.dirname(__file__), ""),)
-
-
-def _refined(grid, factor):
-    """The same field of view cut into ``factor`` times finer cells per side."""
-    (bxx, bxy), (byx, byy) = grid.basis
-    return PixelGrid(
-        tuple(n * factor for n in grid.shape),
-        (grid.center_x + 0.5) * factor - 0.5,
-        (grid.center_y + 0.5) * factor - 0.5,
-        ((bxx / factor, bxy / factor), (byx / factor, byy / factor)),
-        grid.unit,
-        grid.frame,
-        grid.orientation,
-    )
 
 
 def _node_rates(
@@ -288,7 +273,7 @@ def _node_rates(
         # integer factor and summed back to source cells, so sky off the
         # detector still scatters onto it.
         sources = coro.scene_grid
-        fine = _refined(sources, _DISK_SUBSAMPLE)
+        fine = sources.refined(_DISK_SUBSAMPLE)
         radiance = scene.photon_radiance(
             wavelength_nm,
             time_d,
@@ -325,7 +310,7 @@ def _node_rates(
                 "offset or the galaxies"
             )
         sources = coro.scene_grid
-        fine = _refined(sources, _DISK_SUBSAMPLE)
+        fine = sources.refined(_DISK_SUBSAMPLE)
         radiance = scene.field_galaxy_radiance(
             node["field_galaxies"],
             node["galaxy_centres"],
