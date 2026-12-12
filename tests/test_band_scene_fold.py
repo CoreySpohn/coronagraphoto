@@ -495,9 +495,9 @@ def test_multiband_product_folds_each_band_under_jit(
 
 @pytest.mark.medium(reason="two 256 by 256 renders of twelve nodes")
 def test_galaxies_and_field_sources_fold_with_the_disk(
-    tmp_path, precision, operator_calls
+    tmp_path, precision, operator_calls, monkeypatch
 ):
-    """Fails if the folded galaxies or field point source differ from per-node.
+    """Fails if the disk or galaxies bypass grid refinement or fold incorrectly.
 
     The scene adds two Sersic galaxies and a point source to the stored
     problem. Galaxies and the point source share the field-source image, and
@@ -505,7 +505,17 @@ def test_galaxies_and_field_sources_fold_with_the_disk(
     """
     images = expected_images(tmp_path, field=True)
     assert len(operator_calls) == 1
+    refinements = []
+    refined = PixelGrid.refined
+
+    def record(grid, factor, margin=0):
+        refinements.append((factor, margin))
+        return refined(grid, factor, margin)
+
+    monkeypatch.setattr(PixelGrid, "refined", record)
     reference = _per_node_electrons(tmp_path, field=True)
+    # The photon reader traces one node with both extended sources.
+    assert refinements == [(4, 0), (4, 0)]
     assert np.max(np.abs(reference["field_sources"])) > 0
     _assert_matches_per_node(images, reference, images.keys())
 
