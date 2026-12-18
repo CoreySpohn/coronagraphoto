@@ -356,11 +356,10 @@ def test_galaxy_values_do_not_retrace():
             capacity=4,
         )
     )
-    calls = []
 
     @eqx.filter_jit
+    @eqx.debug.assert_max_traces(max_traces=1)
     def total(s):
-        calls.append(1)
         return jnp.sum(
             cp.photon_rates(s, path, exposure, sampling=sampling).field_sources
         )
@@ -389,7 +388,6 @@ def test_galaxy_values_do_not_retrace():
         ),
     )
     second = total(varied)
-    assert len(calls) == 1
     assert float(first) > 0 and float(second) > 0 and float(first) != float(second)
 
 

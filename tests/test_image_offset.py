@@ -97,7 +97,6 @@ def test_offset_compiles_once_and_is_differentiable(precision):
     pixel_mas = _pixel_mas(path)
     path = _with_offset(path, jnp.zeros(2))
     weights = jnp.asarray(np.random.default_rng(7).normal(size=(N, N)))
-    traces = []
 
     def planet(offset_mas):
         edited = eqx.tree_at(
@@ -108,13 +107,12 @@ def test_offset_compiles_once_and_is_differentiable(precision):
         return _planet(scene, edited, exposure, sampling)
 
     @eqx.filter_jit
+    @eqx.debug.assert_max_traces(max_traces=1)
     def total(offset_mas):
-        traces.append(1)
         return jnp.sum(weights * planet(offset_mas))
 
     for fraction in ((0.0, 0.0), (0.3, -0.2), (-1.4, 2.6)):
         total(jnp.asarray(fraction) * pixel_mas)
-    assert len(traces) == 1
     if precision == np.float64:
         offset = jnp.array([0.3, 0.2]) * pixel_mas
         h = 1e-3 * pixel_mas

@@ -227,10 +227,9 @@ def test_a_jitted_render_does_not_retrace_when_only_the_surface_values_change(
     scene = toy_scene()
     observatory = toy_observatory()
     loss = _loss_of(scene, observatory, ("f1", "f2"))
-    traces = []
 
+    @eqx.debug.assert_max_traces(max_traces=1)
     def surface_render(coeffs):
-        traces.append(1)
         return jax.value_and_grad(loss)(coeffs) if variant == "grad" else loss(coeffs)
 
     staged = eqx.filter_jit(surface_render)
@@ -244,7 +243,6 @@ def test_a_jitted_render_does_not_retrace_when_only_the_surface_values_change(
         "Compiling" in r.message and "surface_render" in r.message
         for r in caplog.records
     )
-    assert len(traces) == 1
     assert compiles == 1
     values = [float(o[0] if variant == "grad" else o) for o in outputs]
     assert len(set(values)) == 3
