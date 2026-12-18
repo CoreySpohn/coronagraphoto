@@ -195,11 +195,10 @@ def test_field_values_do_not_retrace():
     """Fails if an offset, a flux or the valid mask is static to the renderer."""
     path, exposure, sampling = _setup()
     scene = _scene(_field([0.02, -0.01], [0.01, 0.03], [1e-3, 2e-3], capacity=4))
-    calls = []
 
     @eqx.filter_jit
+    @eqx.debug.assert_max_traces(max_traces=1)
     def total(s):
-        calls.append(1)
         return jnp.sum(
             cp.photon_rates(s, path, exposure, sampling=sampling).field_sources
         )
@@ -219,7 +218,6 @@ def test_field_values_do_not_retrace():
         ),
     )
     second = total(varied)
-    assert len(calls) == 1
     assert float(first) > 0 and float(second) > 0 and float(first) != float(second)
 
 

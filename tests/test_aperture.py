@@ -1182,10 +1182,9 @@ def test_record_builds_under_jit_and_jit_vmap_with_the_instrument_closed_over(sl
 
     # One compilation serves two commanded times and two rolls, because the stamps
     # are facts of the hardware and the layout and not of any value.
-    traces = []
 
+    @eqx.debug.assert_max_traces(max_traces=1)
     def build_at(time_d, roll_deg):
-        traces.append(1)
         moved = replace(exposure, time_d=time_d, pointing=ox.Pointing(roll_deg))
         return cp.aperture_record(
             scene, observatory, moved, response, sampling=sampling
@@ -1194,7 +1193,6 @@ def test_record_builds_under_jit_and_jit_vmap_with_the_instrument_closed_over(sl
     compiled = jax.jit(build_at)
     first = compiled(jnp.asarray(0.0), jnp.asarray(0.0))
     second = compiled(jnp.asarray(3.0), jnp.asarray(25.0))
-    assert len(traces) == 1
     assert first.build_time_d == 0.0 and second.build_time_d == 3.0
     assert second.pointing.roll_deg == 25.0
     assert second.built_at == first.built_at

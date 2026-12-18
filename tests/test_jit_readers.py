@@ -571,7 +571,6 @@ def test_observe_returns_exposure_data_with_the_sampling_stamp():
     the producer version is stamped. The roll lives on the exposure and one
     program serves two rolls.
     """
-    traces = []
     scene = make_system(planet_groups=(), separation_arcsec=jnp.empty(0))
     path = make_path(n=8, step=0.5, detector_n=3)
     detector = IdealDetector(
@@ -588,8 +587,8 @@ def test_observe_returns_exposure_data_with_the_sampling_stamp():
     sampling = build_sampling(path, exposure, order=1, field_lod=0.0, scene=scene)
 
     @eqx.filter_jit
+    @eqx.debug.assert_max_traces(max_traces=1)
     def read(key, scene, path, exposure, roll):
-        traces.append(None)
         pointed = eqx.tree_at(lambda e: e.pointing.roll_deg, exposure, roll)
         return observe(key, scene, path, pointed, sampling=sampling)
 
@@ -614,7 +613,6 @@ def test_observe_returns_exposure_data_with_the_sampling_stamp():
         assert result.exposure.pointing.roll_deg == roll
         stamps.append(result.built_at)
 
-    assert len(traces) == 1
     assert stamps[0] == stamps[1]
     facts = dict(stamps[0])
     assert facts.pop("producer_version").startswith("str:")
