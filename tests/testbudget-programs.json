@@ -1,0 +1,20 @@
+{
+  "cpu": {
+    "position-photon_rates-float32": {
+      "temp_bytes": 602487,
+      "flops": 2590540
+    },
+    "position-expected-float32": {
+      "temp_bytes": 541344,
+      "flops": 2475435
+    },
+    "position-photon_rates-float64": {
+      "temp_bytes": 1052842,
+      "flops": 2590570
+    },
+    "position-expected-float64": {
+      "temp_bytes": 872352,
+      "flops": 2475467
+    }
+  }
+}

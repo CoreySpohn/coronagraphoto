@@ -232,7 +232,7 @@ def _position_grad_setup(knots):
     return scene_of, path, exposure, sampling
 
 
-def _position_grads(knots):
+def _position_grads(knots, program_budget=None):
     """Reverse gradients of the planet image sum with respect to ``a_AU``.
 
     Returns the photon-reader gradient (a ``lax.map`` over nodes), the
@@ -252,7 +252,11 @@ def _position_grads(knots):
             return read(scene_of(x), path, exposure, sampling=sampling).planet.sum()
 
         grad = jax.jit(jax.grad(total))
-        temp = grad.lower(a).compile().memory_analysis().temp_size_in_bytes
+        exe = grad.lower(a).compile()
+        if program_budget is None:
+            temp = exe.memory_analysis().temp_size_in_bytes
+        else:
+            temp = program_budget(f"position-{read.__name__}-{a.dtype}", exe)
         out.append((grad(a), temp))
     return sampling.quadrature.nodes_nm.shape[1], out
 
@@ -260,7 +264,9 @@ def _position_grads(knots):
 @pytest.mark.slow(
     reason="two readers and node counts, with and without checkpointing, 26 s in CI"
 )
-def test_node_checkpoint_keeps_reverse_gradients_and_flat_memory(monkeypatch):
+def test_node_checkpoint_keeps_reverse_gradients_and_flat_memory(
+    monkeypatch, program_budget
+):
     """Fails if the node render is unchecked or the checkpoint changes a gradient.
 
     Truth: the unwrapped node function (``jax.checkpoint`` replaced by the
@@ -275,7 +281,9 @@ def test_node_checkpoint_keeps_reverse_gradients_and_flat_memory(monkeypatch):
     import jax
 
     small_nodes, small = _position_grads(4)
-    large_nodes, large = _position_grads(8)
+    # Guard absolute cost at 12 nodes as well as growth relative to 4.
+    # Allow 20 percent above the measured CPU costs for compiler variation.
+    large_nodes, large = _position_grads(8, program_budget)
     assert large_nodes == 3 * small_nodes
     for (_, t_small), (g_large, t_large) in zip(small, large, strict=True):
         assert t_large < 1.3 * t_small, t_large / t_small
