@@ -47,7 +47,7 @@ from skyscapes.scene import FlatStar, Sources
 import coronagraphoto as cp
 from coronagraphoto import _render as render
 from coronagraphoto import simulation
-from coronagraphoto.aperture import _bilinear, _linear, _on_detector, _ring_moments
+from coronagraphoto.aperture import _bilinear, _lattice, _on_detector, _ring_moments
 
 
 class _TentCoronagraph(AbstractImagingCoronagraph):
@@ -805,17 +805,41 @@ def test_aperture_lattice_edge_precision_closed():
         np.testing.assert_array_equal(read(*args), [True, True, False])
 
 
+@pytest.mark.float64_only(reason="float64 maps with float32 aperture weights")
+def test_wide_background_keeps_narrow_pixel_sums(render_problem):
+    """Fails if wide backgrounds promote the aperture counts or lose precision."""
+    _, instrument, _, sampling = render_problem
+    response = canonical(_response(instrument, sampling), precision="float32")
+    q = sampling.quadrature
+    supported = jnp.ones((1, 6, 6), bool).at[0, 1, 1].set(False)
+    # The fractional part disappears if a map is cast to the kernel dtype.
+    level = 1 + 2.0**-30
+    maps = jnp.full((1, 3, q.nodes_nm.shape[1], 6, 6), level, dtype=q.weights_nm.dtype)
+    background, pixels, bad = _lattice(maps, supported, response, q)
+    _, narrow_pixels, narrow_bad = _lattice(
+        maps.astype(jnp.float32), supported, response, q
+    )
+    assert background.dtype == np.float64
+    assert pixels.dtype == np.float32
+    kernel = np.asarray(response.kernels[0, 0, 0, 0], dtype=np.float64)
+    expected = level * kernel.sum()
+    np.testing.assert_allclose(
+        background[0, 0, 0, 0, 6, 6], expected, rtol=0, atol=ulps(kernel.size, expected)
+    )
+    np.testing.assert_array_equal(pixels, narrow_pixels)
+    np.testing.assert_array_equal(bad, narrow_bad)
+
+
 @pytest.mark.float64_only(reason="float32 interpolation traces inside x64")
 def test_aperture_interpolation_precision_closed():
-    """Linear and bilinear reads of an affine table are exact at binary offsets.
+    """Bilinear reads and edge continuation are exact at binary offsets.
 
     Fails if indexing or interpolation widens narrow queries under x64.
     """
     table = jnp.arange(9, dtype=jnp.float32).reshape(3, 3)
     row, column = jnp.float32(0.25), jnp.float32(1.5)
-    assert_precision_closed(_linear, table[0], column)
     assert_precision_closed(_bilinear, table, row, column)
-    np.testing.assert_array_equal(_linear(table[0], column), (1.5, True))
+    np.testing.assert_array_equal(_bilinear(table, -row, column), (0.75, False))
     np.testing.assert_array_equal(_bilinear(table, row, column), (2.25, True))
 
 

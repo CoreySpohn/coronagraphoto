@@ -60,7 +60,7 @@ from coronagraphoto._render import (
     _band_ids,
     _detector_grid,
     _field_offsets,
-    _host_child_index,
+    _host_child_indices,
     _host_stage,
     _planet_positions,
     _refuse_numpy_leaves,
@@ -121,13 +121,17 @@ def _scene_observer(scene, observatory):
     return observer
 
 
+@eqx.filter_jit
+def _source_valid(model, center, x, y):
+    """Return only admission flags so unused image work can be eliminated."""
+    return model.source_psfs(center, x.ravel(), y.ravel()).valid
+
+
 def _planet_support(model, pointing, center, positions):
     """Read one band's source-domain mask on the detector orientation."""
     native = model.at_wavelength(center).source_grid
     x, y = _source_offsets_lod(center, pointing, native, positions)
-    return model.source_psfs(center, x.ravel(), y.ravel()).valid.reshape(
-        positions.shape[1:]
-    )
+    return _source_valid(model, center, x, y).reshape(positions.shape[1:])
 
 
 def planet_source_support(
@@ -306,13 +310,12 @@ def _source_support(scene, observatory, exposure, sampling, read_positions):
         if isinstance(coro, MultiBandCoronagraph)
         else (coro,)
     )
-    for w, center in enumerate(centers):
-        # The renderer reads a sole held component at every node, as here.
-        model = models[0]
-        if model.band_averaged and len(models) > 1:
-            model = models[w]
-        elif len(models) > 1:
-            model = models[_host_child_index(models, quadrature.bands[w].center_nm)]
+    if len(models) == 1:
+        models = models * len(quadrature.bands)
+    elif not coro.band_averaged:
+        ids = _host_child_indices(models, [band.center_nm for band in quadrature.bands])
+        models = tuple(models[i] for i in ids)
+    for w, (model, center) in enumerate(zip(models, centers, strict=True)):
         support[w] = np.asarray(
             _planet_support(model, exposure.pointing, center, positions)
         )

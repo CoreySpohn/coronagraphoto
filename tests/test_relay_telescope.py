@@ -157,7 +157,9 @@ def test_a_missing_telescope_root_fails_loudly_and_the_record_builder_binds_it()
     assert "telescope.surface" not in bound
     with pytest.raises(ValueError, match=r"instruments\[f1\].*owner 'telescope'"):
         _frozen_reads(
-            _units(sel, Quadrature.build((FILTERS["f1"][0],), order=2)),
+            _units(
+                sel, sel.coronagraph, Quadrature.build((FILTERS["f1"][0],), order=2)
+            ),
             ("uniform_sky_map",),
             None,
         )
@@ -257,10 +259,8 @@ def test_a_shifted_surface_is_served_by_both_readers_without_refusal():
     a 1 nm coefficient shift changes the summed rate by far more than roundoff.
     The record's cached sky map is the build-surface one (its sensitivity is
     pinned in physicaloptix); the record lists the live surface among its reads.
-    A response measured on the old surface is refused for the new one by the
-    existing response check (a live-reader property, not a stamp), also exact.
-    A response measured on the old surface is refused for the new one by the
-    existing response check (a live-reader property, not a stamp), also exact.
+    A response measured on the old surface is refused for the new one even
+    when the relay is closed over in a trace. This requires a live probe.
     """
     scene = with_zodi(toy_scene(), LeinertZodi())
     observatory = toy_observatory()
@@ -287,7 +287,12 @@ def test_a_shifted_surface_is_served_by_both_readers_without_refusal():
         scene, shifted, exposure, response_on(shifted), sampling=sampling
     )
     assert "observatory.telescope.surface" in record.reads
+    stale = response_on(observatory)
+
+    def build():
+        return cp.aperture_record(scene, shifted, exposure, stale, sampling=sampling)
+
     with pytest.raises(ValueError, match="built for another coronagraph"):
-        cp.aperture_record(
-            scene, shifted, exposure, response_on(observatory), sampling=sampling
-        )
+        build()
+    with pytest.raises(ValueError, match="built for another coronagraph"):
+        jax.eval_shape(build)

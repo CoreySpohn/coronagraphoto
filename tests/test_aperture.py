@@ -15,7 +15,9 @@ import optixstuff as ox
 import pytest
 from conftest import (
     GaussianCoronagraph,
+    IntegratedGaussianCoronagraph,
     PlateauCoronagraph,
+    gaussian_pixels,
     leinert_radiance,
     make_path,
     make_system,
@@ -55,6 +57,7 @@ from yippy import open_yip
 
 import coronagraphoto as cp
 from coronagraphoto._version import __version__
+from coronagraphoto.aperture import _weight_reader
 
 _RULE = Circular(0.7)
 _BANDS = (Band(500.0, 600.0),)
@@ -1569,18 +1572,18 @@ def test_aperture_tables_image_the_real_nodes_only(monkeypatch):
     assert len(set(counts)) > 1 and max(counts) == width
 
     imaged, summed = [], []
-    ring_moments, lattice = aperture._ring_moments, aperture._lattice
+    ring_moments, correlate = aperture._ring_moments, aperture._correlate_band
 
     def counted_moments(model, detector, wavelengths_nm, *args):
         imaged.append(np.asarray(wavelengths_nm))
         return ring_moments(model, detector, wavelengths_nm, *args)
 
-    def counted_lattice(maps, *args):
-        summed.append(maps.shape[1])
-        return lattice(maps, *args)
+    def counted_correlate(maps, *args):
+        summed.append(maps.shape[0])
+        return correlate(maps, *args)
 
     monkeypatch.setattr(aperture, "_ring_moments", counted_moments)
-    monkeypatch.setattr(aperture, "_lattice", counted_lattice)
+    monkeypatch.setattr(aperture, "_correlate_band", counted_correlate)
     response = cp.aperture_response(_sel(observatory), sampling.quadrature, **options)
     assert sum(map(len, imaged)) == options["n_separations"] * sum(counts) + len(bands)
     nodes = np.asarray(sampling.quadrature.nodes_nm)
@@ -1591,8 +1594,8 @@ def test_aperture_tables_image_the_real_nodes_only(monkeypatch):
     record = cp.aperture_record(
         scene, observatory, exposure, response, sampling=sampling
     )
-    # One sum per band of the three maps, then the pixel count and support.
-    assert summed[: len(bands)] == [3 * n for n in counts]
+    # Each band batches the three backgrounds with pixel count and support.
+    assert summed == [3 * n + 2 for n in counts]
     monkeypatch.undo()
 
     for i, band in enumerate(bands):
@@ -2028,28 +2031,39 @@ def test_aperture_geometry_uses_the_child_at_the_band_center():
         np.testing.assert_array_equal(response.throughput_supported[0], True)
 
 
-@pytest.mark.parametrize("product", ["band_average", "single_wavelength", "straddling"])
+class _ChromaticBand(IntegratedGaussianCoronagraph):
+    """Fixed angular scale with wavelength-dependent admission and throughput."""
+
+    def source_psfs(self, wavelength_nm, x_lod, y_lod, *, grid=None):
+        result = super().source_psfs(wavelength_nm, x_lod, y_lod, grid=grid)
+        valid = result.valid & (wavelength_nm >= 530)
+        data = result.image.data * (wavelength_nm / 540)
+        image = replace(result.image, data=jnp.where(valid[:, None, None], data, 0))
+        return ox.coronagraph.SourcePSFs(image, valid)
+
+
+@pytest.mark.parametrize(
+    "product", ["band_average", "chromatic_band", "single_wavelength", "straddling"]
+)
 def test_aperture_reads_each_nodes_product_and_scale(gaussian_observation, product):
     """Both aperture moments use the analytic Gaussian on each detector pixel.
 
+    Fails if a fixed scale also freezes chromatic source images or admission.
     The circle weights are inputs. Independent SciPy integrals, multiplied by
     the covering child's throughput, give the ring and probe fractions.
     The peak-scaled bound covers 128 operations for detector geometry,
     four erf endpoints, their differences and the aperture products,
     plus the weighted-sum reduction depth.
     """
-    from conftest import IntegratedGaussianCoronagraph, gaussian_pixels
-
-    from coronagraphoto.aperture import _weights
-
+    averaged = product in ("band_average", "chromatic_band")
     coro = None
+    if product == "chromatic_band":
+        coro = _ChromaticBand(Band(480, 720), True, (543.0,))
     if product == "straddling":
         blue = IntegratedGaussianCoronagraph(Band(480, 543), False, throughput=0.1)
         red = IntegratedGaussianCoronagraph(Band(543, 720), False, throughput=0.7)
         coro = ox.MultiBandCoronagraph((blue, red))
-    _, observatory, _, sampling = gaussian_observation(
-        product == "band_average", coro=coro
-    )
+    _, observatory, _, sampling = gaussian_observation(averaged, coro=coro)
     q = sampling.quadrature
     detector = _sel(observatory).detector
     frame = _sel(observatory).coronagraph.frame
@@ -2069,17 +2083,21 @@ def test_aperture_reads_each_nodes_product_and_scale(gaussian_observation, produ
         / float(detector.pixel_scale_arcsec)
     )
 
+    source_weights = _weight_reader(_RULE, frame, detector.shape, radius)
+
     def moments(wave, x_arcsec, y_arcsec):
-        scale_nm = center if product == "band_average" else wave
+        scale_nm = center if averaged else wave
         lod = float(frame.lod_to_arcsec(scale_nm))
         pixels = gaussian_pixels(
             detector, frame, scale_nm, x_arcsec / lod, y_arcsec / lod, 0.35
         )
-        amplitude = (0.1 if wave < 543 else 0.7) if coro is not None else 0.3
+        amplitude = 0.3
+        if product == "straddling":
+            amplitude = 0.1 if wave < 543 else 0.7
+        if product == "chromatic_band":
+            amplitude = 0.3 * wave / 540 if wave >= 530 else 0.0
         pitch = float(detector.pixel_scale_arcsec)
-        weights = _weights(
-            _RULE, frame, detector.shape, radius, x_arcsec / pitch, y_arcsec / pitch
-        )
+        weights = np.asarray(source_weights(x_arcsec / pitch, y_arcsec / pitch))
         return [amplitude * np.sum(weights**power * pixels) for power in (1, 2)]
 
     dtype = response.throughput.dtype
@@ -2087,7 +2105,14 @@ def test_aperture_reads_each_nodes_product_and_scale(gaussian_observation, produ
         1.0, np.prod(detector.shape), dtype=dtype
     )
     angle = np.pi * (np.sqrt(5.0) - 1)
-    assert np.all(response.throughput_supported)
+    if product == "chromatic_band":
+        valid = waves >= 530
+        assert valid.any() and not valid.all()
+        np.testing.assert_array_equal(
+            response.throughput_supported[0], np.repeat(valid[:, None], 2, axis=1)
+        )
+    else:
+        assert np.all(response.throughput_supported)
     for k, (x, y) in enumerate(
         ((0, 0), (separation * np.cos(angle), separation * np.sin(angle)))
     ):
@@ -2717,16 +2742,16 @@ def test_aperture_weights_of_many_sources_share_one_program():
     grid is larger than the source window, so the sources move the window
     origin and a window start that became static would compile per source.
     """
-    from coronagraphoto.aperture import _weights
-
     frame = Frame(500, 6, "circumscribed")
     radius = 3.5
     shape = (61, 61)
     rng = np.random.default_rng(5)
 
+    weights = _weight_reader(_RULE, frame, shape, radius)
+
     def sweep(n):
         for dx, dy in rng.uniform(-20, 20, (n, 2)):
-            _weights(_RULE, frame, shape, radius, dx, dy)
+            weights(dx, dy)
 
     testbudget_compiles.install()
     jax.clear_caches()

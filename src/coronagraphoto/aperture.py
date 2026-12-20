@@ -78,7 +78,7 @@ from skyscapes import AbstractLocalZodi, Scene
 from coronagraphoto._render import (
     _OWN_FRAMES,
     _band_center_dtype,
-    _host_child_index,
+    _host_child_indices,
     _host_stage,
     _real_counts,
     _routed_children,
@@ -326,8 +326,8 @@ class ApertureRecord(eqx.Module):
         )
 
 
-def _weights(rule, frame, shape, radius_pix, dx_pix, dy_pix, dtype=None):
-    """Coverage of each pixel by the rule's circle, offset from the grid centre."""
+def _weight_reader(rule, frame, shape, radius_pix, dtype=None):
+    """Prepare one grid for source offsets in pixels from its center."""
     step = rule.radius_lod / radius_pix
     grid = PixelGrid.regular(shape, step, "lod", frame=frame)
     ones = Image(
@@ -337,7 +337,11 @@ def _weights(rule, frame, shape, radius_pix, dx_pix, dy_pix, dtype=None):
         Measure.integral(),
         "stellar_flux_fraction",
     )
-    return np.asarray(rule.weights(ones, (dx_pix * step, dy_pix * step)))
+
+    def weights(dx_pix, dy_pix):
+        return rule.weights(ones, (dx_pix * step, dy_pix * step))
+
+    return weights
 
 
 def _ring_moments(
@@ -387,12 +391,16 @@ def _sample_ring(
         )
         return jnp.where(psfs.valid, moments, 0), psfs.valid
 
+    if model.band_averaged:
+        # vmap broadcasts results independent of its mapped input. A fixed
+        # product computes one PSF stack per ring, while a model that still
+        # uses wavelength for its images or validity keeps those node values.
+        return jax.vmap(node)(wavelengths_nm)
     return jax.lax.map(node, wavelengths_nm)
 
 
-def _band_models(selected, quadrature, rule):
+def _band_models(detector, coro, quadrature, rule):
     """Per band: coronagraph model, lambda/D frame and aperture radius in pixels."""
-    detector, coro = selected.detector, selected.coronagraph
     scale = float(detector.pixel_scale_arcsec)
     models, frames, radii = [], [], []
     for band in quadrature.bands:
@@ -412,22 +420,21 @@ def _band_models(selected, quadrature, rule):
     return models, frames, radii
 
 
-def _node_model(coro, band_model, wavelength_nm):
-    """Select a child per node only for dispatched single-wavelength products."""
-    if isinstance(coro, MultiBandCoronagraph) and not coro.band_averaged:
-        return coro.coronagraphs[_host_child_index(coro.coronagraphs, wavelength_nm)]
-    return band_model
-
-
 def _node_groups(coro, band_model, nodes_nm):
     """Group consecutive real nodes that read the same child."""
+    waves = np.asarray(nodes_nm)
+    if not isinstance(coro, MultiBandCoronagraph) or coro.band_averaged:
+        return [(band_model, waves)]
+    models = coro.coronagraphs
+    ids = _host_child_indices(models, waves)
     groups = []
-    for wave in np.asarray(nodes_nm):
-        child = _node_model(coro, band_model, wave)
-        if not groups or child is not groups[-1][0]:
-            groups.append((child, []))
-        groups[-1][1].append(wave)
-    return [(child, np.asarray(nodes)) for child, nodes in groups]
+    start = 0
+    for i in range(1, len(ids)):
+        if models[ids[i]] is not models[ids[start]]:
+            groups.append((models[ids[start]], waves[start:i]))
+            start = i
+    groups.append((models[ids[start]], waves[start:]))
+    return groups
 
 
 def _probe_index(supported_row):
@@ -438,7 +445,8 @@ def _probe_index(supported_row):
 
 def _probe(
     model,
-    selected,
+    detector,
+    coro,
     rule,
     frame,
     radius,
@@ -458,25 +466,20 @@ def _probe(
     k = _probe_index(supported[mid])
     if k is None:
         return np.nan
-    detector = selected.detector
     separation = limit if k == supported.shape[-1] - 1 else k * float(step)
-    weights = _weights(
-        rule,
-        frame,
-        detector.grid.shape,
-        radius,
-        separation / float(detector.pixel_scale_arcsec),
-        0.0,
-        band_center_nm.dtype,
+    weights = _weight_reader(
+        rule, frame, detector.grid.shape, radius, band_center_nm.dtype
     )
+    offset = separation / float(detector.pixel_scale_arcsec)
+    [(child, wave)] = _node_groups(coro, model, nodes_nm[mid : mid + 1])
     moments, _ = _ring_moments(
-        _node_model(selected.coronagraph, model, nodes_nm[mid]),
+        child,
         detector,
-        nodes_nm[mid : mid + 1],
+        wave,
         band_center_nm,
         np.array([separation]),
         np.array([0.0]),
-        weights[None],
+        weights(offset, 0.0)[None],
     )
     return float(moments[0, 0, 0])
 
@@ -494,13 +497,12 @@ def _padded_slots(quadrature):
     ]
 
 
-def _units(selected, quadrature):
+def _units(selected, coro, quadrature):
     """Per coronagraph model a product reads: its owner path, label prefix and model.
 
     A single product has one unit. A multiband product has one per child the
     quadrature can reach (every child when the nodes are traced).
     """
-    coro = selected.coronagraph
     path = selected.owner_path("coronagraph")
     if not isinstance(coro, MultiBandCoronagraph):
         return [(path, "coronagraph", coro)]
@@ -518,7 +520,7 @@ def _model_stamps(model) -> Stamps:
     return () if stamps is None else tuple(stamps)
 
 
-def _hardware_stamps(selected, quadrature) -> Stamps:
+def _hardware_stamps(selected, quadrature, units) -> Stamps:
     """Build facts of a selected view and a quadrature, from static data only.
 
     The slot's pupil fact is ``hardware_facts``'s (the declared id, or a digest
@@ -531,7 +533,7 @@ def _hardware_stamps(selected, quadrature) -> Stamps:
             for label, value in prefix_stamps(prefix, _model_stamps(model))
             if label != f"{prefix}.pupil_id"
         )
-        for _, prefix, model in _units(selected, quadrature)
+        for _, prefix, model in units
     ]
     return merge_stamps(
         hardware_facts(selected),
@@ -628,7 +630,15 @@ def check_response(
         TypeError: ``selected`` is not the view of ``Observatory.select``.
     """
     require_selected(selected)
-    current = _hardware_stamps(selected, quadrature)
+    with jax.ensure_compile_time_eval():
+        coro = selected.coronagraph
+    units = _units(selected, coro, quadrature)
+    return _check_response(response, selected, coro, quadrature, units)
+
+
+def _check_response(response, selected, coro, quadrature, units):
+    """Check stamps and probes with the binding for this build or standalone check."""
+    current = _hardware_stamps(selected, quadrature, units)
     unverified = set(
         check_pupil_forms(
             response.built_at,
@@ -640,7 +650,7 @@ def check_response(
     if not is_concrete(selected, quadrature, response):
         return tuple(sorted(unverified | {"values"}))
     with jax.ensure_compile_time_eval():
-        _compare_response(selected, quadrature, response)
+        _compare_response(selected, coro, quadrature, response)
     return tuple(sorted(unverified))
 
 
@@ -655,7 +665,7 @@ def _separation_limit(step, words, last):
     return last * pitch
 
 
-def _compare_response(selected, quadrature, response):
+def _compare_response(selected, coro, quadrature, response):
     nodes, built = (
         np.asarray(quadrature.nodes_nm),
         np.asarray(response.quadrature.nodes_nm),
@@ -664,7 +674,9 @@ def _compare_response(selected, quadrature, response):
         raise ValueError("the response was built for other wavelength nodes")
     if quadrature.bands != response.quadrature.bands:
         raise ValueError("the response was built for other bands")
-    models, frames, radii = _band_models(selected, quadrature, response.rule)
+    models, frames, radii = _band_models(
+        selected.detector, coro, quadrature, response.rule
+    )
     counts = _real_counts(quadrature)
     # Allow eight float32 epsilons at each stored radius in pixels.
     radius_rtol = 8 * eps(COARSEST)
@@ -686,7 +698,8 @@ def _compare_response(selected, quadrature, response):
         expected = float(response.probe[w])
         measured = _probe(
             model,
-            selected,
+            selected.detector,
+            coro,
             response.rule,
             frame,
             float(response.radius_pix[w]),
@@ -720,16 +733,16 @@ def aperture_response(
 
     A host-side build, run once per instrument and band set and reused for
     every target: it costs ``n_separations * n_angles`` point-source images
-    per real wavelength node. A padded slot of a band with fewer nodes than
-    the widest is not imaged; its tables repeat the band's first real node.
+    per real wavelength node, or per band for a fixed band average.
+    Padded slots repeat the band's first real node without imaging it again.
     Sources sit on ``n_separations`` rings, evenly spaced from zero to
     ``max_separation_arcsec`` (by default the largest separation whose
     aperture stays on the detector), ``n_angles`` to a ring. Each source
     is imaged on the detector pixels by ``coronagraph.source_psfs`` and summed
     in an aperture centred on it. A band-averaged product uses the observing
-    band's centre for every image. For single-wavelength children a node reads
-    its covering child at the node scale. The aperture keeps the radius and
-    frame of the band-centre child.
+    band's center for the angular scale of every image. For single-wavelength
+    children a node reads its covering child at the node scale. The aperture
+    keeps the radius and frame of the band-center child.
 
     ``quadrature`` must be the one the records will be built on, for example
     ``coronagraphoto.build_sampling(...).quadrature``. Only a
@@ -771,7 +784,8 @@ def aperture_response(
     detector = selected.detector
     grid = detector.grid
     scale = float(detector.pixel_scale_arcsec)
-    models, frames, radii = _band_models(selected, quadrature, rule)
+    coro = selected.coronagraph
+    models, frames, radii = _band_models(detector, coro, quadrature, rule)
     if max_separation_arcsec is None:
         max_separation_arcsec = (min(grid.shape) / 2 - 1 - max(radii)) * scale
     if max_separation_arcsec <= 0:
@@ -790,17 +804,19 @@ def aperture_response(
     size = 2 * int(np.ceil(max(radii) + 1)) + 1
     kernels = np.empty((2, len(models), 2, 2, size, size))
     for w, (model, frame, radius) in enumerate(zip(models, frames, radii, strict=True)):
+        kernel_weights = _weight_reader(rule, frame, (size, size), radius, dtype)
+        source_weights = _weight_reader(rule, frame, grid.shape, radius, dtype)
         for a, b in np.ndindex(2, 2):
-            kernel = _weights(rule, frame, (size, size), radius, b / 2, a / 2, dtype)
+            kernel = np.asarray(kernel_weights(b / 2, a / 2))
             kernels[:, w, a, b] = kernel, kernel**2
         center_nm = np.asarray(quadrature.bands[w].center_nm, dtype=dtype)
-        groups = _node_groups(selected.coronagraph, model, nodes[w, : counts[w]])
+        groups = _node_groups(coro, model, nodes[w, : counts[w]])
         for k, separation in enumerate(separations):
             angle = 2 * np.pi * (np.arange(n_angles) + (k * _GOLDEN) % 1) / n_angles
             x, y = separation * np.cos(angle), separation * np.sin(angle)
-            weights = np.stack(
+            weights = jnp.stack(
                 [
-                    _weights(rule, frame, grid.shape, radius, dx, dy, dtype)
+                    source_weights(dx, dy)
                     for dx, dy in zip(x / scale, y / scale, strict=True)
                 ]
             )
@@ -817,7 +833,8 @@ def aperture_response(
     probe = [
         _probe(
             model,
-            selected,
+            detector,
+            coro,
             rule,
             frame,
             radius,
@@ -831,7 +848,7 @@ def aperture_response(
             zip(models, frames, radii, strict=True)
         )
     ]
-    units = _units(selected, quadrature)
+    units = _units(selected, coro, quadrature)
     # A live reader of the coronagraph (``source_psfs``) takes nothing frozen,
     # so a complete path adds no frozen read here.
     reads = qualify(
@@ -848,7 +865,7 @@ def aperture_response(
         ),
     ) + qualify("sampling", ("quadrature.nodes_nm", "quadrature.weights_nm"))
     built_at = merge_stamps(
-        _hardware_stamps(selected, quadrature),
+        _hardware_stamps(selected, quadrature, units),
         build_stamps(
             producer="coronagraphoto.aperture_response",
             producer_version=__version__,
@@ -891,29 +908,51 @@ def _on_detector(radius_pix, ny, nx):
     return inside[0][:, :, None] & inside[1][:, None, :]
 
 
-def _lattice(maps, kernels, radius_pix):
-    """Sum per-pixel maps (W, B, ny, nx) in apertures, to (2, W, B, 2 ny, 2 nx).
-
-    An aperture cut by the detector edge has no complete sum and reads zero.
-    """
-    n_bands, n_maps, ny, nx = maps.shape
+def _correlate_band(maps, kernels, inside):
+    """Correlate B maps with both moments at all four half-pixel phases."""
+    n_maps, ny, nx = maps.shape
     size = kernels.shape[-1]
     dtype = jnp.result_type(maps, kernels)
-    maps, kernels = maps.astype(dtype), kernels.astype(dtype)
-    bands = []
-    for w in range(n_bands):
-        # Cross-correlation: output pixel (i, j) under kernel phase (a, b) is
-        # the aperture centred at pixel position (i + a / 2, j + b / 2).
-        sums = jax.lax.conv_general_dilated(
-            maps[w][:, None],
-            kernels[:, w].reshape(8, 1, size, size),
-            window_strides=(1, 1),
-            padding="SAME",
-        ).reshape(n_maps, 2, 2, 2, ny, nx)
-        sums = sums.transpose(1, 0, 4, 2, 5, 3).reshape(2, n_maps, 2 * ny, 2 * nx)
-        inside = _on_detector(radius_pix[w : w + 1], ny, nx)[0]
-        bands.append(jnp.where(inside, sums, 0))
-    return jnp.stack(bands, axis=1)
+    sums = jax.lax.conv_general_dilated(
+        maps.astype(dtype)[:, None],
+        kernels.astype(dtype).reshape(8, 1, size, size),
+        window_strides=(1, 1),
+        padding="SAME",
+    ).reshape(n_maps, 2, 2, 2, ny, nx)
+    # Interleave each pixel with its half-pixel neighbor on both axes.
+    sums = sums.transpose(1, 0, 4, 2, 5, 3).reshape(2, n_maps, 2 * ny, 2 * nx)
+    return jnp.where(inside, sums, 0)
+
+
+def _lattice(maps, supported, response, quadrature):
+    """Sum the real background nodes, pixel weights and unsupported pixels."""
+    shape = maps.shape[-2:]
+    dtype = response.kernels.dtype
+    inside = _on_detector(response.radius_pix, *shape)
+    ones = jnp.ones(shape, dtype=dtype)
+    counts = _real_counts(quadrature)
+    backgrounds, pixels, unsupported = [], [], []
+    for w, slots in enumerate(_padded_slots(quadrature)):
+        real = maps[w, :, : counts[w]].reshape(-1, *shape)
+        kernels = response.kernels[:, w]
+        masks = jnp.stack((ones, (~supported[w]).astype(dtype)))
+        if jnp.result_type(real, kernels) == dtype:
+            sums = _correlate_band(jnp.concatenate((real, masks)), kernels, inside[w])
+            background, coverage = sums[:, :-2], sums[:, -2:]
+        else:
+            # Wider radiometry must not promote the pixel or support sums.
+            background = _correlate_band(real, kernels, inside[w])
+            coverage = _correlate_band(masks, kernels, inside[w])
+        # Only the three backgrounds have a node axis and need padding.
+        band = background.reshape(2, 3, counts[w], *background.shape[-2:])
+        backgrounds.append(band[:, :, slots])
+        pixels.append(coverage[:, 0])
+        unsupported.append(~inside[w] | (coverage[0, 1] > 0))
+    return (
+        jnp.stack(backgrounds, axis=1),
+        jnp.stack(pixels, axis=1),
+        jnp.stack(unsupported),
+    )
 
 
 def _refuse_field_light(scene, reader):
@@ -1039,12 +1078,12 @@ def aperture_record(
     time_d, speckle_time_d = _scalar_event_times(time_d, speckle_time_d)
     quadrature = sampling.quadrature
     nodes = quadrature.nodes_nm
-    unverified = check_response(response, sel, quadrature)
+    units = _units(sel, coro, quadrature)
+    unverified = _check_response(response, sel, coro, quadrature, units)
     if is_concrete(response, sel, quadrature):
         warn_unverified(
             unverified, what="aperture response", skip_file_prefixes=_OWN_FRAMES
         )
-    units = _units(sel, quadrature)
     _require_fresh(units, ("uniform_sky_map",))
     images = _run(
         scene,
@@ -1064,36 +1103,11 @@ def aperture_record(
         [getattr(images, name) for name in ("star_leakage", "local_zodi", "exozodi")],
         axis=1,
     )
-    n_bands = nodes.shape[0]
-    shape = maps.shape[-2:]
-    # Sum the real nodes of each band only; a padded slot repeats the first.
-    counts = _real_counts(quadrature)
-    background = jnp.stack(
-        [
-            _lattice(
-                maps[w : w + 1, :, : counts[w]].reshape(1, -1, *shape),
-                response.kernels[:, w : w + 1],
-                response.radius_pix[w : w + 1],
-            ).reshape(2, 3, -1, 2 * shape[0], 2 * shape[1])[:, :, slots]
-            for w, slots in enumerate(_padded_slots(quadrature))
-        ],
-        axis=1,
+    background, n_pix, unsupported = _lattice(
+        maps, images.supported, response, quadrature
     )
     star_leakage, uniform_sky, exozodi = jnp.moveaxis(background, 2, 0)
     dtype = response.kernels.dtype
-    n_pix = _lattice(
-        jnp.ones((n_bands, 1, *shape), dtype=dtype),
-        response.kernels,
-        response.radius_pix,
-    )[:, :, 0]
-    # An aperture is unsupported when it leaves the detector or any pixel under
-    # it is: the weighted count of unsupported pixels is positive.
-    bad = _lattice(
-        (~images.supported).astype(dtype)[:, None],
-        response.kernels,
-        response.radius_pix,
-    )[0, :, 0]
-    unsupported = ~_on_detector(response.radius_pix, *shape) | (bad > 0)
 
     gain = jax.vmap(sel.effective_area_m2)(nodes.ravel()).reshape(nodes.shape)
     build_time = like(time_d, response.kernels)
@@ -1293,22 +1307,6 @@ def check_record(
     )
 
 
-def _linear(table, position):
-    """Read the last axis of a table at a fractional index.
-
-    Returns the value and whether the position lies inside the table. The
-    read clamps to the table, so the value is finite and its gradient exact
-    everywhere; outside the table it is the edge's linear continuation and the
-    caller replaces it.
-    """
-    last = table.shape[-1] - 1
-    k = jnp.clip(jnp.floor(position), 0, last - 1).astype(int)
-    pair = jax.lax.dynamic_slice_in_dim(table, k, 2, axis=-1)
-    fraction = position - k
-    value = pair[..., 0] + fraction * (pair[..., 1] - pair[..., 0])
-    return value, (position >= 0) & (position <= last)
-
-
 def _ring_segment(separation, pitch, limit, last, xp):
     """Select the contributing rings using a single decision resolution."""
     inside = separation <= limit
@@ -1354,8 +1352,7 @@ def _array_position(record, east, north):
 def _bilinear(table, row, column):
     """Read the last two axes of a table at a fractional index.
 
-    Returns the value and whether the position lies inside the table, as
-    :func:`_linear` does.
+    Outside the table, continue the edge linearly and return False.
     """
     lead = table.shape[:-2]
     last_row, last_column = table.shape[-2] - 1, table.shape[-1] - 1
@@ -1363,8 +1360,13 @@ def _bilinear(table, row, column):
     j = jnp.clip(jnp.floor(column), 0, last_column - 1).astype(int)
     # One slice of the four neighbours, so a read never touches a full map.
     corners = jax.lax.dynamic_slice(table, (*(0,) * len(lead), i, j), (*lead, 2, 2))
-    value, _ = _linear(corners, column - j)
-    value, _ = _linear(value, row - i)
+
+    def blend(pair, fraction):
+        lo, hi = pair[..., 0], pair[..., 1]
+        return lo + fraction * (hi - lo)
+
+    rows = blend(corners, column - j)
+    value = blend(rows, row - i)
     inside = (row >= 0) & (row <= last_row) & (column >= 0) & (column <= last_column)
     return value, inside
 
@@ -1666,8 +1668,11 @@ def scene_aperture_rates(
         warn_unverified(
             unverified, what="aperture record", skip_file_prefixes=_OWN_FRAMES
         )
-    east, north = scene.positions(time_d)
-    planet = scene.sources(record.quadrature, record.resolution, time_d).planets
+    ephemeris = scene.ephemeris(time_d)
+    east, north = scene.positions(time_d, ephemeris=ephemeris)
+    planet = scene.sources(
+        record.quadrature, record.resolution, time_d, ephemeris=ephemeris
+    ).planets
 
     def read(east_arcsec, north_arcsec, planet, valid, time):
         rates = aperture_rates(

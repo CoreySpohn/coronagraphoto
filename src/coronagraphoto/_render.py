@@ -26,8 +26,6 @@ from optixstuff.coronagraph import (
     MultiBandCoronagraph,
 )
 from optixstuff.grids import (
-    Image,
-    Measure,
     SkyOrientation,
     coverage,
     footprint_overlap,
@@ -160,6 +158,7 @@ def _node_rates(
     gain = sel.effective_area_m2(wavelength_nm)
 
     detector_pixels = partial(_detector_pixels, grid, scale_nm)
+    shift = _shift_keyword(shift_pix)
 
     def onto_detector(image):
         # Native coordinates describe detector axes, so attach the live pointing
@@ -177,7 +176,7 @@ def _node_rates(
         wavelength_nm,
         diameter / products.stellar_grid.frame.lod_to_arcsec(scale_nm),
         grid=detector_pixels(products.stellar_grid),
-        **_shift_keyword(shift_pix),
+        **shift,
     )
     leakage = stellar.data
     speckle_covered = jnp.ones(grid.shape, bool)
@@ -238,23 +237,16 @@ def _node_rates(
                 "f,fyx->yx", node["field_sources"], samples[n_planets:]
             )
 
+    omega_sr = grid.cell_area("sr")
     local = zero
     sky_radiance = node["sky_radiance"]
     if sky_radiance is not None:
         sky_map = coro.uniform_sky_map(
             wavelength_nm,
             grid=detector_pixels(products.sky_grid),
-            **_shift_keyword(shift_pix),
+            **shift,
         )
-        transmission = sky_map.data
-        sky = Image(
-            jnp.broadcast_to(gain * sky_radiance, grid.shape),
-            grid,
-            (),
-            Measure.density("sr"),
-            "ph s^-1 nm^-1",
-        )
-        local = sky.integrated().data * transmission
+        local = (gain * sky_radiance * omega_sr) * sky_map.data
         supported = supported & coverage(
             products.sky_grid,
             detector_pixels(products.sky_grid),
@@ -265,85 +257,50 @@ def _node_rates(
 
     disk = zero
     deferred = {}
-    if scene.disk is not None:
-        # The scene operator places each source cell's flux at the cell centre,
-        # so it needs the cell integral of the disk, not a midpoint sample.
-        # Evaluated on the operator's own source grid (which reaches the edge
-        # of its source domain, beyond the stored PSF grid), refined by an
-        # integer factor and summed back to source cells, so sky off the
-        # detector still scatters onto it.
+    galaxies = node["field_galaxies"]
+    if galaxies is not None and shift_pix is not None:
+        raise NotImplementedError(
+            "resolved field galaxies cannot be rendered with a hardware image "
+            "offset yet: the scene render takes no image shift; remove the "
+            "offset or the galaxies"
+        )
+    if scene.disk is not None or galaxies is not None:
+        # The operator deposits cell integrals at the source cell centers.
+        # Refine its full grid so light off the detector can scatter onto it.
         sources = coro.scene_grid
         fine = sources.refined(_DISK_SUBSAMPLE)
-        radiance = scene.photon_radiance(
-            wavelength_nm,
-            time_d,
-            grid=replace(fine.to_arcsec(scale_nm), orientation=grid.orientation),
-            star=node["node_star"],
-        )
-        radiance = replace(radiance, data=like(radiance.data, band_center_nm))
-        cells = integrate_footprints(
-            replace(radiance.integrated(), grid=fine), footprint_overlap(fine, sources)
-        )
-        if defer_scenes:
-            deferred["exozodi"] = replace(cells, data=gain * cells.data)
-        else:
-            rendered = coro.render_scene(
-                cells,
-                wavelength_nm,
-                grid=detector_pixels(native),
-                **_shift_keyword(shift_pix),
+        sky_grid = replace(fine.to_arcsec(scale_nm), orientation=grid.orientation)
+        overlap = footprint_overlap(fine, sources)
+        pixels = detector_pixels(native)
+
+        def project(name, radiance):
+            radiance = replace(radiance, data=like(radiance.data, band_center_nm))
+            cells = integrate_footprints(
+                replace(radiance.integrated(), grid=fine), overlap
             )
-            disk = gain * rendered.image.data
-        supported = supported & coverage(
-            native, detector_pixels(native), shift_pix=shift_pix
-        )
-    if node["field_galaxies"] is not None:
-        # Resolved galaxies take the disk's path on the same cells, point-sampled
-        # at the refined cell centres (as the disk is) and summed to source
-        # cells, but through their own profile and into the field-source rate.
-        # Like the disk, the scene render takes no image shift yet; the galaxies
-        # are refused here, with their own message, rather than in the model.
-        if shift_pix is not None:
-            raise NotImplementedError(
-                "resolved field galaxies cannot be rendered with a hardware image "
-                "offset yet: the scene render takes no image shift; remove the "
-                "offset or the galaxies"
+            if defer_scenes:
+                deferred[name] = replace(cells, data=gain * cells.data)
+                return zero
+            rendered = coro.render_scene(cells, wavelength_nm, grid=pixels, **shift)
+            return gain * rendered.image.data
+
+        if scene.disk is not None:
+            radiance = scene.photon_radiance(
+                wavelength_nm, time_d, grid=sky_grid, star=node["node_star"]
             )
-        sources = coro.scene_grid
-        fine = sources.refined(_DISK_SUBSAMPLE)
-        radiance = scene.field_galaxy_radiance(
-            node["field_galaxies"],
-            node["galaxy_centres"],
-            grid=replace(fine.to_arcsec(scale_nm), orientation=grid.orientation),
-        )
-        radiance = replace(radiance, data=like(radiance.data, band_center_nm))
-        cells = integrate_footprints(
-            replace(radiance.integrated(), grid=fine), footprint_overlap(fine, sources)
-        )
-        if defer_scenes:
-            deferred["field_sources"] = replace(cells, data=gain * cells.data)
-        else:
-            rendered = coro.render_scene(
-                cells, wavelength_nm, grid=detector_pixels(native)
+            disk = project("exozodi", radiance)
+        if galaxies is not None:
+            radiance = scene.field_galaxy_radiance(
+                galaxies, node["galaxy_centres"], grid=sky_grid
             )
-            field = field + gain * rendered.image.data
-        supported = supported & coverage(
-            native, detector_pixels(native), shift_pix=shift_pix
-        )
+            field = field + project("field_sources", radiance)
+        supported = supported & coverage(native, pixels, shift_pix=shift_pix)
+
     # The warm telescope radiates uniformly: no coronagraph factor, system
     # throughput, flux scale or sky transmission, only the pixel solid angle.
     # A cold instrument reads exactly zero; a custom model is honored by its hook.
-    thermal = (
-        Image(
-            jnp.broadcast_to(sel.thermal_photon_rate_per_sr(wavelength_nm), grid.shape),
-            grid,
-            (),
-            Measure.density("sr"),
-            "ph s^-1 nm^-1",
-        )
-        .integrated()
-        .data
-    )
+    thermal_per_pixel = sel.thermal_photon_rate_per_sr(wavelength_nm) * omega_sr
+    thermal = jnp.broadcast_to(thermal_per_pixel, grid.shape)
     components = dict(
         planet=planet,
         star_leakage=leakage,
@@ -446,12 +403,14 @@ def _covering_models(models, wavelength_nm, xp):
     return (limits[:, 0] <= wave) & (wave <= limits[:, 1])
 
 
-def _host_child_index(models, wavelength_nm):
-    """Select the first child covering a concrete node or band center."""
-    covered = np.flatnonzero(_covering_models(models, wavelength_nm, np))
-    if not covered.size:
-        raise ValueError(f"No coronagraph bandpass covers {wavelength_nm} nm")
-    return int(covered[0])
+def _host_child_indices(models, wavelengths_nm):
+    """Select the first covering child for each concrete wavelength, in order."""
+    waves = np.asarray(wavelengths_nm)
+    covered = _covering_models(models, waves[:, None], np)
+    missing = np.flatnonzero(~covered.any(axis=1))
+    if missing.size:
+        raise ValueError(f"No coronagraph bandpass covers {waves[missing[0]]} nm")
+    return covered.argmax(axis=1)
 
 
 def _node_child_ids(models, quadrature):
@@ -460,8 +419,8 @@ def _node_child_ids(models, quadrature):
     real = np.concatenate(
         [row[:n] for row, n in zip(rows, _real_counts(quadrature), strict=True)]
     )
-    selected = {_host_child_index(models, w) for w in np.unique(real)}
-    return tuple(i for i in range(len(models)) if i in selected)
+    selected = _host_child_indices(models, np.unique(real))
+    return tuple(int(i) for i in np.unique(selected))
 
 
 def _band_center_dtype(quadrature, sel):
@@ -700,14 +659,10 @@ def _apply_scene_operator(total, model, center, grid, shift_pix):
     scenes = total.pop("scenes", {})
     native = model.at_wavelength(center).source_grid
     pixels = _detector_pixels(grid, model.scale_wavelength_nm(center, center), native)
-    if "exozodi" in scenes:
-        rendered = model.render_scene(
-            scenes["exozodi"], center, grid=pixels, **_shift_keyword(shift_pix)
-        )
-        total["exozodi"] = total["exozodi"] + rendered.image.data
-    if "field_sources" in scenes:
-        rendered = model.render_scene(scenes["field_sources"], center, grid=pixels)
-        total["field_sources"] = total["field_sources"] + rendered.image.data
+    shift = _shift_keyword(shift_pix)
+    for name, cells in scenes.items():
+        rendered = model.render_scene(cells, center, grid=pixels, **shift)
+        total[name] = total[name] + rendered.image.data
     return total
 
 
@@ -1135,7 +1090,10 @@ def _host_stage(scene, observatory, exposure, sampling):
         without a speckle field.
     """
     sel = observatory.select(exposure.instrument)
-    coro = sel.coronagraph
+    # A closed-over relay builds its entrance field here. Keep it concrete
+    # so aperture probes can check this same binding during tracing.
+    with jax.ensure_compile_time_eval():
+        coro = sel.coronagraph
     if exposure.bands != sampling.bands:
         # check_event admits a sampling that refines the commanded bands (a
         # dispersed exposure); an imager render has one plane per sampling band.

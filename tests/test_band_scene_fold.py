@@ -505,17 +505,26 @@ def test_galaxies_and_field_sources_fold_with_the_disk(
     """
     images = expected_images(tmp_path, field=True)
     assert len(operator_calls) == 1
-    refinements = []
+    refinements, integrated = [], []
     refined = PixelGrid.refined
+    integrate = render.integrate_footprints
 
     def record(grid, factor, margin=0):
-        refinements.append((factor, margin))
-        return refined(grid, factor, margin)
+        fine = refined(grid, factor, margin)
+        refinements.append((factor, margin, id(fine)))
+        return fine
+
+    def collect(image, overlap):
+        integrated.append(id(image.grid))
+        return integrate(image, overlap)
 
     monkeypatch.setattr(PixelGrid, "refined", record)
+    monkeypatch.setattr(render, "integrate_footprints", collect)
     reference = _per_node_electrons(tmp_path, field=True)
-    # The photon reader traces one node with both extended sources.
-    assert refinements == [(4, 0), (4, 0)]
+    # Both radiances must be integrated on the one refined grid.
+    [(factor, margin, grid_id)] = refinements
+    assert (factor, margin) == (4, 0)
+    assert integrated == [grid_id, grid_id]
     assert np.max(np.abs(reference["field_sources"])) > 0
     _assert_matches_per_node(images, reference, images.keys())
 
