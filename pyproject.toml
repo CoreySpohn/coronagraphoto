@@ -17,11 +17,11 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Astronomy",
 ]
 dependencies = [
-  "equinox>=0.13.2",
+  "equinox>=0.13.3",
   "hwoutils[jax]>=4.0.0",
-  "jax>=0.8.1",
+  "jax>=0.12.1",
   "jaxtyping>=0.3.3",
-  "numpy>=2.1.2",
+  "numpy>=2.2",
   "optixstuff>=8.0.0",
   "orbix>=7.0.0",
   "skyscapes>=7.0.0",
@@ -53,7 +53,7 @@ test = [
   "packaging>=23.1",
   "physicaloptix>=5.0.0",
   "yippy>=5.0.0",
-  "zodi>=2.0.0",
+  "zodi>=3.0.0",
 ]
 
 [project.urls]
