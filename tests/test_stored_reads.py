@@ -172,16 +172,10 @@ def test_render_entry_points_match_stored(precision):
     float32, so the Linux maximum is 0.25 of the bound or less in both lanes.
 
     The seeded noisy image of the first problem is stored: its counts are
-    below 4, where ``jax.random.poisson`` multiplies uniforms, and it matched
-    on Linux. The noisy image of the rich problem is not stored. Its counts
-    are near 70, where ``jax.random.poisson`` casts the rate to float32 in
-    both lanes and runs a transformed rejection in float32 (a floor, a
-    logarithm and a log-gamma that nearly cancel). The Linux run drew different
-    integers than the Mac reference in both lanes, by up to 26 counts, although
-    all 37 rate keys matched: a rejection test that lands within float32
-    rounding of its threshold redraws that pixel from a fresh key, so a stored
-    integer image protects the rate no better than the rate keys do and fails
-    on a platform draw.
+    below 4. The noisy image of the rich problem is not stored. Its counts are
+    near 70, where a draw within rounding of a step changes by a count between
+    platforms, so a stored integer image protects the rate no better than the
+    rate keys do.
 
     The test instead checks the draw against the live expected rates of the
     same run (``cp.expected``, summed and multiplied by the live time; the
@@ -189,9 +183,9 @@ def test_render_entry_points_match_stored(precision):
     (8 by 8, one band) and an expected total of about 4600 counts. The checks are whole
     nonnegative counts, a total within 5 standard deviations of the Poisson
     total, and the mean squared standardized residual within 0.3 to 1.7 (for
-    this seed the total is 1.19 standard deviations from the mean and the
-    residual is 0.777; its standard deviation over 64 pixels is 0.18, and one
-    redrawn pixel moves it by at most 0.15). Measured on 20000 fresh Poisson
+    this seed the total is within one standard deviation of the mean and the
+    residual is 1.00 in float64 and 1.04 in float32; its standard deviation over
+    64 pixels is 0.18). Measured on 20000 fresh Poisson
     draws of the same means, the false rejection rate is 5.5e-4 per draw.
     Measured detection power (4000 draws each): a rate or frame-time error of
     5 percent is caught 5 percent of the time, 10 percent about 97 percent, 20

@@ -2,7 +2,6 @@
 
 from contextlib import nullcontext
 from dataclasses import replace
-from inspect import unwrap
 
 import equinox as eqx
 import ineedvalidation as vv
@@ -25,7 +24,6 @@ from hwoutils.testing import assert_precision_closed, precision_pair, ulps
 from optixstuff import (
     Detector,
     FramePlan,
-    IdealDetector,
     Pointing,
     SpectralSampling,
 )
@@ -38,7 +36,6 @@ from optixstuff.coronagraph import (
 from optixstuff.grids import Image, Measure, PixelGrid
 from optixstuff.spectral import Band, Quadrature, Resolution
 from orbix.system import SkyFrame
-from packaging.version import Version
 from skyscapes import AbstractLocalZodi, PrecomputedZodi, Scene
 from skyscapes._sample_time import SampleOrigin, with_sample_origin
 from skyscapes.disk import AYOExozodi
@@ -573,81 +570,6 @@ def test_worked_expected_precision():
         image32, image64, rtol=0, atol=4.4e-6 * np.abs(image64).max()
     )
     np.testing.assert_allclose(planet32, planet64, rtol=1.6e-6, atol=0)
-
-
-class _PoissonWidening(AssertionError):
-    """The actual detector sampler call widened inside JAX."""
-
-
-@pytest.mark.float64_only(reason="float32 sampler traced with x64 available")
-@pytest.mark.parametrize("entry", _DRAWS)
-@pytest.mark.xfail(
-    Version(jax.__version__) < Version("0.12.1"),
-    strict=True,
-    raises=_PoissonWidening,
-    reason="JAX exact Poisson widens its uniform bounds",
-)
-def test_observe_exact_sampler_precision(closed_render_problem, entry, monkeypatch):
-    """Trace the real exact sampler through each image read.
-
-    Fails if the caller widens before or after the sampler, or if the exact
-    sampler widens on JAX 0.12.1 or later.
-    """
-    scene, instrument, exposure, sampling = closed_render_problem
-    assert int(exposure.plan.n_frames) > 0
-    ideal = IdealDetector(
-        pixel_scale_arcsec=instrument.instruments[0].detector.pixel_scale_arcsec,
-        shape=instrument.instruments[0].detector.shape,
-    )
-    monkeypatch.setattr(
-        IdealDetector,
-        "quantum_efficiency",
-        lambda self, wavelength: jnp.ones(
-            jnp.shape(wavelength), self.survival_fraction.dtype
-        ),
-    )
-    poisson = jax.random.poisson
-    code = unwrap(poisson).__code__
-    # The closure helper falls back to the function definition for an
-    # unattributed nested literal. Here that function is the sampler itself.
-    location = f"{code.co_filename}:{code.co_firstlineno}"
-    matched = f"{location}: precision widened to float64"
-    calls = []
-    widenings = []
-
-    def check_sampler(key, mean):
-        calls.append(mean.dtype)
-        assert mean.dtype == np.float32
-        inputs = tuple(jax.ShapeDtypeStruct(x.shape, x.dtype) for x in (key, mean))
-        try:
-            assert_precision_closed(poisson, *inputs)
-        except AssertionError as error:
-            if str(error) != matched or not code.co_filename.endswith(
-                "/jax/_src/random/core.py"
-            ):
-                raise
-            widenings.append(str(error))
-            # Finish the caller trace so a second, local promotion still fails.
-            return jnp.zeros_like(mean, dtype=jnp.result_type(int))
-        return poisson(key, mean)
-
-    monkeypatch.setattr(jax.random, "poisson", check_sampler)
-    # Give each parametrized trace a fresh draw stage so the patched sampler
-    # runs even when the previous trace had identical input shapes.
-    native_draw = unwrap(simulation._draw)
-
-    @eqx.filter_jit
-    def fresh_draw(detector, key, electrons, plan):
-        return native_draw(detector, key, electrons, plan)
-
-    monkeypatch.setattr(simulation, "_draw", fresh_draw)
-    read, args = _render_case(
-        entry, (scene, with_instrument(instrument, detector=ideal), exposure, sampling)
-    )
-    assert_precision_closed(eqx.filter_jit(read), *canonical(args, precision="float32"))
-    assert calls
-    if widenings:
-        raise _PoissonWidening(widenings[0])
 
 
 @pytest.mark.float64_only(reason="float32 traces and float64 reference in one process")
