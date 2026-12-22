@@ -796,6 +796,12 @@ def observe(
     _require_on_axis(exposure)
     if exposure.plan is None:
         raise ValueError("observe needs an exposure built with a FramePlan")
+    detector = observatory.select(exposure.instrument).detector
+    if detector.registration_mas is not None:
+        raise NotImplementedError(
+            "observe cannot record registration_mas for sky coordinates; "
+            "use a detector with registration_mas=None or render expected rates"
+        )
     rates, sel = _read(
         "electrons",
         scene,
@@ -804,12 +810,6 @@ def observe(
         sampling,
         static_beyond_speckle=False,
     )
-    detector = sel.detector
-    if detector.registration_mas is not None:
-        raise NotImplementedError(
-            "observe cannot record registration_mas for sky coordinates; "
-            "use a detector with registration_mas=None or render expected rates"
-        )
     if not isinstance(exposure.plan, detector.plan_type):
         raise ValueError(
             f"observe needs a {detector.plan_type.__name__} for this detector"

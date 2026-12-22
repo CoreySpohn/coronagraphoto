@@ -29,6 +29,7 @@ from optixstuff.spectral import Band, Quadrature
 from skyscapes import PrecomputedZodi
 
 import coronagraphoto as cp
+from coronagraphoto import simulation
 
 N = 40
 STEP_LOD = 0.25
@@ -58,7 +59,7 @@ def _with_offset(path, offset_mas):
 
 @vv.seam("optixstuff", "coronagraphoto")
 @pytest.mark.parametrize("roll_deg", [0.0, 40.0])
-def test_registration_rolls_the_planet_by_whole_pixels(roll_deg):
+def test_registration_rolls_the_planet_by_whole_pixels(roll_deg, monkeypatch):
     """Fails on a wrong sign, unit or axis, or an offset that turns with the roll.
 
     Truth: np.roll of the planet rendered at the same roll without the offset.
@@ -69,7 +70,8 @@ def test_registration_rolls_the_planet_by_whole_pixels(roll_deg):
     columns np.roll wraps around are excluded. The planet is 10 pixels off
     axis, well inside the stamp. Tolerance: 64 operations of round-off at the
     peak (the piecewise-constant stamp collects whole cells at a whole-pixel
-    shift; the offset converts through the pixel scale, 1 ulp).
+    shift; the offset converts through the pixel scale, 1 ulp). ``observe``
+    refuses the registration without rendering.
     """
     scene = make_system(smooth_planet=True, contrast=1e-10)
     path = make_path(n=N, step=STEP_LOD)
@@ -89,6 +91,9 @@ def test_registration_rolls_the_planet_by_whole_pixels(roll_deg):
     inner = (slice(0, -2), slice(3, None))  # the wrapped rows and columns excluded
     np.testing.assert_allclose(moved[inner], rolled[inner], rtol=0, atol=atol)
     assert np.abs(moved - base).max() > 0.1 * base.max()
+    monkeypatch.setattr(
+        simulation, "_read", lambda *_, **__: pytest.fail("rendered before refusing")
+    )
     with pytest.raises(NotImplementedError, match="registration_mas"):
         cp.observe(jax.random.key(0), scene, moved_path, exposure, sampling=sampling)
 
