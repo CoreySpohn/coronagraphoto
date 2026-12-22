@@ -27,7 +27,6 @@ pytestmark = [
     pytest.mark.medium(
         reason="YIP load, scene operator and four renders at two detector pitches"
     ),
-    pytest.mark.float64_only(reason="V&V reference values for calculator closure"),
 ]
 
 

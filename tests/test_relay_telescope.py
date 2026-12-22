@@ -180,7 +180,6 @@ def test_a_missing_telescope_root_fails_loudly_and_the_record_builder_binds_it()
     assert "observatory.telescope.pupil" in record.reads
 
 
-@pytest.mark.float64_only(reason="finite difference needs float64")
 def test_the_surface_gradient_through_two_filters_is_the_sum_and_matches_differences():
     """Fails if a filter drops out of the surface gradient or the gradient is wrong.
 

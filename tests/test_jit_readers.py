@@ -214,7 +214,6 @@ def test_reader_compiles_once_for_any_values(caplog):
     quadrature = Quadrature(bands, np.array([[550.0]]), np.array([[30.0]]))
     changed = Quadrature(bands, np.array([[551.0]]), np.array([[60.0]]))
     key, plan = jax.random.key(0), FramePlan(1e6, 1.0)
-    x64 = bool(jax.config.jax_enable_x64)
 
     def args(system, rule, time_d, roll, *, epoch=_EPOCH, **extra):
         exposure = _event(bands, time_d=time_d, roll_deg=roll, epoch=epoch, plan=plan)
@@ -241,16 +240,13 @@ def test_reader_compiles_once_for_any_values(caplog):
                 reader(*prefix, *other_nodes[0], **other_nodes[1])
             )
             assert _renders(caplog) == renderer_compiles
-            if x64:
-                again = jax.block_until_ready(
-                    reader(*prefix, *shifted[0], **shifted[1])
-                )
-                assert _renders(caplog) == renderer_compiles
-                np.testing.assert_allclose(
-                    np.asarray(_field(reader, again)),
-                    np.asarray(_field(reader, second)),
-                    rtol=1e-12,
-                )
+            again = jax.block_until_ready(reader(*prefix, *shifted[0], **shifted[1]))
+            assert _renders(caplog) == renderer_compiles
+            np.testing.assert_allclose(
+                np.asarray(_field(reader, again)),
+                np.asarray(_field(reader, second)),
+                rtol=1e-12,
+            )
             if reader is photon_rates:
                 assert first.quadrature is quadrature
             assert np.any(np.asarray(_field(reader, first)) != _field(reader, second))
@@ -316,7 +312,6 @@ def test_forty_nodes_and_eight_rolls_compile_one_program(caplog):
 
 
 @pytest.mark.medium(reason="four reverse-mode programs and finite differences")
-@pytest.mark.float64_only(reason="central finite differences at step 1e-4")
 def test_roll_and_node_gradients_match_finite_differences():
     """Fails if a traced roll or node wavelength has a wrong derivative.
 
@@ -713,10 +708,9 @@ def test_a_binary32_time_across_epochs_is_refused_and_one_epoch_differentiates(
     time_d = jnp.asarray(0.5, dtype=precision)
     slope = jax.grad(planet_sum)(time_d)
     assert np.isfinite(slope) and slope != 0
-    if precision == np.float64:
-        h = np.finfo(np.float64).eps ** (1 / 3)
-        fd = (planet_sum(time_d + h) - planet_sum(time_d - h)) / (2 * h)
-        np.testing.assert_allclose(slope, fd, rtol=1e-6)
+    h = np.finfo(np.float64).eps ** (1 / 3)
+    fd = (planet_sum(time_d + h) - planet_sum(time_d - h)) / (2 * h)
+    np.testing.assert_allclose(slope, fd, rtol=1e-6)
 
 
 class _EastOnlyCoronagraph(GaussianCoronagraph):
@@ -727,7 +721,6 @@ class _EastOnlyCoronagraph(GaussianCoronagraph):
         return SourcePSFs(psfs.image, x_lod > 0)
 
 
-@pytest.mark.float64_only(reason="a binary32 time cannot be moved between epochs")
 def test_planet_source_support_reads_an_event_on_a_shifted_epoch():
     """Fails if the support probe reads the event time without the epoch shift.
 

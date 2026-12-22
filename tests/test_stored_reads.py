@@ -13,8 +13,8 @@ places them), and a speckle patch narrower than the detector, read by
 introduced the shared read), so every term of the record holds a nonzero value.
 Its seeded ``observe`` draw is not stored: see the test docstring.
 
-Regenerate one lane's arrays by running ``test_render_entry_points_match_stored``
-under that lane with ``CORONAGRAPHOTO_REGEN_GOLDEN=1``.
+Regenerate the stored arrays by running ``test_render_entry_points_match_stored``
+with ``CORONAGRAPHOTO_REGEN_GOLDEN=1``.
 """
 
 from pathlib import Path
@@ -39,8 +39,8 @@ from skyscapes.scene import FieldGalaxies, FieldSources, FlatStar
 import coronagraphoto as cp
 
 STORED = Path(__file__).parent / "data" / "stored_reads.npz"
-# tol: algorithm, per lane: 4x the Linux maximum (9.44 and 1.86 ulps) peak ulps
-STORED_ULPS = {"float64": 38, "float32": 8}
+# tol: algorithm, 4x the Linux maximum of 9.44 peak ulps
+STORED_ULPS = 38
 _TERMS = ("planet", "star_leakage", "local_zodi", "exozodi", "thermal")
 
 
@@ -164,12 +164,9 @@ def test_render_entry_points_match_stored(precision):
     Each array is compared with the stored value to ``STORED_ULPS`` rounding
     operations at its own peak (``hwoutils.testing.stored_reference``); the
     boolean flags compare exactly. Basis: the stored arrays were made on macOS,
-    where the difference is zero in both lanes. The Linux runner (CI quick tier)
+    where the difference is zero. The Linux runner (CI quick tier)
     differs by at most 9.44 peak ulps in float64 (key ``rich_default_planet``,
-    0.286 of the earlier bound of 33) and by at most 1.86 peak ulps in float32
-    (key ``rich_default_exozodi``, 0.466 of the earlier bound of 4). Each bound
-    is four times its lane's Linux maximum, rounded up: 38 in float64 and 8 in
-    float32, so the Linux maximum is 0.25 of the bound or less in both lanes.
+    0.286 of the earlier bound of 33). Allow four times that maximum, rounded up to 38.
 
     The seeded noisy image of the first problem is stored: its counts are
     below 4. The noisy image of the rich problem is not stored. Its counts are
@@ -184,7 +181,7 @@ def test_render_entry_points_match_stored(precision):
     nonnegative counts, a total within 5 standard deviations of the Poisson
     total, and the mean squared standardized residual within 0.3 to 1.7 (for
     this seed the total is within one standard deviation of the mean and the
-    residual is 1.00 in float64 and 1.04 in float32; its standard deviation over
+    residual is 1.00 in float64; its standard deviation over
     64 pixels is 0.18). Measured on 20000 fresh Poisson
     draws of the same means, the false rejection rate is 5.5e-4 per draw.
     Measured detection power (4000 draws each): a rate or frame-time error of
@@ -248,7 +245,7 @@ def test_render_entry_points_match_stored(precision):
         STORED,
         precision,
         values,
-        PeakUlps(STORED_ULPS[np.dtype(precision).name]),
+        PeakUlps(STORED_ULPS),
         "CORONAGRAPHOTO_REGEN_GOLDEN",
     )
     for name, ratio in ratios.items():

@@ -18,7 +18,6 @@ from conftest import (
 from hwoutils.constants import s2d
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
-from hwoutils.precision import PrecisionError
 from hwoutils.provenance import stamp_value
 from optixstuff import AbstractSpeckleField, FramePlan, SpeckleRealization
 from optixstuff.grids import (
@@ -62,7 +61,6 @@ class Halo(AbstractSpeckleField):
         return SpeckleRealization(image, 0)
 
 
-@pytest.mark.float64_only(reason="speckle clock rebasing at nonzero epoch_d")
 def test_speckle_leakage_day_clock():
     """Fails on epoch subtraction twice, wrong units or dead path wiring.
 
@@ -176,17 +174,14 @@ def test_speckle_leakage_day_clock():
             np.testing.assert_allclose(a[index], b, rtol=1e-10, atol=1e-18)
 
 
-def test_render_converts_scene_time_once_and_refuses_x32(precision):
-    """Fails if the render ignores the field's epoch or subtracts it itself.
+def test_render_converts_scene_time_once():
+    """Fails if the render ignores the field's epoch.
 
     Truth: the same halo anchored at zero and rendered at the elapsed time.
     Under x64 a halo at ``epoch_d = 2`` rendered at ``2 + t * s2d`` d gives the
     star leakage of the zero-anchored halo at ``t * s2d`` d to 4 float64 eps
     (the binary64 subtraction rounds by at most half an ulp of 2.7 d, which
-    moves the cosine by under 1e-16 of the halo). Under x32 the anchored render
-    raises ``PrecisionError`` and the zero-anchored one does not. Fails if the
-    render passes ``time_d * d2s`` (the epoch is ignored) or forms
-    ``(time_d - epoch_d) * d2s`` itself (the x32 render no longer raises).
+    moves the cosine by under 1e-16 of the halo).
     """
     t_s = 0.7 * 86400.0
 
@@ -206,17 +201,13 @@ def test_render_converts_scene_time_once_and_refuses_x32(precision):
         return photon_rates(system, path, event, sampling=sampling)
 
     zero = render(t_s * s2d, Halo(epoch_d=0.0))
-    if precision == np.float64:
-        anchored = render(2.0 + t_s * s2d, Halo(epoch_d=2.0))
-        np.testing.assert_allclose(
-            anchored.star_leakage, zero.star_leakage, rtol=4 * np.finfo(float).eps
-        )
-    else:
-        with pytest.raises(PrecisionError, match="epoch_d"):
-            render(2.0 + t_s * s2d, Halo(epoch_d=2.0))
+    anchored = render(2.0 + t_s * s2d, Halo(epoch_d=2.0))
+    np.testing.assert_allclose(
+        anchored.star_leakage, zero.star_leakage, rtol=4 * np.finfo(float).eps
+    )
 
 
-def test_speckle_clock_is_the_hardware_clock_and_ignores_the_scene_epoch(precision):
+def test_speckle_clock_is_the_hardware_clock_and_ignores_the_scene_epoch():
     """Fails if the speckle field is fed the scene-epoch time.
 
     One non-constant halo (epoch ``E``) sits on one observatory. Two scenes
@@ -227,9 +218,7 @@ def test_speckle_clock_is_the_hardware_clock_and_ignores_the_scene_epoch(precisi
     planet sits where its own scene puts it at the scene's time (the shifted
     scene at the event equals the unshifted one 10 d earlier, and differs from
     the unshifted one at the event). A render that feeds the halo the scene's
-    translation of the time changes the halo phase and fails the equality. Under
-    x32 the unshifted scene renders and the shifted one raises
-    ``PrecisionError``, because a binary32 time cannot be moved between epochs.
+    translation of the time changes the halo phase and fails the equality.
     """
     hardware = Epoch(2451545.0)
     halo = Halo(epoch_d=0.0)
@@ -247,10 +236,6 @@ def test_speckle_clock_is_the_hardware_clock_and_ignores_the_scene_epoch(precisi
         return photon_rates(scene, path, event, sampling=sampling)
 
     here = render(unshifted, 3.5)
-    if precision != np.float64:
-        with pytest.raises(PrecisionError):
-            render(shifted, 3.5)
-        return
     there = render(shifted, 3.5)
     np.testing.assert_array_equal(there.star_leakage, here.star_leakage)
     earlier = render(unshifted, 3.5 - 10.0)
@@ -686,14 +671,10 @@ def test_band_product_preserves_node_wavelength_for_speckles(gaussian_observatio
         )
 
 
-def test_a_field_on_another_epoch_is_refused_in_x32_with_its_owner_and_remedy(
-    precision,
-):
-    """Fails if the refusal does not name the field's owner path and the remedy.
+def test_a_field_on_another_epoch_matches_the_rebased_field():
+    """Fails if shifting the field epoch changes the speckle phase.
 
-    A field stated 10 d after the event epoch cannot receive a binary32 event
-    time. The refusal names ``instruments[imager].speckle`` and the zero
-    ``epoch_d`` remedy. Under x64 the render equals the render with the field
+    The render equals the render with the field
     moved onto the event epoch (its ``epoch_d`` set to the 10 d offset) to 4
     float64 eps: the elapsed time is the same binary64 subtraction.
     """
@@ -711,13 +692,6 @@ def test_a_field_on_another_epoch_is_refused_in_x32_with_its_owner_and_remedy(
         return photon_rates(scene, path, event, sampling=sampling)
 
     other = Halo(epoch=Epoch(2451555.0), epoch_d=0.0)
-    if precision != np.float64:
-        with pytest.raises(
-            PrecisionError, match=r"instruments\[imager\]\.speckle"
-        ) as e:
-            render(other)
-        assert "zero epoch_d" in str(e.value)
-        return
     moved = Halo(epoch=event_epoch, epoch_d=10.0)
     np.testing.assert_allclose(
         render(other).star_leakage,

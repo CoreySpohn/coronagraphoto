@@ -102,7 +102,7 @@ def test_registration_rolls_the_planet_by_whole_pixels(roll_deg, monkeypatch):
         cp.observe(jax.random.key(0), scene, moved_path, exposure, sampling=sampling)
 
 
-def test_offset_compiles_once_and_is_differentiable(precision):
+def test_offset_compiles_once_and_is_differentiable():
     """Fails if a new offset value retraces or the offset gradient is wrong.
 
     Truth: a trace counter (three offsets, one trace); in float64 a central
@@ -129,14 +129,13 @@ def test_offset_compiles_once_and_is_differentiable(precision):
 
     for fraction in ((0.0, 0.0), (0.3, -0.2), (-1.4, 2.6)):
         total(jnp.asarray(fraction) * pixel_mas)
-    if precision == np.float64:
-        offset = jnp.array([0.3, 0.2]) * pixel_mas
-        h = 1e-3 * pixel_mas
-        gradient = jax.jit(jax.grad(total))(offset)
-        for axis in range(2):
-            step = jnp.zeros(2).at[axis].set(h)
-            fd = (total(offset + step) - total(offset - step)) / (2 * h)
-            np.testing.assert_allclose(gradient[axis], fd, rtol=1e-8)
+    offset = jnp.array([0.3, 0.2]) * pixel_mas
+    h = 1e-3 * pixel_mas
+    gradient = jax.jit(jax.grad(total))(offset)
+    for axis in range(2):
+        step = jnp.zeros(2).at[axis].set(h)
+        fd = (total(offset + step) - total(offset - step)) / (2 * h)
+        np.testing.assert_allclose(gradient[axis], fd, rtol=1e-8)
 
 
 class _Lobed(GaussianCoronagraph):

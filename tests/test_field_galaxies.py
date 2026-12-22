@@ -433,7 +433,6 @@ def test_galaxies_with_a_hardware_image_offset_are_refused():
         cp.photon_rates(scene, moved, exposure, sampling=sampling)
 
 
-@pytest.mark.float64_only(reason="central difference needs float64 round-off")
 @vv.case("field-galaxies", "code-verification", srq="image gradient")
 def test_image_gradient_in_effective_radius_and_flux():
     """Fails if the radius or the flux of a galaxy has no live image gradient.

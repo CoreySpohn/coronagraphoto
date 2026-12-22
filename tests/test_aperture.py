@@ -31,7 +31,6 @@ from hwoutils.conversions import photons_per_nm_per_m2_to_jy
 from hwoutils.epoch import Epoch
 from hwoutils.leaves import canonical
 from hwoutils.numerics import eps, roundoff, sum_roundoff
-from hwoutils.precision import PrecisionError
 from hwoutils.provenance import (
     StampMismatchError,
     UnverifiedWarning,
@@ -314,7 +313,7 @@ def test_image_offset_keeps_the_record_and_the_planet_co_registered(sloped):
     percent. Basis for (b): spike. The 0.3 lambda/D pixels resample the
     0.25 lambda/D tables, so a 3-pixel shift is 3.6 table cells, not a whole
     cell, and the shifted image differs from a translation by its
-    reconstruction error: measured 7.4e-4 relative in both lanes. The
+    reconstruction error: measured 7.4e-4 relative in float64. The
     tolerance 2e-3 is 20 times below the misregistration it must catch.
     """
     scene, observatory, exposure, sampling, response, record = sloped
@@ -551,7 +550,7 @@ def test_local_zodi_follows_the_read_time(sloped):
 
 
 @vv.case("aperture-photon-budget", "code-verification")
-def test_read_under_jax_transformations(sloped, precision):
+def test_read_under_jax_transformations(sloped):
     """Fails if a batched, compiled or differentiated read departs from a plain one.
 
     Basis: vmap and JIT equal eager reads within 96 rounding steps for
@@ -586,8 +585,6 @@ def test_read_under_jax_transformations(sloped, precision):
         slope, by_contrast = gradient(0.04, 200.0, 3e-10)
         assert np.isfinite(slope) and slope != 0
         assert np.isfinite(by_contrast) and by_contrast > 0
-    if precision == np.float32:
-        return
 
     step = 1e-7
     difference = (read(0.04 + step, 200.0, 3e-10) - read(0.04 - step, 200.0, 3e-10)) / (
@@ -715,7 +712,7 @@ def test_record_refuses_a_response_built_for_another_instrument(plateau):
 def test_flux_scale_scales_every_record_table_and_passes_the_guard(plateau):
     """Fails if the flux scale misses a table or invalidates the response.
 
-    Basis: exact algebra, 1e-6 relative float32 rounding allowance. The scale
+    Basis: exact algebra, 1e-12 relative float64 rounding allowance. The scale
     acts once, in the effective area, so every rate table of a record built
     with scale 1.5 is 1.5 times the unit-scale table from the same response,
     and the pixel counts are unchanged.
@@ -727,7 +724,7 @@ def test_flux_scale_scales_every_record_table_and_passes_the_guard(plateau):
     other = cp.aperture_record(scene, scaled, exposure, response, sampling=sampling)
     for name in ("planet_response", "star_leakage", "uniform_sky", "exozodi"):
         np.testing.assert_allclose(
-            getattr(other, name), 1.5 * getattr(record, name), rtol=1e-6
+            getattr(other, name), 1.5 * getattr(record, name), rtol=1e-12
         )
     np.testing.assert_array_equal(other.n_pix, record.n_pix)
 
@@ -1556,8 +1553,8 @@ def test_aperture_tables_image_the_real_nodes_only(monkeypatch):
     has no padding, so its tables and probe must equal the joint ones of that
     band (tolerance 512 eps of each table's peak in the table's dtype, basis
     floating point: the same nodes in a different batch layout reorder the
-    lane-dtype aperture weights and sums, and optixstuff pins those weights at
-    512 eps; measured 2.2e-8 absolute, 4e-5 of the peak, in float32), and each
+    aperture weights and sums, and optixstuff pins those weights at
+    512 eps), and each
     padded slot must repeat the band's first real node bit for bit.
     """
     from coronagraphoto import aperture
@@ -1868,8 +1865,8 @@ def test_contrast_read_promotes_to_the_response_dtype(two_band_record, precision
     """Truth: float32 star and contrast use the response's working precision.
 
     Floating-point basis: the product of the float32 values taken exactly in
-    float64 with four rounding steps for the products. The float64 lane
-    also compares the narrowed response and coordinates with the wide
+    float64 with four rounding steps for the products. The test also
+    compares the narrowed response and coordinates with the wide
     read, allowing 24 steps for coordinate and ring interpolation.
     """
     record, east, north = two_band_record
@@ -1888,15 +1885,14 @@ def test_contrast_read_promotes_to_the_response_dtype(two_band_record, precision
             rtol=roundoff(1, n_ops=4, dtype=precision),
             atol=0,
         )
-    if precision == np.float64:
-        precision_pair(
-            lambda rec, e, n, c: (
-                cp.aperture_rates(rec, e, n, contrast=c, time_d=0.0).planet
-            ),
-            (record, east, north, contrast),
-            bound=24 * eps(np.float32),
-            scale=0,
-        )
+    precision_pair(
+        lambda rec, e, n, c: (
+            cp.aperture_rates(rec, e, n, contrast=c, time_d=0.0).planet
+        ),
+        (record, east, north, contrast),
+        bound=24 * eps(np.float32),
+        scale=0,
+    )
 
 
 @vv.case("aperture-photon-budget", "code-verification")
@@ -1909,7 +1905,7 @@ def test_planet_response_keeps_precision_near_a_throughput_drop(two_band_record)
     rational interpolation of the binary64 inputs. Six rounding steps
     allow narrowing the endpoint values and offset, a difference, multiply
     and addition. Admission at the exact host endpoint and just beyond it is
-    Boolean and both lanes must retain the small inside offset.
+    Boolean and the read must retain the small inside offset.
     """
     record, _, _ = two_band_record
     high, low = 0.41, 8.7e-10
@@ -2145,7 +2141,6 @@ def _with_second_configuration(observatory):
         pytest.param(
             "precision",
             "precision",
-            marks=pytest.mark.float64_only(reason="narrows the hardware to float32"),
         ),
     ],
 )
@@ -2337,35 +2332,18 @@ def test_read_time_inputs_move_the_rates_of_one_record(sloped):
     assert not np.array_equal(read(time_d=90.0).local_zodi, base.local_zodi)
 
 
-def test_the_record_clock_counts_from_the_scene_epoch(plateau, precision):
+def test_the_record_clock_counts_from_the_scene_epoch(plateau):
     """Fails if the build date is not stated on the scene's day zero.
 
     Basis: algebra. The event at E + 12 d on a scene with epoch E gives 12, and
     the same instant on a scene with epoch E + 10 d gives 2, with equal
-    backgrounds. A scene of another epoch is refused by the read. A float32 date
-    cannot be shifted to another epoch, and the build says so.
+    backgrounds. A scene of another epoch is refused by the read.
     """
     scene, observatory, _, _, response, _ = plateau
     epoch = scene.epoch
     later = Epoch(epoch.jd1 + 10.0, epoch.jd2, epoch.scale)
     records = []
     other = make_system(separation_arcsec=0.03, epoch=later)
-    if precision == np.dtype("float32"):
-        exposure = cp.build_exposure(
-            _BANDS, epoch=epoch, instrument="imager", time_d=12.0
-        )
-        with pytest.raises(PrecisionError, match="offset"):
-            cp.build_sampling(observatory, exposure, scene=other, field_lod=0.0)
-            cp.aperture_record(
-                other,
-                observatory,
-                exposure,
-                response,
-                sampling=cp.build_sampling(
-                    observatory, exposure, scene=scene, field_lod=0.0
-                ),
-            )
-        return
     for target in (scene, other):
         exposure = cp.build_exposure(
             _BANDS, epoch=epoch, instrument="imager", time_d=12.0
