@@ -586,6 +586,7 @@ def photon_rates(
     checked, and its field light is NaN, so the caller checks the time on the
     host first with ``observer.require_covers(scene.epoch, time_d, ...)``.
 
+    A lit planet outside the source domain at any real node sets INFEASIBLE_RATE.
     The coronagraph renders only what its data hold. ``supported`` of shape
     (W, ny, nx) is False at a detector pixel whose footprint, with the reach of
     each product's reconstruction, leaves any product the render reads at any
@@ -674,6 +675,7 @@ def expected(
     Component images are signed: a band-limited source image has lobes below zero
     at the level of its reconstruction; the detector floors the total.
 
+    A lit planet outside the source domain at any real node sets INFEASIBLE_RATE.
     ``supported`` of shape (W, ny, nx) is False where any node of the band
     reads beyond a product's data (see :func:`photon_rates`); the band-integrated
     planet, star leakage, local zodi and exozodi are zero there before the

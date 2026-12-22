@@ -17,6 +17,7 @@ from hwoutils.numerics import COARSEST
 from hwoutils.precision import PrecisionError, like, precision_of
 from hwoutils.provenance import warn_unverified
 from optixstuff import (
+    INFEASIBLE_RATE,
     NONFINITE,
     Rates,
 )
@@ -90,7 +91,7 @@ def _planet_samples(
         grid=_detector_pixels(grid, scale_nm, native),
         **_shift_keyword(shift_pix),
     )
-    return jnp.where(psfs.valid[:, None, None], psfs.image.data, 0)
+    return jnp.where(psfs.valid[:, None, None], psfs.image.data, 0), psfs.valid
 
 
 # Disk and galaxy sub-samples per source-cell side.
@@ -136,8 +137,8 @@ def _node_rates(
     this node: the static coverage, the AND of ``coverage`` over every
     coronagraph product the render reads, each with the reach of the read
     ``resample`` performs, and the coverage of the speckle field's grid (all
-    True without a field), and the int32 status word of the speckle
-    realization at this node (zero without a field). Nothing is reflected or
+    True without a field), and the int32 status word for speckles
+    and lit planets outside the source domain. Nothing is reflected or
     extrapolated, so the light at an uncovered pixel is not modeled; the
     caller zeroes it.
 
@@ -231,6 +232,9 @@ def _node_rates(
             )
         # Planets first, then field sources, on one set of source images.
         n_planets = node["planets"].shape[0]
+        samples, valid = samples
+        missing = jnp.any((node["planets"] > 0) & ~valid[:n_planets])
+        word = word | jnp.where(missing, INFEASIBLE_RATE, 0).astype(jnp.int32)
         planet = gain * jnp.einsum("k,kyx->yx", node["planets"], samples[:n_planets])
         if node["field_sources"] is not None:
             field = gain * jnp.einsum(
@@ -782,8 +786,8 @@ def _render(
         # Stacking promotes every band to one dtype, so children that read in
         # different dtypes keep the per-node read here.
         samples = (
-            jnp.stack(per_band)
-            if per_band and len({s.dtype for s in per_band}) == 1
+            jax.tree.map(lambda *rows: jnp.stack(rows), *per_band)
+            if per_band and len({images.dtype for images, _ in per_band}) == 1
             else None
         )
 
@@ -791,7 +795,7 @@ def _render(
             w, i, j = indices
             if samples is None:
                 return node(w, i, j)
-            return node(w, i, j, samples[i])
+            return node(w, i, j, jax.tree.map(lambda row: row[i], samples))
 
         values, static, speckle, words = jax.lax.map(
             mapped,

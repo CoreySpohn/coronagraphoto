@@ -443,6 +443,11 @@ def test_planet_source_support_selects_each_component(
     assert np.all((half_extents[1] < offsets) & (offsets < half_extents[0]))
     support = cp.planet_source_support(scene, path, exposure, sampling=sampling)
     np.testing.assert_array_equal(support[:, 0, 0], offsets <= half_extents)
+    # One missing lit source invalidates the trial even on a covered detector.
+    rates = cp.expected(scene, path, exposure, sampling=sampling)
+    assert rates.supported.all()
+    assert rates.status != 0
+    assert not np.any(rates.planet[1])
 
     outside, outside_sampling = exposure_for(
         scene, Quadrature.monochromatic(610.0), observatory=path
@@ -646,6 +651,7 @@ def test_planet_source_support_uses_band_center_for_crossing_band(
     sampling = cp.build_sampling(path, exposure, order=1, field_lod=0.0, scene=scene)
     assert sampling.quadrature.nodes_nm[1, 0] < 550.0 < bands[1].center_nm
     rates = cp.photon_rates(scene, path, exposure, sampling=sampling)
+    assert rates.status != 0
     planet = np.asarray(rates.integrate().planet)
     np.testing.assert_array_equal(planet[0], 0.0)
     totals = planet.sum(axis=(1, 2))
