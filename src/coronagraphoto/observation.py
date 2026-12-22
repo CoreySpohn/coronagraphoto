@@ -396,8 +396,6 @@ def source_response(
         Images on the recorded pixels with the axis ``"node"``.
     """
     instrument, detector, plan = ready.instrument, ready.detector, ready.plan
-    if not instrument.makes_images:
-        raise TypeError("an aperture table cannot make an image")
     if not detector.gaussian_reads:
         raise ValueError("the record of this detector is not linear in the light")
     rule, camera = instrument.rule, instrument.camera
