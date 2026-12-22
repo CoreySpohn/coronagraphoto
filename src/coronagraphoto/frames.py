@@ -63,8 +63,7 @@ def simulate(
     exposures = tuple(exposures)
     prepared = prepare_all(sky, observatory, exposures)
     drift = _drift_of(observatory.telescope)
-    path_key, image_key, key = jax.random.split(key, 3)
-    read_key, kick_key = jax.random.split(key)
+    path_key, image_key, read_key, kick_key = _keys_of(key)
     # Noise is keyed by what it belongs to, never by a place in a list.
     drawn = {
         name: (one, _named_key(image_key, *sorted(one.exposures)))
@@ -81,21 +80,10 @@ def simulate(
         _, slewed_nm = drift.coast(slewed_nm, jnp.maximum(first_s - clock_s, 0.0))
         clock_s = first_s
         if kick is not None:
-            # One slew is one event, whoever names it: the one that ends at this second.
-            second = jnp.round(first_s).astype(jnp.int64).astype(jnp.uint64)
-            drawn_nm = kick.sample(_fold_64(kick_key, second))
-            at = jnp.array([drift.names.index(name) for name in kick.names])
-            slewed_nm = slewed_nm.at[at].add(drawn_nm)
+            slewed_nm = _slew(drift, slewed_nm, kick, kick_key, first_s)
         for i in cluster.members:
             exposure, one = exposures[i], prepared[i]
-            edges_s = jnp.linspace(one.start_s, one.stop_s, windows + 1)
-
-            def mean_nm(start_s, stop_s, first_s=clock_s, slewed_nm=slewed_nm):
-                _, left_nm = drift.coast(slewed_nm, start_s - first_s)
-                left_nm, _ = drift.coast(left_nm, stop_s - start_s)
-                return left_nm + path.window(start_s, stop_s)
-
-            wavefronts_nm = jax.vmap(mean_nm)(edges_s[:-1], edges_s[1:])
+            wavefronts_nm = _in_windows(drift, path, slewed_nm, clock_s, one, windows)
             pattern = jnp.zeros(one.detector.charge_grid.shape)
             if exposure.identity in drawn:
                 shared, seed = drawn[exposure.identity]
@@ -109,13 +97,15 @@ def simulate(
     frames = []
     for i, (exposure, one) in enumerate(zip(exposures, prepared, strict=True)):
         charge, words = (each[row[i]] for each in collected[detectors[i]])
-        detector, plan = one.detector, one.plan
-        light = Image(charge, words, detector.charge_grid, (), "total")
-        noise = None if one.noise is None else one.noise(detector, charge, plan)
         mine = _named_key(read_key, exposure.identity)
-        data = detector.draw(mine, charge, plan, noise)
-        frames.append(Frame(exposure.identity, data, read(one, light).status))
+        frames.append(_draw(exposure.identity, one, charge, words, mine))
     return tuple(frames)
+
+
+def _keys_of(key) -> tuple[Array, Array, Array, Array]:
+    """Return the keys of the drift, the star images, the reads and the slews."""
+    path_key, image_key, key = jax.random.split(key, 3)
+    return path_key, image_key, *jax.random.split(key)
 
 
 def _named_key(key, *names) -> Array:
@@ -128,6 +118,40 @@ def _fold_64(key, number) -> Array:
     """Fold all bits of an unsigned number into a key, which takes 32 at a time."""
     key = jax.random.fold_in(key, (number & 0xFFFFFFFF).astype(jnp.uint32))
     return jax.random.fold_in(key, (number >> 32).astype(jnp.uint32))
+
+
+def _slew(drift, slewed_nm, kick, key, stop_s) -> Array:
+    """Add the kick of a slew to what earlier ones left.
+
+    One slew is one event, whoever names it: the one that ends at this second.
+    """
+    second = jnp.round(stop_s).astype(jnp.int64).astype(jnp.uint64)
+    at = jnp.array([drift.names.index(name) for name in kick.names])
+    return slewed_nm.at[at].add(kick.sample(_fold_64(key, second)))
+
+
+def _in_windows(drift, path, slewed_nm, since_s, ready, windows) -> Array:
+    """Return the mean wavefront in equal parts of an exposure, ``(windows, M)``.
+
+    What slews left holds at ``since_s`` and decays from there.
+    """
+    edges_s = jnp.linspace(ready.start_s, ready.stop_s, windows + 1)
+
+    def mean_nm(start_s, stop_s):
+        _, left_nm = drift.coast(slewed_nm, start_s - since_s)
+        left_nm, _ = drift.coast(left_nm, stop_s - start_s)
+        return left_nm + path.window(start_s, stop_s)
+
+    return jax.vmap(mean_nm)(edges_s[:-1], edges_s[1:])
+
+
+def _draw(identity, ready, charge, words, key) -> Frame:
+    """Read the charge of an exposure once."""
+    detector, plan = ready.detector, ready.plan
+    light = Image(charge, words, detector.charge_grid, (), "total")
+    noise = None if ready.noise is None else ready.noise(detector, charge, plan)
+    data = detector.draw(key, charge, plan, noise)
+    return Frame(identity, data, read(ready, light).status)
 
 
 def _collect_in_windows(item, modes, time_bins):
