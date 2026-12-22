@@ -19,6 +19,7 @@ import jax.numpy as jnp
 from hwoutils.status import BLUR_LEFT_OUT, SOURCE_LEFT_OUT
 from jax import Array
 from optixstuff.light import Image, Wavefront
+from optixstuff.spectrum import SourceResponse
 from skyscapes.light import background, cell_flux, sources
 from skyscapes.scene import Scene
 
@@ -363,51 +364,89 @@ def expected(
     return read(ready, collected.charge), collected
 
 
-@eqx.filter_jit
 def source_response(
-    ready: PreparedExposure,
-    offset_arcsec,
-    moved_arcsec=None,
+    sky: Mapping[str, Scene],
+    observatory: Observatory,
+    exposure: Exposure,
+    *,
+    planet: int | None = None,
+    offset_arcsec=None,
     wavefront: Wavefront | None = None,
-) -> Image:
-    """Return what a point source adds to the mean record, wavelength by wavelength.
+) -> SourceResponse:
+    """Return what one exposure holds of a point source and of the levels beside it.
 
-    Entry ``q`` is the record of 1 photon/s/m^2/nm at node ``q`` of the rule, with the
-    weight of that node in it. For a source with the flux ``f`` at the nodes,
-    ``response.weigh("node", f)`` is what it adds. With the noise of a frame, it is all
-    that a measurement of its spectrum needs. ``measure_spectrum`` of
-    ``coronachrome`` takes one per exposure::
+    With the frames and their law it is all that a measurement of the source's spectrum
+    needs. ``measure_spectrum`` of ``coronachrome`` takes one per exposure, in the order
+    of the law::
 
-        response = [source_response(one, offset_arcsec) for one in prepared]
+        response = [source_response(sky, observatory, one, planet=0) for one in visit]
 
-    It is drawn as :func:`collect` draws a planet in one time bin, at two places if it
-    moves or if the roll turns, and with the same marks. The images are the slope of the
-    record in the light, so an offset or a dark charge costs them no digits.
+    The source is drawn as :func:`collect` draws a planet in one time bin, at two places
+    if it moves or if the roll turns, and with the same marks. The images are the slope
+    of the record in the light, so an offset or a dark charge costs them no digits. The
+    exozodiacal and the local zodiacal light of the scene come as two levels, named
+    ``target.disk`` and ``target.local_sky``.
 
     Args:
-        ready: The exposure as numbers.
-        offset_arcsec: Position (east, north) of the source from the star in the middle
-            of the exposure. The pointing and the roll are applied here.
-        moved_arcsec: Its way (east, north) from the start to the stop, or None for a
-            source that stands still on the sky.
+        sky: The scene of each target, by name, as the law has it.
+        observatory: The observatory.
+        exposure: The exposure.
+        planet: A planet of the scene. Its place and motion come from its orbit, and
+            what a law of this sky holds of its light comes with them.
+        offset_arcsec: In its place, position (east, north) from the star of a source
+            that stands still and that the sky does not have.
         wavefront: As for :func:`collect`.
 
     Returns:
-        Images on the recorded pixels with the axis ``"node"``.
+        The response. Its images cover the recorded pixels.
     """
-    instrument, detector, plan = ready.instrument, ready.detector, ready.plan
-    if not detector.gaussian_reads:
+    if (planet is None) == (offset_arcsec is None):
+        raise ValueError("give either a planet of the scene or offset_arcsec")
+    ready = prepare(sky, observatory, exposure)
+    if not ready.detector.gaussian_reads:
         raise ValueError("the record of this detector is not linear in the light")
+    rule, scene = ready.instrument.rule, ready.scene
+    seen = sources(scene, rule, ready.start_s, ready.stop_s)
+    if planet is None:
+        offset, moved = jnp.asarray(offset_arcsec), None
+        held = jnp.zeros_like(seen.flux[0])
+    else:
+        if not 0 <= planet < scene.n_planets or not scene.valid[planet]:
+            raise ValueError(f"the scene has no planet {planet}")
+        offset, held = seen.offset_arcsec[1 + planet], seen.flux[1 + planet]
+        moved = seen.ends_arcsec[1 + planet, 1] - seen.ends_arcsec[1 + planet, 0]
+    present = {"disk": scene.disk, "local_sky": scene.local_zodi}
+    at = tuple(COMPONENTS.index(name) for name in present if present[name] is not None)
+    image, levels = _response(ready, offset, moved, wavefront, at)
+    names = [f"{exposure.target}.{COMPONENTS[i]}" for i in at]
+    return SourceResponse(
+        image,
+        rule,
+        jnp.stack([ready.start_s, ready.stop_s]),
+        exposure.identity,
+        seen.flux[0],
+        held,
+        dict(zip(names, levels, strict=True)),
+    )
+
+
+@eqx.filter_jit
+def _response(ready, offset, moved_arcsec, wavefront, components):
+    """Return the record of one unit of light at each node, and of some components."""
+    instrument, detector, plan = ready.instrument, ready.detector, ready.plan
     rule, camera = instrument.rule, instrument.camera
     grid = detector.cells() if camera is None else camera.cells()
     rest = grid, _add_command(ready, wavefront), instrument.pose
     each = instrument.response(ready.telescope, detector) * rule.weights_nm
-    offset = jnp.asarray(offset_arcsec)
-    moved = jnp.zeros(2) if moved_arcsec is None else jnp.asarray(moved_arcsec)
+    moved = jnp.zeros(2) if moved_arcsec is None else moved_arcsec
     path = jnp.hypot(*moved) + jnp.hypot(*offset) * _turn_rad(ready.pointing)
     _, places = _follow(ready.pointing, offset, moved)
     if moved_arcsec is None and ready.pointing.roll_stop_deg is None:
         places = places[:1]
+
+    def slope(charge):
+        dark = jnp.zeros_like(charge)
+        return jax.jvp(lambda x: detector.read_out(x, plan), (dark,), (charge,))[1]
 
     def at_node(node):
         nm, value = node[0], node[1] / len(places)
@@ -419,11 +458,13 @@ def source_response(
         if camera is not None:
             image = camera.disperse(image, nm, detector.cells())
         charge = detector.gather(image)
-        dark = jnp.zeros_like(charge.data)
-        _, slope = jax.jvp(
-            lambda x: detector.read_out(x, plan), (dark,), (charge.data,)
-        )
-        return eqx.tree_at(lambda x: x.data, read(ready, charge), slope)
+        record = read(ready, charge)
+        return eqx.tree_at(lambda x: x.data, record, slope(charge.data))
 
     nodes = jnp.asarray(rule.nodes_nm), each * plan.live_time_s
-    return replace(jax.lax.map(at_node, nodes), axes=("node",))
+    image = replace(jax.lax.map(at_node, nodes), axes=("node",))
+    levels = ()
+    if components:
+        charge = collect(ready, wavefront).charge.data
+        levels = tuple(slope(charge[i]) for i in components)
+    return image, levels
