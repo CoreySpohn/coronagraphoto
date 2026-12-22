@@ -1,77 +1,62 @@
-"""How long a planet takes to see: sums under an aperture in place of images.
+"""How long a planet takes to see: one image per star and visit, one circle per planet.
 
-A survey asks this 100,000 times for every star. The signal of a planet and its noise
-are weighted sums of pixels. :func:`reduce_to_apertures` works out once what unit light
-adds to them at a lattice of places, and :func:`counts` adds up the light of a visit::
+A survey asks this for 100,000 places around every star. What is around a planet belongs
+to the star and the visit, so :func:`collect_background` images it once, with the camera
+itself. The light of the planet belongs to its place, so :func:`reduce_to_apertures`
+works it out once for each instrument, at a lattice of places. A planet then costs a
+circle on a few pixels and a read of that table::
 
-    survey = reduce_to_apertures(
-        observatory, "imager", Circular(0.7), lattice, [0, 5e-4, 1e-3]
-    )
-    leftover = Subtraction(star=0.02, basis="change of the halo in a day, campaign 3")
-    here = counts(sky, survey, exposure, (0.10, 0.05), leftover)
-    time_s = here.exposure_time_s(flux, snr=7.0)
+    table = reduce_to_apertures(ready, Circular(0.7), lattice)
+    left = Subtraction(star=0.02, basis="change of the halo in a day, campaign 3")
+    around = collect_background(ready)
+    here = jax.vmap(lambda place: around.counts(table, place, left))(places)
 
-The image of :func:`~coronagraphoto.observation.collect` is the reference for each
-number, and :func:`counts` sums that image itself if the optics still make one.
+:func:`counts` does all of it for one planet of an exposure that is given by its names.
 """
 
 import math
+from collections.abc import Mapping
 from dataclasses import replace
-from typing import NamedTuple
 
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.leaves import as_float_leaf, optional, require_range
-from hwoutils.map_coordinates import map_coordinates
+from chargedup.integration import AbstractDetector
+from hwoutils.leaves import as_float_leaf, is_concrete, require_range
 from hwoutils.status import (
-    BLUR_LEFT_OUT,
+    HIDDEN,
     PIXEL_UNKNOWN,
-    SOURCE_LEFT_OUT,
-    SOURCE_UNKNOWN,
+    TOO_FAINT,
     as_status,
     is_unknown,
 )
 from jax import Array
-from optixstuff import FramePlan
+from jax.typing import ArrayLike
+from optixstuff import Pointing
 from optixstuff.aperture_table import ApertureTable, IdealCircle
 from optixstuff.apertures import Circular
-from skyscapes.light import background, cell_flux, sources
+from optixstuff.grids import PixelGrid
+from optixstuff.light import BandRule, Pose, Wavefront
+from skyscapes.light import sources
+from skyscapes.scene import Scene
 
-from coronagraphoto.exposure import PreparedExposure, prepare
-from coronagraphoto.observation import (
-    COMPONENTS,
-    LONGEST_PATH,
-    _at_centers,
-    _two_places,
-    collect,
-)
-from coronagraphoto.observatory import Instrument, Observatory
+from coronagraphoto.exposure import Exposure, PreparedExposure, prepare
+from coronagraphoto.observation import COMPONENTS, collect
+from coronagraphoto.observatory import Observatory
 
 __all__ = [
     "BACKGROUND",
-    "HIDDEN",
-    "TOO_FAINT",
+    "Background",
     "Counts",
     "Subtraction",
+    "collect_background",
     "counts",
-    "counts_of",
     "reduce_to_apertures",
 ]
 
 BACKGROUND = (*COMPONENTS, "dark")
-"""The order of the parts of ``Counts.background``."""
-
-# Free bits of the kind that reports something and does not stop a read. Their place is
-# the register, hwoutils.status.
-HIDDEN = 1 << 21
-"""The planet is not seen in time, and at the best place of the table it would be."""
-TOO_FAINT = 1 << 22
-"""The planet would not be seen in time at the best place of the table either."""
-
-_FAINT_E = 0.01  # tol: algorithm, electrons in a pixel at which weights are formed
-_RINGING = 1e-6  # tol: algorithm, share of the largest sum that a cell may be below 0
+"""The order of the parts of a background."""
 
 
 class Subtraction(eqx.Module):
@@ -90,9 +75,12 @@ class Subtraction(eqx.Module):
             starlight, local sky, dark charge and reads add their noise. A visit takes
             the time on this star over one minus the share.
         reference_system: How much of the disk and of the other planets the reference
-            shows too: 0 for a star without them, 1 for this star at another roll. With
-            half of the visit on it, 1 doubles every background, as the calculators of
-            AYO and pyEDITH do.
+            shows too. With 0 it is another star without dust, and the photon noise of
+            the exozodi counts once. With 1 it is this star at another roll, and that
+            noise counts again, as AYO and pyEDITH take it. **No other choice here moves
+            a yield as much:** with half of the visit on the reference, an Earth twin
+            behind three zodis of dust (HIP 32439) takes 2.3e4 s with 0 and 4.0e4 s with
+            1.
         basis: Where the numbers come from, for a person to read.
     """
 
@@ -129,8 +117,7 @@ class Counts(eqx.Module):
             ``BACKGROUND``.
         gain: For one photon/s/m^2/nm from the planet at each node, shape (2, Q).
         read: What the reads add, shape (2,).
-        best_gain: ``gain`` at the place in the table where most light passes, or None
-            where an image was summed.
+        best_gain: ``gain`` at the place in the table where most light passes.
         live_time_s: Time in which this exposure collects light.
         status: One word of ``hwoutils.status``. If it is unknown, every answer is NaN,
             and NaN means nothing else.
@@ -140,7 +127,7 @@ class Counts(eqx.Module):
     background: Array = eqx.field(converter=as_float_leaf)
     gain: Array = eqx.field(converter=as_float_leaf)
     read: Array = eqx.field(converter=as_float_leaf)
-    best_gain: Array | None = eqx.field(converter=optional(as_float_leaf))
+    best_gain: Array = eqx.field(converter=as_float_leaf)
     live_time_s: Array = eqx.field(converter=as_float_leaf)
     status: Array = eqx.field(converter=as_status)
     subtraction: Subtraction
@@ -221,14 +208,11 @@ class Counts(eqx.Module):
                 lasting error every planet is seen in the end, so give one.
 
         Returns:
-            ``status``, with ``HIDDEN`` or ``TOO_FAINT`` in it if the time is known and
-            longer than ``longest_s``. A place beyond the table has ``SOURCE_UNKNOWN``.
+            ``status``, with one of two marks in it if the time is known and longer than
+            ``longest_s``: ``HIDDEN`` if the planet would be seen in time with the light
+            that passes at the best place of the table, and else ``TOO_FAINT``. A place
+            beyond the table has ``SOURCE_UNKNOWN``.
         """
-        if self.best_gain is None:
-            raise ValueError(
-                "an image does not say where its mask is clear; reduce the instrument "
-                "to apertures first"
-            )
         time = self.exposure_time_s(flux, snr)
         late = (time > longest_s) | jnp.isinf(time)
         best = self._time_s(self.best_gain, flux, snr)
@@ -236,90 +220,294 @@ class Counts(eqx.Module):
         return self.status | jnp.where(late, jnp.where(seen, HIDDEN, TOO_FAINT), 0)
 
 
-class _Pixel(NamedTuple):
-    """What the detector makes of one pixel: a tangent to its mean and its variance."""
+class Background(eqx.Module):
+    """What a star and a visit put around a planet, pixel by pixel.
 
-    slopes: Array  # of (mean, variance) in the charge, light and dark together
-    dark_e: Array
-    terms: Array  # (mean, variance) that the charge does not carry
-    status: Array
+    The maps are on the detector's ``charge_grid``. The first axis is what a pixel adds
+    to the mean of a weighted sum, per weight, and to its variance, per squared weight.
 
+    Attributes:
+        parts: The background in the order of ``BACKGROUND``, shape (2, 5, y, x).
+        slopes: One more electron in a pixel, shape (2, y, x). For a detector that
+            counts photons it is a tangent at the background.
+        terms: What the reads add, shape (2, y, x).
+        words: Status words. A pixel that is not recorded is unknown.
+        per_flux: Electrons for one photon/s/m^2/nm at each node, if the optics pass all
+            of the light, shape (Q,).
+        live_time_s: Time in which the exposure collects light.
+        offset_arcsec: Where the planet of interest is, east and north of the star, or
+            None if it is not one of the scene.
+        flux: Its photons/s/m^2/nm at the nodes, shape (Q,), or None.
+        detector: The detector, for its pixels and how they leak into each other.
+        pointing: Roll, and where the star lands.
+        pose: Where the detector sits behind the optics, or None.
+        rule: The wavelengths.
+    """
 
-def _read_pixel(detector, charge_e, plan) -> _Pixel:
-    """Read a pixel in the middle of an even light, without reading the whole array."""
-    hardware = detector.hardware
-    values = (
-        hardware.dark_current_e_per_pixel_s,
-        hardware.clock_induced_charge_e_per_pixel_frame,
-        hardware.read_noise_e_rms,
-        hardware.excess_noise_factor_sq,
-        getattr(detector, "offset_e", 0.0),
-    )
-    if any(jnp.ndim(value) for value in values):
-        raise ValueError(
-            "sums under an aperture need one dark current, one noise and one offset "
-            "for all pixels, and this detector has a map of them"
+    parts: Array
+    slopes: Array
+    terms: Array
+    words: Array
+    per_flux: Array
+    live_time_s: Array
+    offset_arcsec: Array | None
+    flux: Array | None
+    detector: AbstractDetector
+    pointing: Pointing
+    pose: Pose | None
+    rule: BandRule
+
+    def counts(
+        self,
+        table: ApertureTable,
+        offset_arcsec: ArrayLike,
+        subtraction: Subtraction,
+    ) -> Counts:
+        """Return the sums under a circle around one place. Map it over places.
+
+        The background is the exact sum of its image. The light of the planet is read
+        from the table. A detector that counts photons takes it along the mean tangent
+        of the pixels under the circle. At the edge of two masks that was right to 0.5
+        percent up to 0.3 electrons in the fullest pixel and frame, and to 3 percent up
+        to 3 electrons.
+
+        Args:
+            table: The light of a planet, from :func:`reduce_to_apertures` for the same
+                optics, pixels and mirror command. **Nothing notices a table of
+                others,** apart from its wavelengths.
+            offset_arcsec: Where the planet is, east and north of the star, shape (2,).
+                It holds still.
+            subtraction: What taking away the background leaves behind. It has no
+                default: leaving it out would promise that every planet can be seen.
+
+        Returns:
+            The sums. They are unknown beyond the table, for a circle that leaves the
+            array, and where the camera or the detector does not know a pixel.
+        """
+        if not np.array_equal(table.nodes_nm, self.rule.nodes_nm):
+            raise ValueError("the table holds for other wavelengths than the exposure")
+        x, y = self.pointing.detector_offsets_arcsec(*as_float_leaf(offset_arcsec), -1)
+        place = jnp.stack((x, y))
+        source, status = table.at(place)
+        ideal = isinstance(table.aperture, IdealCircle)
+        frame = table.offsets_arcsec.frame
+        center = place if self.pose is None else place + self.pose.shift_arcsec
+        at, on, leaked = _weigh_pixels(table.aperture, frame, self.detector, center)
+        on_read, on_charge = (
+            jnp.stack((w, w if ideal else w**2)) for w in (on, leaked)
         )
-    ny, nx = detector.grid.shape
-    row, col = detector.origin_yx[0] + ny // 2, detector.origin_yx[1] + nx // 2
-    one = replace(detector, shape=(1, 1), origin_yx=(row, col))
-    # All the pixels that a charge reaches are recorded, so its weight is whole.
-    reach = one.charge_grid.shape[0] // 2
-    patch = replace(
-        detector, shape=(2 * reach + 1,) * 2, origin_yx=(row - reach, col - reach)
+        background = jnp.einsum("ryx,rcyx->rc", on_charge, _cut(self.parts, at))
+        read = jnp.einsum("ryx,ryx->r", on_read, _cut(self.terms, at))
+        slopes = jnp.einsum("ryx,ryx->r", on_charge, _cut(self.slopes, at))
+        per_flux = (slopes / jnp.sum(on_charge, axis=(1, 2)))[:, None] * self.per_flux
+
+        light = table.source.reshape(2, table.status.size, -1)
+        passed = jnp.sum(light[0] * self.per_flux, axis=-1)
+        passed = jnp.where(is_unknown(jnp.ravel(table.status)), 0.0, passed)
+        best = light[:, jnp.argmax(passed)] * per_flux
+        gain = source.reshape(2, -1) * per_flux
+
+        status = status | _marks_under(self.words, at, on)
+        # No value where the status is unknown, so that derivatives stay finite.
+        known = ~is_unknown(status)
+        background, gain, read = (
+            jnp.where(known, value, 0.0) for value in (background, gain, read)
+        )
+        return Counts(
+            background, gain, read, best, self.live_time_s, status, subtraction
+        )
+
+
+def collect_background(
+    ready: PreparedExposure,
+    planet: int | None = None,
+    wavefront: Wavefront | None = None,
+    *,
+    time_bins: int = 1,
+) -> Background:
+    """Image all that is around a planet in one exposure.
+
+    It costs one image of the camera, whatever the number of places that are read from
+    it. Every light is that of :func:`~coronagraphoto.observation.collect`, and the
+    detector makes its mean and its variance of all of it.
+
+    Args:
+        ready: The exposure as numbers, from :func:`~coronagraphoto.exposure.prepare`.
+        planet: Index of the planet of interest among those of the scene. It is left
+            out. None for a planet that is not in the scene, and then all of them are
+            background.
+        wavefront: As for :func:`~coronagraphoto.observation.collect`.
+        time_bins: As for :func:`~coronagraphoto.observation.collect`.
+    """
+    if ready.pointing.roll_stop_deg is not None:
+        raise ValueError("the roll changes and smears the planet out of the aperture")
+    if ready.noise is not None:
+        raise ValueError("the exposure has a noise of its own, which no sum follows")
+    if ready.instrument.camera is not None:
+        raise ValueError("a circle on the frame of a spectrograph is no aperture")
+    if planet is not None:
+        count = ready.scene.n_planets
+        if is_concrete(planet) and not 0 <= planet < count:
+            raise ValueError(f"the scene has no planet {planet}, only {count} planets")
+        planet = jnp.asarray(planet)
+    return _collect_background(ready, planet, wavefront, time_bins)
+
+
+@eqx.filter_jit
+def _collect_background(ready, planet, wavefront, time_bins) -> Background:
+    scene, instrument, detector = ready.scene, ready.instrument, ready.detector
+    rule, plan = instrument.rule, ready.plan
+    offset = flux = None
+    if planet is not None:
+        seen = sources(scene, rule, ready.start_s, ready.stop_s)
+        offset, flux = seen.offset_arcsec[1 + planet], seen.flux[1 + planet]
+        rest = scene.valid.at[planet].set(False)
+        ready = replace(ready, scene=eqx.tree_at(lambda s: s.valid, scene, rest))
+    charge = collect(ready, wavefront, time_bins=time_bins).charge
+    total = charge.weigh("component", jnp.ones(len(COMPONENTS)))
+    own = detector.status(total.data, plan)
+    # An aperture of one everywhere gives what each pixel adds to any sum.
+    ones = jnp.where(is_unknown(own), 0.0, 1.0)
+    _, slopes, _ = detector.pull_back(ones, total.data, plan)
+    whole = _leak_back(detector, _on_charge_grid(detector, ones, 0.0))
+    held = jnp.where(whole > 0, whole, 1.0)
+    slopes = jnp.where(whole > 0, slopes / jnp.stack((held, held**2)), 0.0)
+    light = jnp.concatenate((charge.data, detector.dark_charge(plan)[None]))
+    response = instrument.response(ready.telescope, detector)
+    return Background(
+        slopes[:, None] * light,
+        slopes,
+        _on_charge_grid(detector, detector.read_terms(total.data, plan), 0.0),
+        total.status | _on_charge_grid(detector, own, PIXEL_UNKNOWN),
+        response * rule.weights_nm * plan.live_time_s,
+        plan.live_time_s,
+        offset,
+        flux,
+        detector,
+        ready.pointing,
+        instrument.pose,
+        rule,
     )
-    charge = jnp.full(patch.charge_grid.shape, charge_e)
-    _, slopes, _ = patch.pull_back(jnp.ones(patch.grid.shape), charge, plan)
-    at = slopes.shape[1] // 2
-    return _Pixel(
-        slopes[:, at, at],
-        patch.dark_charge(plan)[at, at],
-        patch.read_terms(charge, plan)[:, reach, reach],
-        patch.status(charge, plan)[reach, reach],
-    )
 
 
-def _on_pixels(aperture, frame, detector, center_arcsec):
-    """Return the weight of each recorded pixel, and whether the circle is cut off."""
-    grid = replace(detector.grid, frame=frame)
-    center = jnp.stack(grid.unit_to_pixel(*center_arcsec))
-    circle = Circular(aperture.radius_lod).weights_on(
-        grid, center, wavelength_nm=frame.reference_wavelength_nm
-    )
-    return circle.weights, circle.clipped
+def counts(
+    sky: Mapping[str, Scene],
+    observatory: Observatory,
+    exposure: Exposure,
+    planet: int,
+    table: ApertureTable,
+    subtraction: Subtraction,
+    **options,
+) -> tuple[Counts, Array]:
+    """Return the sums under an aperture around a planet of the scene, and its flux.
+
+    ::
+
+        here, flux = counts(sky, observatory, exposure, 0, table, subtraction)
+        time_s = here.exposure_time_s(flux, snr=7.0)
+
+    For other places, and for many of them, see :func:`collect_background`.
+
+    Args:
+        sky: The scene of each target, by name.
+        observatory: The observatory.
+        exposure: The exposure.
+        planet: Index of the planet of interest. It is no background to itself.
+        table: As for :meth:`Background.counts`.
+        subtraction: As for :meth:`Background.counts`.
+        **options: ``wavefront`` and ``time_bins`` of :func:`collect_background`.
+
+    Returns:
+        The sums, and the photons/s/m^2/nm of the planet at the nodes of the rule.
+    """
+    ready = prepare(sky, observatory, exposure)
+    around = collect_background(ready, planet, **options)
+    return around.counts(table, around.offset_arcsec, subtraction), around.flux
 
 
-def _marks(detector, charge, weights) -> Array:
-    """Combine the status words of a charge in the recorded pixels with a weight."""
-    (ny, nx), (wide_y, wide_x) = detector.grid.shape, charge.grid.shape
-    top, left = (wide_y - ny) // 2, (wide_x - nx) // 2
-    words = charge.status[..., top : top + ny, left : left + nx]
-    return jnp.bitwise_or.reduce(jnp.where(weights != 0, words, 0), axis=None)
+def reduce_to_apertures(
+    ready: PreparedExposure,
+    aperture: Circular | IdealCircle,
+    offsets: PixelGrid,
+    *,
+    batch_size: int = 16,
+) -> ApertureTable:
+    """Work out what an aperture collects from a planet, at a lattice of places.
+
+    It images one planet at each place, and nothing of the scene. The table holds the
+    optics with the settings and the mirror command of this exposure, and the pixels
+    with their flat, diffusion and coupling. All else is read from the exposure that is
+    counted.
+
+    **The lattice** has to resolve a pixel. With 8 steps per pixel the light is right to
+    0.05 percent in three coronagraphs. The errors of other steps are in
+    :meth:`~optixstuff.aperture_table.ApertureTable.at`. An ``IdealCircle`` has no
+    pixels, and 2 steps per lambda/D do.
+
+    Args:
+        ready: An exposure as numbers, for its hardware.
+        aperture: A circle on the pixels, or an ideal one that no pixel blurs.
+        offsets: Lattice of places on the detector's axes, in arcsec, whose frame
+            defines the lambda/D of the aperture. Its outer ring only serves the
+            interpolation.
+        batch_size: Places worked out at a time. More take more memory.
+    """
+    if ready.instrument.camera is not None:
+        raise ValueError("a circle on the frame of a spectrograph is no aperture")
+    return _reduce(ready, aperture, offsets, batch_size)
 
 
-class _Weights(NamedTuple):
-    """One aperture as weights for (mean, variance), before the detector's tangent."""
+@eqx.filter_jit
+def _reduce(ready, aperture, offsets, batch_size) -> ApertureTable:
+    instrument, detector, frame = ready.instrument, ready.detector, offsets.frame
+    nodes_nm, grid = instrument.rule.nodes_nm, detector.cells()
+    rest = jnp.asarray(nodes_nm), grid, ready.command, instrument.pose
+    ideal = isinstance(aperture, IdealCircle)
+    shift = 0.0 if instrument.pose is None else instrument.pose.shift_arcsec
 
-    image: Array  # on a charge in pixels, or for an ideal circle on a density
-    charge: Array  # their sum for one electron in every pixel, (2,)
-    read: Array  # their sum for one electron at every read, (2,)
+    def at_place(place):
+        image = instrument.optics.columns(place, None, *rest)
+        charge = detector.gather(image)
+        at, on, leaked = _weigh_pixels(aperture, frame, detector, place + shift)
+        if ideal:
+            weights = _weigh_density(aperture, frame, grid, place + shift)
+            weights, light = jnp.stack((weights, weights)), image.data
+        else:
+            weights, light = jnp.stack((leaked, leaked**2)), _cut(charge.data, at)
+        source = jnp.tensordot(weights, light, ((1, 2), (-2, -1)))
+        return source, _marks_under(charge.status, at, on)
+
+    places = jnp.stack([jnp.ravel(axis) for axis in offsets.coordinates()], axis=-1)
+    source, status = jax.lax.map(at_place, places, batch_size=batch_size)
+    source = source.reshape(*offsets.shape, *source.shape[1:])
+    source, status = jnp.moveaxis(source, 2, 0), status.reshape(offsets.shape)
+    return ApertureTable(offsets, nodes_nm, source, status, aperture)
 
 
-def _weigh(aperture, frame, detector, center_arcsec) -> _Weights:
-    if isinstance(aperture, IdealCircle):
-        return _weigh_circle(aperture, frame, detector, center_arcsec)
-    weights, _ = _on_pixels(aperture, frame, detector, center_arcsec)
-    plan = FramePlan(1.0, 1)
-    faint = jnp.full(detector.charge_grid.shape, _FAINT_E)
-    _, charge, read = detector.pull_back(weights, faint, plan)
-    # The tangent of the detector is taken out here and put back at each visit, so that
-    # its noise, its dark current and a count of photons follow that.
-    charge = charge / _read_pixel(detector, _FAINT_E, plan).slopes[:, None, None]
-    return _Weights(charge, jnp.sum(charge, axis=(1, 2)), jnp.sum(read, axis=(1, 2)))
+def _weigh_pixels(aperture, frame, detector, center_arcsec):
+    """Weigh the few charge pixels around a place by their share in a circle.
+
+    Returns:
+        The rows and columns of the pixels, their weights at the read, and their weights
+        on the charge, a part of which their neighbors record.
+    """
+    grid, nm = detector.charge_grid, frame.reference_wavelength_nm
+    ipc = detector.hardware.ipc
+    reach = 0 if ipc is None else max(ipc.neighbours.shape) // 2
+    radius = aperture.radius_lod * frame.lod_to_arcsec(nm) / math.sqrt(grid.pixel_area)
+    half = math.floor(radius + 1) + reach
+    middle = jnp.stack(grid.unit_to_pixel(*center_arcsec))
+    middle = jnp.where(jnp.isfinite(middle), middle, 0.0)
+    first = jnp.round(middle).astype(jnp.int32) - half
+    patch = replace(grid, shape=(2 * half + 1,) * 2, frame=frame)
+    circle = Circular(aperture.radius_lod)
+    on = circle.weights_on(patch, middle - first, wavelength_nm=nm).weights
+    column, row = first[:, None] + jnp.arange(2 * half + 1)
+    return (row[:, None], column), on, _leak_back(detector, on)
 
 
-def _weigh_circle(aperture, frame, detector, center_arcsec) -> _Weights:
-    """Integrate a density over the circle itself.
+def _weigh_density(aperture, frame, grid, center_arcsec) -> Array:
+    """Weigh the samples of a density so that they give its integral over a circle.
 
     The density is band limited, so sinc functions read it between its samples. The
     points of the integral are even in angle and Gaussian in the square of the radius.
@@ -333,434 +521,36 @@ def _weigh_circle(aperture, frame, detector, center_arcsec) -> _Weights:
         center_arcsec[0] + out * np.cos(angle),
         center_arcsec[1] + out * np.sin(angle),
     )
-    cells, area = detector.cells(), np.pi * radius**2
-    columns, rows = cells.unit_to_pixel(x, y)
-    across = jnp.sinc(columns[..., None] - jnp.arange(cells.shape[1]))
-    up = jnp.sinc(rows[..., None] - jnp.arange(cells.shape[0]))
-    light = jnp.einsum("r,ray,rax->yx", part, up, across) * area / (4 * order)
-    pixels = jnp.full(2, area / detector.grid.pixel_area)
-    return _Weights(jnp.stack((light, light)), pixels, pixels)
+    columns, rows = grid.unit_to_pixel(x, y)
+    across = jnp.sinc(columns[..., None] - jnp.arange(grid.shape[1]))
+    up = jnp.sinc(rows[..., None] - jnp.arange(grid.shape[0]))
+    weights = jnp.einsum("r,ray,rax->yx", part, up, across)
+    return weights * np.pi * radius**2 / (4 * order)
 
 
-def reduce_to_apertures(
-    observatory: Observatory,
-    name: str,
-    aperture: Circular | IdealCircle,
-    offsets,
-    diameters_arcsec,
-    *,
-    cells=None,
-    batch_size: int = 16,
-) -> Observatory:
-    """Return an observatory in which one instrument holds sums and makes no images.
-
-    It images each unit of light once: a planet at each place of a lattice, the star, an
-    even sky, and every cell of a disk. It sums each image under the aperture at every
-    place. The table then holds the optics, and the pixels with their flat, diffusion
-    and coupling: **changing one of these afterwards has no effect.** Dark current,
-    noise, photon counting, throughput and quantum efficiency stay on the observatory
-    and are read at each visit.
-
-    **The lattice** has to resolve a pixel. With 8 steps per pixel the light is right to
-    0.5 percent and the read variance to 0.2, in three coronagraphs. The errors of other
-    steps are in :meth:`~optixstuff.aperture_table.ApertureTable.at`. An ``IdealCircle``
-    has no pixels, and 2 steps per lambda/D do.
-
-    **Size.** The disk takes two numbers for each place and cell, and that again for
-    each node if the optics have an image of their own there. A lattice over a whole
-    dark hole does not fit in memory. Cut it to the places that are needed.
-
-    Settings are not carried over, because one may change what the table holds. An
-    exposure that names a setting is refused.
-
-    Args:
-        observatory: The observatory, whose instrument makes images.
-        name: Name of the instrument.
-        aperture: A circle on the pixels, or an ideal one that no pixel blurs.
-        offsets: Lattice of places on the detector's axes, a ``PixelGrid`` in arcsec
-            whose frame defines the lambda/D of the aperture. Its outer ring only serves
-            the interpolation.
-        diameters_arcsec: Diameters of the star, increasing from 0. With steps of 0.05
-            lambda/D its light is right to 0.5 percent of the largest.
-        cells: Cells for the light of a disk and of other planets, or None for those of
-            the optics. Another planet under the aperture is read between the cells: its
-            light is off by up to 24, 3 and 0.2 percent with cells of 0.8, 0.4 and 0.2
-            lambda/D.
-        batch_size: Places worked out at a time. More take more memory.
-
-    Returns:
-        The observatory with an ``ApertureTable`` as the optics of that instrument.
-    """
-    instrument = observatory.instruments[name]
-    if not instrument.makes_images:
-        raise ValueError(f"the instrument {name!r} holds sums already")
-    table = _reduce(
-        instrument,
-        observatory.detectors[instrument.detector],
-        aperture,
-        offsets,
-        as_float_leaf(diameters_arcsec),
-        cells,
-        batch_size,
-    )
-    reduced = Instrument(table, instrument.detector, instrument.rule, instrument.gain)
-    return Observatory(
-        observatory.telescope,
-        observatory.detectors,
-        {**observatory.instruments, name: reduced},
-    )
+def _leak_back(detector, weights) -> Array:
+    """Turn weights on recorded pixels into weights on the charge that feeds them."""
+    ipc = detector.hardware.ipc
+    if ipc is None:
+        return weights
+    return jax.linear_transpose(ipc.couple, weights)(weights)[0]
 
 
-def _crop(image, first, size) -> Array:
-    """Cut (y, x) out of the last two axes, inside the image."""
-    for axis in (-2, -1):
-        start, count = first[axis], size[axis]
-        image = jax.lax.dynamic_slice_in_dim(image, start, count, axis)
-    return image
+def _cut(maps, at, fill=0) -> Array:
+    """Read pixels out of the last two axes, with one value beyond the edges."""
+    # A negative index would count from the other end.
+    row, column = (jnp.where(i < 0, maps.shape[-1] + maps.shape[-2], i) for i in at)
+    return maps.at[..., row, column].get(mode="fill", fill_value=fill)
 
 
-@eqx.filter_jit
-def _reduce(instrument, detector, aperture, offsets, diameters, cells, batch_size):
-    """Image every unit of light once, and sum each image under all apertures."""
-    optics, grid, frame = instrument.optics, detector.cells(), offsets.frame
-    nodes = jnp.asarray(instrument.rule.nodes_nm)
-    rest = grid, None, instrument.pose
-    cells = optics.cells(grid) if cells is None else cells
-    places, points = (
-        jnp.stack([jnp.ravel(axis) for axis in lattice.coordinates()], axis=-1)
-        for lattice in (offsets, cells)
-    )
-    pose = instrument.pose
-    centers = places if pose is None else places + pose.shift_arcsec
-
-    # A circle on pixels weighs few of them, and only a window around it is kept.
-    ideal, size = isinstance(aperture, IdealCircle), grid.shape
-    if not ideal:
-        radius = aperture.radius_lod * frame.lod_to_arcsec(
-            frame.reference_wavelength_nm
-        )
-        coupled = detector.charge_grid.shape[0] - detector.grid.shape[0]
-        width = 2 * math.ceil(radius / math.sqrt(detector.grid.pixel_area)) + 3
-        width += 2 * detector.margin_px + coupled
-        size = tuple(min(n, width) for n in detector.charge_grid.shape)
-
-    def window(center):
-        """Return the weights around one place, and the first pixel of the window."""
-        weights = _weigh(aperture, frame, detector, center)
-        middle = jnp.stack(detector.charge_grid.unit_to_pixel(*center)[::-1])
-        first = jnp.round(middle - jnp.array(size) / 2).astype(jnp.int32)
-        return weights._replace(image=_crop(weights.image, first, size)), first
-
-    weights, first = jax.lax.map(window, centers, batch_size=batch_size)
-
-    def add(light, weights, first):
-        """Sum one image under one aperture: (2, Q), or (2,) without the nodes."""
-        part = _crop(light, first, size)
-        return jnp.tensordot(weights, part, ((1, 2), (-2, -1)))
-
-    def add_all(look, units, words):
-        """Sum the image of each unit of light under all apertures, and keep marks."""
-
-        def step(words, unit):
-            image = look(unit)
-            light = image.data if ideal else detector.gather(image).data
-            marks = jnp.bitwise_or.reduce(image.status.reshape(-1, *grid.shape))
-            sums = jax.vmap(add, (None, 0, 0))(light, weights.image, first)
-            return words | marks, sums
-
-        return jax.lax.scan(step, words, units)
-
-    words, star = add_all(
-        lambda diameter: optics.columns(jnp.zeros(2), diameter, nodes, *rest),
-        diameters,
-        jnp.zeros(grid.shape, jnp.int32),
-    )
-    words, sky = add_all(
-        lambda nm: optics.uniform(jnp.ones(1), nm[None], *rest), nodes, words
-    )
-    words, disk = add_all(
-        lambda point: optics.columns(point, None, nodes, *rest), points, words
-    )
-
-    def add_own(inputs):
-        """Sum a planet in the middle of its aperture, and combine all marks there."""
-        place, center, weights, first = inputs
-        image = optics.columns(place, None, nodes, *rest)
-        image = eqx.tree_at(lambda i: i.status, image, image.status | words)
-        charge = detector.gather(image)
-        on, clipped = _on_pixels(aperture, frame, detector, center)
-        status = _marks(detector, charge, on) | jnp.where(clipped, PIXEL_UNKNOWN, 0)
-        return add(image.data if ideal else charge.data, weights, first), status
-
-    source, status = jax.lax.map(
-        add_own, (places, centers, weights.image, first), batch_size=batch_size
-    )
-
-    def on_lattice(sums):
-        return jnp.moveaxis(sums.reshape(*offsets.shape, *sums.shape[1:]), 2, 0)
-
-    by_node = source.ndim == 3
-    # Images through a Fourier transform ring about zero far from their source, and a
-    # table marks every negative sum.
-    disk = on_lattice(jnp.moveaxis(disk, 0, -1).reshape(*source.shape, *cells.shape))
-    disk = jnp.where(disk > -_RINGING * jnp.max(disk), jnp.maximum(disk, 0.0), disk)
-    star = jnp.moveaxis(star, 0, 2)
-    sky = jnp.moveaxis(sky, 0, 2) if by_node else sky[0]
-
-    return ApertureTable(
-        offsets,
-        diameters,
-        nodes,
-        source=on_lattice(source),
-        star=jnp.moveaxis(on_lattice(star), 3, 1),
-        sky=on_lattice(sky),
-        charge=on_lattice(weights.charge),
-        read=on_lattice(weights.read),
-        status=status.reshape(offsets.shape),
-        aperture=aperture,
-        disk=disk,
-        cells=cells,
-    )
+def _marks_under(words, at, on) -> Array:
+    """Combine the status words of the pixels with a weight. Outside is unknown."""
+    words = jnp.where(on != 0, _cut(words, at, PIXEL_UNKNOWN), 0)
+    return jnp.bitwise_or.reduce(words, axis=None)
 
 
-def counts(
-    sky, observatory, exposure, offset_arcsec, subtraction: Subtraction, **options
-) -> Counts:
-    """Return the sums of one exposure under an aperture around one place.
-
-    See :func:`counts_of`, which takes the same exposure as numbers.
-
-    Args:
-        sky: The scene of each target, by name.
-        observatory: The observatory, from :func:`reduce_to_apertures` or not.
-        exposure: The exposure.
-        offset_arcsec: As for :func:`counts_of`.
-        subtraction: As for :func:`counts_of`.
-        **options: ``diameter_m`` and ``band_nm``, or ``aperture`` and ``frame``, of
-            :func:`counts_of`.
-    """
-    ready = prepare(sky, observatory, exposure)
-    return counts_of(ready, offset_arcsec, subtraction, **options)
-
-
-def counts_of(
-    ready: PreparedExposure,
-    offset_arcsec,
-    subtraction: Subtraction,
-    *,
-    diameter_m=None,
-    band_nm=None,
-    aperture: Circular | None = None,
-    frame=None,
-) -> Counts:
-    """Return the sums of a prepared exposure under an aperture around one place.
-
-    Map it over places, and that over stars: what does not depend on the place is worked
-    out once. One program serves all stars, places and telescope sizes.
-
-    The planet of interest enters only through the flux that is given to the result.
-    **Every planet of the scene is background**, one at this very place included: take
-    the planet of interest out of the scene first. It is taken to hold still. The other
-    planets move as in :func:`~coronagraphoto.observation.collect`.
-
-    **A table with a detector that counts photons** is read as if the background were
-    even under the aperture. For dust and local sky at 0.3 electrons per pixel and frame
-    that is right to 0.5 percent. It is wrong for light that a few pixels hold: with
-    starlight at the edge of a mask the time was off by 6 percent at 0.02 electrons, and
-    by 60 at 0.2. Nothing marks this. Sum the image there.
-
-    Args:
-        ready: The exposure as numbers. Its instrument holds an aperture table, or makes
-            images, which are then summed.
-        offset_arcsec: Where the planet is, east and north of the star, shape (2,).
-        subtraction: What taking away the other light leaves behind. It has no default,
-            because leaving it out would promise that every planet can be seen.
-        diameter_m: For a table: diameter of the telescope, or None for that of the
-            table's frame. Masks and pixels keep their size in lambda/D, and the area
-            grows as the square.
-        band_nm: For a table: lower and upper edge of a band inside that of the
-            instrument, or None for all of it. The aperture keeps its size.
-        aperture: For images: the circle, which a table brings along.
-        frame: For images: the ``Frame`` that defines the lambda/D of the circle.
-
-    Returns:
-        The sums. Their status is unknown outside the table, for a star that is not on
-        its axis, and where the camera or the detector does not know a pixel.
-    """
-    if ready.pointing.roll_stop_deg is not None:
-        raise ValueError("the roll changes and smears the planet out of the aperture")
-    if ready.noise is not None:
-        raise ValueError("the exposure has a noise of its own, which no sum follows")
-    x, y = ready.pointing.detector_offsets_arcsec(*as_float_leaf(offset_arcsec), -1)
-    place = jnp.stack((x, y))
-    if ready.instrument.makes_images:
-        if diameter_m is not None or band_nm is not None:
-            raise ValueError("only a table can take another diameter or band")
-        if not isinstance(aperture, Circular) or frame is None:
-            raise ValueError(
-                "a sum over an image needs a Circular aperture and a frame"
-            )
-        return _sum_image(ready, place, subtraction, aperture, frame)
-    if aperture is not None or frame is not None:
-        raise ValueError("the table has its own aperture and frame")
-    if ready.command is not None:
-        raise ValueError("an aperture table cannot apply the command of a mirror")
-    diameter_m, band_nm = (
-        None if value is None else as_float_leaf(value)
-        for value in (diameter_m, band_nm)
-    )
-    return _read_table(ready, place, subtraction, diameter_m, band_nm)
-
-
-def _finish(ready, subtraction, status, background, gain, read, best_gain) -> Counts:
-    """Leave no value where the status is unknown, so that derivatives stay finite."""
-    unknown = is_unknown(status)
-    background, gain, read = (
-        jnp.where(unknown, 0.0, value) for value in (background, gain, read)
-    )
-    time = ready.plan.live_time_s
-    return Counts(background, gain, read, best_gain, time, status, subtraction)
-
-
-@eqx.filter_jit
-def _sum_image(ready, place, subtraction, aperture, frame) -> Counts:
-    """Sum the camera's image, and the image of a planet, under a circle on pixels."""
-    instrument, detector, plan = ready.instrument, ready.detector, ready.plan
-    rule, pose = instrument.rule, instrument.pose
-    center = place if pose is None else place + pose.shift_arcsec
-    weights, clipped = _on_pixels(aperture, frame, detector, center)
-    charge = collect(ready).charge
-    total = charge.weigh("component", jnp.ones(len(COMPONENTS)))
-    _, on_charge, on_read = detector.pull_back(weights, total.data, plan)
-    nodes, grid = jnp.asarray(rule.nodes_nm), detector.cells()
-    own = instrument.optics.columns(place, None, nodes, grid, ready.command, pose)
-    own = detector.gather(own)
-
-    status = _marks(detector, total, weights) | _marks(detector, own, weights)
-    status = status | jnp.where(clipped, PIXEL_UNKNOWN, 0)
-    read_words = jnp.where(weights != 0, detector.status(total.data, plan), 0)
-    status = status | jnp.bitwise_or.reduce(read_words, axis=None)
-    response = instrument.response(ready.telescope, detector)
-    per_flux = response * rule.weights_nm * plan.live_time_s
-    gain = jnp.tensordot(on_charge, own.data, ((1, 2), (-2, -1)))
-    gain = (gain if own.axes else gain[:, None]) * per_flux
-    light = jnp.einsum("ryx,cyx->rc", on_charge, charge.data)
-    dark = jnp.sum(on_charge * detector.dark_charge(plan), axis=(1, 2))
-    read = jnp.sum(on_read * detector.read_terms(total.data, plan), axis=(1, 2))
-    parts = jnp.column_stack((light, dark))
-    return _finish(ready, subtraction, status, parts, gain, read, None)
-
-
-@eqx.filter_jit
-def _read_table(ready, place, subtraction, diameter_m, band_nm) -> Counts:
-    """Add the light of one star over the table, then read the table at one place."""
-    scene, instrument, detector = ready.scene, ready.instrument, ready.detector
-    table, rule, plan = instrument.optics, instrument.rule, ready.plan
-    frame = table.offsets_arcsec.frame
-    # A larger telescope sees the sky of the table's own with all angles stretched.
-    stretch = 1.0 if diameter_m is None else diameter_m / frame.diameter_m
-    response = instrument.response(ready.telescope, detector)
-    weights_nm = _weights_between(rule, band_nm)
-    per_flux = response * weights_nm * plan.live_time_s * stretch**2
-
-    seen = sources(scene, rule, ready.start_s, ready.stop_s)
-    middle_s = (ready.start_s + ready.stop_s) / 2
-    _, landings, path = _two_places(ready.pointing, seen)
-    status = jnp.where(jnp.all(landings[0][0] == 0), 0, SOURCE_UNKNOWN)
-    glow = background(scene, rule, middle_s) * per_flux / stretch**2
-
-    def add(sums, light, others):
-        """Sum over nodes and cells. Without their axis all nodes have one value."""
-        by_node = sums.ndim == others + light.ndim
-        light = light if by_node else jnp.sum(light, axis=0)
-        return jnp.tensordot(sums, light, light.ndim)
-
-    # Everything but the place of the aperture is summed before it is read.
-    star, sky = add(table.star, seen.flux[0] * per_flux, 4), add(table.sky, glow, 3)
-    extended = jnp.zeros((2, *table.offsets_arcsec.shape, 2))
-    if len(seen.present) > 1 or scene.disk is not None:
-        if table.disk is None:
-            raise ValueError("the table has no cells for the light of planets and disk")
-        there = jnp.concatenate([seen.present[1:]] * 2)
-        points = jnp.concatenate([xy[1:] for xy in landings]) * stretch
-        half = jnp.concatenate([seen.flux[1:] * per_flux] * 2).T / 2
-        planets, inside = _share_among(table.cells, points, jnp.where(there, half, 0.0))
-        basis = tuple(tuple(b / stretch for b in row) for row in table.cells.basis)
-        wide = replace(table.cells, basis=basis).padded(1)
-        dust = cell_flux(scene, rule, middle_s, wide, ready.pointing)
-        dust = _at_centers(dust * per_flux[:, None, None])
-        extended = [add(table.disk, light, 3) for light in (planets, dust)]
-        extended = jnp.stack(extended, axis=-1)
-        path = path * stretch / frame.lod_to_arcsec(rule.band.low_nm)
-        far = jnp.any(seen.present & (path > LONGEST_PATH))
-        status = status | jnp.where(jnp.all(inside | ~there), 0, SOURCE_LEFT_OUT)
-        status = status | jnp.where(far, BLUR_LEFT_OUT, 0)
-    lit = eqx.tree_at(
-        lambda t: (t.star, t.sky, t.disk),
-        table,
-        (star, sky, extended),
-        is_leaf=lambda x: x is None,
-    )
-    sums = lit.at(place * stretch, seen.diameter_arcsec[0] * stretch)
-    lights = jnp.column_stack((sums.star, sums.disk, sums.sky))
-
-    pixels = jnp.where(sums.charge[0] > 0, sums.charge[0], 1.0)
-    pixel = _read_pixel(detector, jnp.sum(lights[0]) / pixels, plan)
-    parts = jnp.column_stack((lights, sums.charge * pixel.dark_e))
-    by_node = pixel.slopes[:, None] * per_flux
-    source = table.source if table.source.ndim == 4 else table.source[..., None]
-    passed = jnp.sum(source[0] * per_flux, axis=-1)
-    passed = jnp.where(is_unknown(table.status), 0.0, passed)
-    best = source.reshape(2, -1, source.shape[-1])[:, jnp.argmax(passed)]
-    return _finish(
-        ready,
-        subtraction,
-        sums.status | status | pixel.status,
-        pixel.slopes[:, None] * parts,
-        by_node * sums.source.reshape(2, -1),
-        sums.read * pixel.terms,
-        by_node * best,
-    )
-
-
-def _share_among(cells, points, light) -> tuple[Array, Array]:
-    """Share points among the cells around them, and say which have such cells.
-
-    A sum over the cells then equals the one read between the cells at the points.
-
-    Args:
-        cells: The cells.
-        points: Positions (x, y), shape (S, 2).
-        light: Light of each point, shape (Q, S).
-    """
-    (x, y), (ny, nx) = cells.unit_to_pixel(*points.T), cells.shape
-    inside = (x >= 1) & (x <= nx - 2) & (y >= 1) & (y <= ny - 2)
-    at = [jnp.where(inside, value, 0.0) for value in (y, x)]
-    _, share = jax.vjp(lambda sums: map_coordinates(sums, at, 3), jnp.zeros((ny, nx)))
-    return jax.vmap(lambda one: share(one)[0])(jnp.where(inside, light, 0.0)), inside
-
-
-def _weights_between(rule, band_nm) -> Array:
-    """Return weights at the nodes of a rule that integrate between two traced edges.
-
-    On each piece of the rule they integrate the polynomial through its nodes.
-    """
-    if band_nm is None:
-        return jnp.asarray(rule.weights_nm)
-    if rule.pieces is None:
-        raise ValueError("another band needs a rule from BandRule.from_band")
-    low, high = band_nm
-    outside = ~((low >= rule.band.low_nm) & (low < high) & (high <= rule.band.high_nm))
-    low = eqx.error_if(low, outside, f"band_nm must increase, inside {rule.band}")
-    weights, first = [], 0
-    for start, stop, order in rule.pieces:
-        nodes = rule.nodes_nm[first : first + order]
-        first += order
-        a, b = jnp.clip(low, start, stop), jnp.clip(high, start, stop)
-        points, parts = np.polynomial.legendre.leggauss(order)
-        at = (a + b) / 2 + (b - a) / 2 * points
-        same = np.eye(order, dtype=bool)
-        apart = np.where(same, 1.0, nodes[:, None] - nodes)
-        factors = jnp.where(same, 1.0, (at[:, None, None] - nodes) / apart)
-        weights.append((b - a) / 2 * parts @ jnp.prod(factors, axis=-1))
-    return jnp.concatenate(weights)
+def _on_charge_grid(detector, value, fill) -> Array:
+    """Put a map of the recorded pixels on the charge grid, with a rim around it."""
+    rim = (detector.charge_grid.shape[0] - detector.grid.shape[0]) // 2
+    sides = [(0, 0)] * (value.ndim - 2) + [(rim, rim)] * 2
+    return jnp.pad(value, sides, constant_values=fill)
