@@ -2875,3 +2875,27 @@ def test_an_unverifiable_event_warns_on_a_concrete_read_and_is_silent_when_stage
     with warnings.catch_warnings():
         warnings.simplefilter("error", UnverifiedWarning)
         jax.jit(staged)(exposure)
+
+
+def test_undispersed_reads_refuse_a_spectrograph(plateau):
+    """A spectrograph must disperse even if its input grid fits the detector."""
+    scene, hardware, exposure, sampling, _, _ = plateau
+    disperser = ox.LensletDisperser(
+        pitch_m=174e-6,
+        pixsize_m=13e-6,
+        angle_rad=0.0,
+        lam_ref_nm=550.0,
+        pix_per_reselt=2.0,
+        dispersion_coeffs=np.array([100.0, 0.0]),
+        psflet_params=np.array([0.7]),
+        psflet_ref_nm=550.0,
+        grid_kind="square",
+        n_lenslets=1,
+        psflet_kind="gaussian",
+        detector_shape=(8, 8),
+    )
+    hardware = with_instrument(hardware, disperser=disperser)
+    with pytest.raises(NotImplementedError, match="disperser"):
+        cp.aperture_response(_sel(hardware), sampling.quadrature)
+    with pytest.raises(NotImplementedError, match="disperser"):
+        eqx.filter_jit(cp.expected)(scene, hardware, exposure, sampling=sampling)

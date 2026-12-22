@@ -1102,6 +1102,7 @@ def _host_stage(scene, observatory, exposure, sampling):
         without a speckle field.
     """
     sel = observatory.select(exposure.instrument)
+    sel.require_imager()
     # A closed-over relay builds its entrance field here. Keep it concrete
     # so aperture probes can check this same binding during tracing.
     with jax.ensure_compile_time_eval():

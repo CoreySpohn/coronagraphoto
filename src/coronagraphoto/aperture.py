@@ -773,6 +773,7 @@ def aperture_response(
         TypeError: ``selected`` is not the view returned by ``select``.
     """
     require_selected(selected)
+    selected.require_imager()
     precision_of(selected)
     precision_of(quadrature)
     if not isinstance(rule, Circular) or rule.centre != "source":
