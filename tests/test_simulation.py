@@ -1668,6 +1668,20 @@ def test_observe_is_the_detector_draw_of_the_expected_electrons(
         )
 
 
+def test_nonzero_pedestal_is_refused_even_when_traced(planned_observation):
+    """A signed electronic rate cannot be included in the photon budget."""
+    scene, hardware, exposure, sampling = planned_observation
+
+    def read(level):
+        event = eqx.tree_at(lambda e: e.pedestal_e_per_s, exposure, level)
+        return cp.expected(scene, hardware, event, sampling=sampling).status
+
+    with pytest.raises(ValueError, match="pedestal_e_per_s"):
+        read(np.asarray(-0.25))
+    words = jax.jit(jax.vmap(read))(np.array([-0.25, 0.0, 0.25]))
+    np.testing.assert_array_equal(words != 0, [True, False, True])
+
+
 def test_observe_refuses_an_off_axis_exposure_before_any_other_check(
     planned_observation,
 ):

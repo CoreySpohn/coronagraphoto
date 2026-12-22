@@ -960,6 +960,12 @@ def _run(
     ``sel.detector_frame``, which applies any installed pixel records and pixel
     response, merges their words and tags the record as the detector frame.
     """
+    pedestal = exposure.pedestal_e_per_s
+    if is_concrete(pedestal) and np.any(np.asarray(pedestal) != 0):
+        raise ValueError(
+            "this rate route cannot apply an electronic pedestal; set "
+            "pedestal_e_per_s=0 and pass the offset to the detector separately"
+        )
     quadrature = sampling.quadrature
     values, static, speckle, status = _render(
         scene,
@@ -978,6 +984,9 @@ def _run(
         # Structure, not a value: a NumPy or JAX boolean is read on the host so
         # that filter_jit does not trace it.
         static_beyond_speckle=bool(static_beyond_speckle),
+    )
+    status = status | jnp.where(jnp.any(pedestal != 0), INFEASIBLE_RATE, 0).astype(
+        jnp.int32
     )
     axis, carrier = (
         (quadrature, "photon") if kind == "photons" else (quadrature.bands, "electron")
