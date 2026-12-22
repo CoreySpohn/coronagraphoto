@@ -421,8 +421,10 @@ def test_the_planet_of_interest_is_no_background(table):
         both.background[:, 1] - got.background[:, 1], got.gain @ flux, rtol=5e-3
     )
     seen = sources(sky, RULE, 0.0, 3600.0)
-    np.testing.assert_array_equal(flux, seen.flux[1])
-    np.testing.assert_array_equal(at, seen.offset_arcsec[1])
+    # Read by two compiled programs, which may round their last digits differently.
+    same = {"rtol": 16 * np.finfo(float).eps, "atol": 0}
+    np.testing.assert_allclose(flux, seen.flux[1], **same)
+    np.testing.assert_allclose(at, seen.offset_arcsec[1], **same)
     assert got.status == both.status == 0
     for wrong in (2, -1):
         with pytest.raises(ValueError, match="no planet"):
