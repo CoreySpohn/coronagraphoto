@@ -26,7 +26,6 @@ from conftest import (
     with_zodi,
     write_yip,
 )
-from coronagraphoto._version import __version__
 from hwoutils.constants import Rsun2m, arcsec2rad, c, h, k_B, nm2m
 from hwoutils.conversions import photons_per_nm_per_m2_to_jy
 from hwoutils.epoch import Epoch
@@ -56,6 +55,7 @@ from skyscapes.scene import BlackbodyStar, FlatStar, Planet, Star
 from yippy import open_yip
 
 import coronagraphoto as cp
+from coronagraphoto._version import __version__
 from coronagraphoto.aperture import _weight_reader
 
 _RULE = Circular(0.7)
