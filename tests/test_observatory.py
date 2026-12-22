@@ -558,17 +558,27 @@ def test_the_star_lands_where_pointing_and_its_error_put_it(observatory):
     np.testing.assert_allclose(slope, 1e-3 * np.eye(2), rtol=1e-12)
 
 
+class Ramps(eqx.Module):
+    """Stands for the noise of an exposure that was not read like the others."""
+
+    groups: jax.Array
+
+    def __call__(self, detector, charge_e, plan):
+        """Return a noise."""
+
+
 def test_what_was_commanded_survives_and_names_do_not(observatory):
     """Fails if a roll that turns is lost on the way to the camera, or a name is not."""
-    kick = Gaussian(("tip",), [0.0], [[1.0]])
+    ramps, kick = Ramps(jnp.ones(3)), Gaussian(("tip",), [0.0], [[1.0]])
     turning = exposure(
         pointing=Pointing(10.0, [1.0, 2.0], roll_stop_deg=58.0),
         slew_kick_nm=kick,
+        noise=ramps,
     )
     assert "roll 10 to 58 deg" in str(turning)
     ready = prepare(SKY, observatory, turning)
     assert (ready.pointing.roll_deg, ready.pointing.roll_stop_deg) == (10.0, 58.0)
-    assert ready.slew_kick_nm is kick
+    assert ready.slew_kick_nm is kick and ready.noise is ramps
     side = prepare(SKY, observatory, exposure(instrument="side"))
     blue = prepare(SKY, observatory, exposure())
     assert jax.tree.structure(side) == jax.tree.structure(blue)

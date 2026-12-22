@@ -8,7 +8,7 @@ Times are those of a clock at the observatory. They are not corrected for the li
 way to the barycenter of the solar system, which takes up to 8.3 minutes.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import KW_ONLY, replace
 from itertools import pairwise
 from typing import Any
@@ -71,6 +71,10 @@ class Exposure(eqx.Module):
         slew_kick_nm: What a slew just before this exposure did to the drifting modes,
             as a belief, or None without a slew. Exposures that start together with
             the same belief share one kick.
+        noise: How this exposure was read, where that differs from its detector, or
+            None. It is a function ``(detector, charge_e, plan)`` that returns a
+            ``priorities.GridNoise``, an ``equinox.Module`` if it holds arrays. It
+            takes the place of ``detector.noise`` in a law; the camera does not call it.
     """
 
     identity: str = eqx.field(static=True)
@@ -87,6 +91,7 @@ class Exposure(eqx.Module):
     settings: tuple[str, ...] = eqx.field(default=(), static=True, converter=tuple)
     command: Wavefront | None = None
     slew_kick_nm: Gaussian | None = None
+    noise: Callable | None = None
 
     def __check_init__(self):
         """Refuse an exposure that does not say when, where or how long."""
@@ -161,6 +166,7 @@ class PreparedExposure(eqx.Module):
         plan: Frames taken.
         command: Known wavefront that a mirror adds, or None.
         slew_kick_nm: What a slew did to the drifting modes, or None.
+        noise: How the exposure was read, or None for ``detector.noise``.
     """
 
     scene: Any
@@ -173,6 +179,7 @@ class PreparedExposure(eqx.Module):
     plan: FramePlan
     command: Wavefront | None
     slew_kick_nm: Gaussian | None
+    noise: Callable | None
 
 
 def prepare(
@@ -227,6 +234,7 @@ def prepare(
         exposure.plan,
         exposure.command,
         exposure.slew_kick_nm,
+        exposure.noise,
     )
 
 
