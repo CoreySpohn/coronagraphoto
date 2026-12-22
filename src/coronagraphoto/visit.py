@@ -18,8 +18,12 @@ model that are only known to some width, and starlight that the optics do not pr
 **Where it fails.** The record is a straight line in the unknowns, and light is not. For
 a drift ``d`` of a mode the line misses ``c * (d**2 - var(d))``, with the leak ``c`` of
 that mode per nm squared. This averages to zero but adds scatter that the law does not
-quote. It is small while the drift is small against the static wavefront error that it
-interferes with, or while the light it adds is small against the noise.
+quote. In frames of a toy coronagraph with 36 nm of static error and a quiet detector,
+two modes that drifted by 5 nm each left the quoted error of a planet right to 1
+percent. At 10 nm it was 4 percent too small, at 14 nm 20, and at 20 nm a factor of two.
+With noise that made the error four times larger, 20 nm did no harm. ``J`` holds for the
+static wavefront of the optics. Static light that only a :class:`StarImage` covers
+interferes with the drift too, and the law does not know that.
 
 A sequence may be scored in parts. A :class:`State` carries over what is needed, and
 then two calls give what one gives::
@@ -42,8 +46,8 @@ from hwoutils.numerics import roundoff
 from hwoutils.status import is_unknown
 from jax import Array
 from jax.typing import ArrayLike
-from optixstuff.light import Wavefront
-from priorities import Gaussian, Process, Scored, SetLaw
+from optixstuff.light import Image, Wavefront
+from priorities import Gaussian, GridNoise, Process, Scored, SetLaw
 from skyscapes.scene import Scene
 
 from coronagraphoto.exposure import Exposure, Frame, PreparedExposure, prepare
@@ -135,14 +139,26 @@ class State(eqx.Module):
     belief: Gaussian = eqx.field(converter=_as_square)
     shared: tuple[Shared, ...]
 
-    def recentered(self) -> "State":
-        """Expand the next law about the drift that the data have found.
+    def expanded_about(self, found: "State") -> "State":
+        """Return this state with a law to be expanded about the drift found later on.
 
-        Worth it when they find it far from the prediction. The next law then fits the
-        camera better, but it depends on the data, so the scores before and after do not
-        add up to that of one call. In a comparison of models, take one point for all.
+        For data that find the drift far from its prediction. Score the same frames once
+        more from here, until what they find stays where it is::
+
+            scored, found = law(sky, observatory, first, state).given(frames)
+            again = state.expanded_about(found)
+            scored, found = law(sky, observatory, first, again).given(frames)
+
+        The belief does not change, so no frame counts twice. Do not only move the
+        point for the frames that follow: the drift found by a law that is expanded in
+        the wrong place is wrong as well. It is right for a drift that is slow against
+        the call, because ``found`` holds at its end. The point now depends on the data.
+        In a comparison of models, take one point for all of them.
+
+        Args:
+            found: The state after those frames.
         """
-        return replace(self, predicted=self.belief.select(self.predicted.names))
+        return replace(self, predicted=found.belief.select(self.predicted.names))
 
 
 def _values(sky, observatory, shared) -> list[Array]:
@@ -341,7 +357,6 @@ class _Case(eqx.Module):
     parts: tuple  # scene, telescope, detector, instrument
     exposure: Exposure  # without names
     drift: Wavefront | None
-    noise_charge: Array | None
     moved: tuple[int, ...] = eqx.field(static=True)  # the shared leaves of parts
 
     def ready(self, shift) -> PreparedExposure:
@@ -356,7 +371,7 @@ class _Case(eqx.Module):
 
 
 def _expand(case: _Case, width: int, options: dict):
-    """Return the mean record of an exposure, its derivatives and its noise.
+    """Return the mean record of an exposure and its derivatives.
 
     The derivatives in the shared values come first, filled up to ``width`` columns.
     """
@@ -390,10 +405,7 @@ def _expand(case: _Case, width: int, options: dict):
     idle = jnp.zeros((*mean.shape, width - here.size))
     response = jnp.concatenate((shared, idle, modes), axis=-1)
 
-    ready = case.ready(here)
-    held = charge if case.noise_charge is None else case.noise_charge
-    noise = ready.detector.noise(held, ready.plan)
-    return mean, words, charge, starlight_e, noise, response
+    return mean, words, charge, starlight_e, response
 
 
 @eqx.filter_jit
@@ -489,6 +501,41 @@ def _parts(ready: PreparedExposure, copies) -> tuple[tuple, list[tuple[int, int]
     return parts, found
 
 
+def _noise_of(exposure: Exposure, ready: PreparedExposure, charge) -> GridNoise:
+    """Return the noise of one exposure, with an axis of length one for it in front.
+
+    It is that of its detector, unless the exposure has its own: jumps and saturation
+    cut each ramp in another way.
+    """
+    own = getattr(exposure, "noise", None)
+    if own is not None:
+        return own(ready.detector, charge, ready.plan)
+    noise = ready.detector.noise(charge, ready.plan)
+    parts = (noise.before, noise.after, noise.offsets)
+    before, after, offsets = jax.tree.map(lambda x: x[None], parts)
+    return GridNoise(before, after, noise.kernel, offsets)
+
+
+def _join(noises) -> GridNoise:
+    """Put the noise of all exposures on one axis. A law has one coupling of pixels."""
+    if len({jax.tree.structure(noise) for noise in noises}) > 1:
+        raise ValueError(
+            "the exposures of one law need the same terms in their noise: a coupling "
+            "between pixels, or offsets of lines, in all of them or in none"
+        )
+    kernel = noises[0].kernel
+    if kernel is not None:
+        differs = [jnp.any(noise.kernel != kernel) for noise in noises]
+        kernel = eqx.error_if(
+            kernel,
+            jnp.any(jnp.stack(differs)),
+            "the exposures of one law need one coupling between pixels",
+        )
+    parts = [(noise.before, noise.after, noise.offsets) for noise in noises]
+    before, after, offsets = jax.tree.map(lambda *x: jnp.concatenate(x), *parts)
+    return GridNoise(before, after, kernel, offsets)
+
+
 def law(
     sky: Mapping[str, Scene],
     observatory: Observatory,
@@ -505,12 +552,13 @@ def law(
     **The point of expansion** is given and never follows the data. For the shared
     values it is what stands in ``sky`` and ``observatory``, so a fit moves it by
     filling other values in there, and the prior in ``state`` stays where it was. For
-    the drift it is ``state.predicted``. See :meth:`State.recentered`.
+    the drift it is ``state.predicted``. See :meth:`State.expanded_about`.
 
     **Noise.** The variance is formed at the charge of the model, or at
     ``noise_charge``. A fit holds it at the last accepted step. With the variance of the
     trial itself, a trial gains by predicting less light, and errors come out too small
-    at few counts::
+    at few counts. An exposure may have a noise of its own, a function
+    ``noise(detector, charge, plan)``, in place of that of its detector::
 
         trial = law(sky, observatory, exposures, state, noise_charge=accepted.charge)
 
@@ -565,13 +613,14 @@ def law(
     cases = []
     for i, (exposure, one) in enumerate(zip(exposures, prepared, strict=True)):
         parts, found = everything[i]
-        plain = prepare(sky, observatory, replace(exposure, settings=()))
-        lost = {k for _, k in _parts(plain, copies)[1]} - {k for _, k in found}
-        if lost:
-            raise ValueError(
-                f"the exposure {exposure.identity!r} has a setting that replaces "
-                f"{[shared[k].name for k in lost]}. Share the value of the setting"
-            )
+        if copies and exposure.settings:
+            plain = prepare(sky, observatory, replace(exposure, settings=()))
+            lost = {k for _, k in _parts(plain, copies)[1]} - {k for _, k in found}
+            if lost:
+                raise ValueError(
+                    f"the exposure {exposure.identity!r} has a setting that replaces "
+                    f"{[shared[k].name for k in lost]}. Share the value of the setting"
+                )
         # A new name or date must not compile anything, so only numbers go on.
         numbers = Exposure(
             "",
@@ -582,23 +631,19 @@ def law(
             plan=exposure.plan,
             command=exposure.command,
         )
-        held = None if noise_charge is None else jnp.asarray(noise_charge)[i]
         window = wavefronts[i] if count else None
-        cases.append(_Case(parts, numbers, window, held, tuple(at for at, _ in found)))
+        cases.append(_Case(parts, numbers, window, tuple(at for at, _ in found)))
         own = range(kept + i * count, kept + (i + 1) * count)
         reads[i] += [0] * (width - len(reads[i])) + [*own]  # some columns are zero
 
     options = dict(nodes=nodes, time_bins=time_bins)
-    mean, words, charge, starlight_e, noise, response = _for_each(
+    mean, words, charge, starlight_e, response = _for_each(
         _expand, cases, width, options
     )
-    if noise.kernel is not None:
-        kernel = eqx.error_if(
-            noise.kernel[0],
-            jnp.any(noise.kernel != noise.kernel[0]),
-            "the exposures of one law need one coupling between pixels",
-        )
-        noise = eqx.tree_at(lambda n: n.kernel, noise, kernel)
+    held = charge if noise_charge is None else as_float_leaf(noise_charge)
+    noise = _join(
+        [_noise_of(*each) for each in zip(exposures, prepared, held, strict=True)]
+    )
     # Starlight that changes between exposures and is smooth in space belongs here, as
     # a term of the noise before the coupling. Its mean is in the mean already.
     image = None
@@ -675,8 +720,9 @@ def simulate(
 
     Nothing here is linearized. One history of the drift runs through all exposures, on
     top of what is left of each slew. Every exposure is the mean of its images in short
-    windows, and its electrons arrive one by one. Where neighboring pixels are coupled,
-    and for a detector that counts, the detector draws from its own law of a read.
+    windows, and its electrons arrive one by one. Where pixels are read together, by a
+    coupling or by offsets of lines, the noise is normal. A detector that counts draws
+    from its own law of a read.
 
     The sky and the observatory are the truth. To draw a shared value, fill the drawn
     one in.
@@ -707,7 +753,7 @@ def simulate(
         )
         for i, image in enumerate(images)
     ]
-    items = []
+    items, read_keys = [], []
     for i, (exposure, one) in enumerate(zip(exposures, prepared, strict=True)):
         kick_key, read_key = jax.random.split(jax.random.fold_in(keys[2], i))
         _, slewed_nm = drift.coast(slewed_nm, one.start_s - clock_s)
@@ -732,43 +778,50 @@ def simulate(
             ),
             jnp.zeros(one.detector.charge_grid.shape),
         )
-        items.append(
-            (replace(one, slew_kick_nm=None), wavefronts_nm, pattern, read_key)
-        )
-    data, words = _for_each(_record, items, drift.names, time_bins)
+        items.append((replace(one, slew_kick_nm=None), wavefronts_nm, pattern))
+        read_keys.append(read_key)
+    charge, words = _for_each(_collect_in_windows, items, drift.names, time_bins)
     return tuple(
-        Frame(exposure.identity, data[i], words[i])
-        for i, exposure in enumerate(exposures)
+        Frame(exposure.identity, *_draw_read(exposure, one, *light, key))
+        for exposure, one, *light, key in zip(
+            exposures, prepared, charge, words, read_keys, strict=True
+        )
     )
 
 
-def _record(item, modes, time_bins):
-    """Collect the light of an exposure in its windows, and read it once."""
-    ready, wavefronts_nm, pattern, key = item
+def _collect_in_windows(item, modes, time_bins):
+    """Return the charge of an exposure while its wavefront moves, and its status."""
+    ready, wavefronts_nm, pattern = item
 
     def in_window(nm):
-        light = collect(
-            ready, Wavefront(modes, nm) if modes else None, time_bins=time_bins
-        )
-        return light.charge.weigh("component", jnp.ones(len(COMPONENTS))), (
-            light.starlight_e
-        )
+        wavefront = Wavefront(modes, nm) if modes else None
+        light = collect(ready, wavefront, time_bins=time_bins)
+        charge = light.charge.weigh("component", jnp.ones(len(COMPONENTS)))
+        return charge.data, charge.status, light.starlight_e
 
-    images, starlight_e = jax.lax.map(in_window, wavefronts_nm)
-    charge = images.data.mean(axis=0) + starlight_e[0] * pattern
-    total = eqx.tree_at(
-        lambda image: (image.data, image.status),
-        images,
-        (charge, jnp.bitwise_or.reduce(images.status, axis=0)),
-    )
-    record, detector, plan = read(ready, total), ready.detector, ready.plan
-    noise = detector.noise(charge, plan) if detector.gaussian_reads else None
-    if noise is None or noise.kernel is not None or noise.offsets is not None:
+    charge, words, starlight_e = jax.lax.map(in_window, wavefronts_nm)
+    words = jnp.bitwise_or.reduce(words, axis=0)
+    return charge.mean(axis=0) + starlight_e[0] * pattern, words
+
+
+def _draw_read(exposure, ready, charge, words, key):
+    """Let the electrons of an exposure arrive, and read them once."""
+    detector, plan = ready.detector, ready.plan
+    record = read(ready, Image(charge, words, detector.charge_grid, (), "total"))
+    if not detector.gaussian_reads:
         return detector.law(charge, plan, record.status).sample(key)[0], record.status
+    noise = _noise_of(exposure, ready, charge)
+    if noise.kernel is not None or noise.offsets is not None:
+        nothing = Gaussian((), jnp.zeros(0), jnp.zeros((0, 0)))
+        slopes = jnp.zeros((1, *record.data.shape, 0))
+        one = SetLaw(
+            record.data[None], record.status[None], noise, None, slopes, nothing, ((),)
+        )
+        return one.sample(key)[0], record.status
     first, second = jax.random.split(key)
     electrons = jnp.maximum(charge + detector.dark_charge(plan), 0.0)
     arrived = jax.random.poisson(first, electrons) - electrons
     # An electron adds more scatter where the gain is noisy, and less in a ramp.
-    each = jnp.sqrt(noise.before / jnp.where(electrons > 0, electrons, 1.0))
-    last = jnp.sqrt(noise.after) * jax.random.normal(second, record.data.shape)
+    each = jnp.sqrt(noise.before[0] / jnp.where(electrons > 0, electrons, 1.0))
+    last = jnp.sqrt(noise.after[0]) * jax.random.normal(second, record.data.shape)
     return record.data + each * arrived + last, record.status

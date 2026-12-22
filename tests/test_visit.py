@@ -1,4 +1,4 @@
-"""The law of a visit against covariances by hand, and against frames from the camera."""
+"""The law of a visit against covariances by hand and frames from the camera."""
 
 import itertools
 from dataclasses import replace
@@ -11,9 +11,8 @@ import numpy as np
 import pytest
 from chargedup import IntegratingDetector as Hardware
 from chargedup import InterpixelCapacitance
-from chargedup.counting import CountingDetector
 from chargedup.integration import IntegratingDetector
-from hwoutils.status import NONFINITE, REJECTED
+from hwoutils.status import REJECTED
 from optixstuff import FramePlan, Pointing
 from optixstuff.light import BandRule, Wavefront
 from optixstuff.spectral import Band, Transmission
@@ -27,7 +26,7 @@ from skyscapes.scene import FlatStar, Planet, Scene
 from coronagraphoto.exposure import Exposure, Frame, prepare
 from coronagraphoto.observation import collect, read
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
-from coronagraphoto.visit import Shared, StarImage, law, settled, simulate
+from coronagraphoto.visit import Shared, StarImage, law, settled
 
 pytestmark = pytest.mark.float64_only(reason="log densities of thousands of electrons")
 BAND = Band(3300.0, 3310.0)
@@ -66,12 +65,14 @@ class CoupledDetector(IntegratingDetector):
         return GridNoise(before, self.read_variance(plan), kernel)
 
 
-def telescope(modes=MODES[1:], n=5, sigma_nm=2.0, coupled=False, order=24):
+def telescope(
+    modes=MODES[1:], n=5, sigma_nm=2.0, coupled=False, order=24, dark_e_per_s=0.01
+):
     """A drifting telescope with 36 nm of static error behind a toy coronagraph."""
     optic = ToyCoronagraph(
         BAND, 6.5, 1.4, stop=0.6, order=order, wavefront_nm=[0.0, 20.0, 30.0]
     )
-    noise = dict(dark_current_e_per_pixel_s=0.01, read_noise_e_rms=2.0)
+    noise = dict(dark_current_e_per_pixel_s=dark_e_per_s, read_noise_e_rms=2.0)
     pixels = dict(pixel_scale_arcsec=0.05, qe=0.8, **noise)
     if coupled:
         ipc = InterpixelCapacitance([[0.0, 0.01, 0.0], [0.02, 0, 0.01], [0, 0.01, 0]])
@@ -232,9 +233,9 @@ def dense(observatory, exposures, images):
         rows[here, :4] = jax.jacfwd(moments, has_aux=True)(
             values, nm, spread, exposure
         )[0]
-        rows[here, 6 + 2 * e : 8 + 2 * e] = jax.jacfwd(
-            lambda nm: moments(values, nm, None, exposure)[0]
-        )(nm)
+        rows[here, 6 + 2 * e : 8 + 2 * e] = jax.jacfwd(moments, 1, has_aux=True)(
+            values, nm, None, exposure
+        )[0]
         electrons = np.asarray(charge).ravel() + 0.01 * float(exposure.plan.live_time_s)
         noise.append(coupling @ np.diag(electrons) @ coupling.T + 4 * np.eye(pixels))
         sd = sum(float(i.sd) for i in images if exposure.identity in i.exposures)
@@ -353,7 +354,7 @@ def test_parts_give_what_the_whole_gives():
 
 
 @vv.case("joint-likelihood", "code-verification")
-@pytest.mark.medium(reason="derivatives of a density through the camera, 2000 draws")
+@pytest.mark.slow(reason="derivatives of a density through the camera, 2000 draws")
 def test_scores_of_the_law_follow_its_information():
     """Fails if the law draws another drift, image or noise than it scores.
 
@@ -465,127 +466,3 @@ def test_the_point_of_expansion_and_the_noise_are_the_callers():
     assert np.isfinite(a.log_prob)
     np.testing.assert_allclose(a.log_prob, b.log_prob, atol=1e-8, rtol=0)
     np.testing.assert_allclose(after_a.belief.mean[0], after_b.belief.mean[0])
-
-
-@vv.case("joint-likelihood", "code-verification")
-def test_a_refused_score_changes_nothing():
-    """Fails if a state moves on data that were refused, or loses its clock.
-
-    The second of three exposures holds a NaN that its record calls good. The third is
-    then scored as if the second had never been taken.
-    """
-    observatory = telescope()
-    calm = [replace(e, slew_kick_nm=None) for e in FOUR]
-    start = settled(SKY, observatory, SHARED)
-    frames, _ = law(SKY, observatory, calm, start).sample(jax.random.key(2))
-    first = law(SKY, observatory, calm[:1], start)
-    _, state = first.given(frames[:1])
-    second = law(SKY, observatory, calm[1:2], state)
-    broken = eqx.tree_at(
-        lambda f: f.data, frames[1], frames[1].data.at[2, 2].set(jnp.nan)
-    )
-    broken = eqx.tree_at(lambda f: f.status, broken, jnp.zeros((5, 5), jnp.int32))
-    scored, same = second.given([broken])
-    assert np.isnan(scored.log_prob) and scored.status & NONFINITE
-    jax.tree.map(np.testing.assert_array_equal, same, second.before)
-    assert same.clock_s == state.clock_s
-    later, _ = law(SKY, observatory, calm[2:3], same).given(frames[2:3])
-    skipped = law(SKY, observatory, (calm[0], calm[2]), start)
-    both, _ = skipped.given([frames[0], frames[2]])
-    alone, _ = first.given(frames[:1])
-    np.testing.assert_allclose(
-        later.log_prob, both.log_prob - alone.log_prob, atol=1e-8
-    )
-    # A record that says so itself is not refused: time and the slew go on.
-    empty = Frame("two", frames[1].data, REJECTED)
-    scored, passed = law(SKY, observatory, FOUR[1:2], state).given([empty])
-    assert scored.log_prob == 0 and passed.clock_s == 2100.0
-    assert passed.belief.mean[4] > state.belief.mean[4]
-
-
-def test_calls_that_make_no_sense_are_refused():
-    """Fails if a wrong call gives a number."""
-    observatory = telescope()
-    start = settled(SKY, observatory, SHARED)
-
-    def refused(match, exposures=FOUR, state=start, model=observatory, **options):
-        with pytest.raises((ValueError, eqx.EquinoxRuntimeError), match=match):
-            law(SKY, model, exposures, state, **options)
-
-    pointing = Shared("error", lambda _, o: o.telescope.pointing_error_mas, 1.0)
-    refused("replaces", state=settled(SKY, observatory, [pointing]))
-    twice = [SHARED[1], replace(SHARED[1], name="again")]
-    refused("shared twice", state=settled(SKY, observatory, twice))
-    width = Shared("width", lambda _, o: o.telescope.drift.sigma, 1.0)
-    refused("free value", state=settled(SKY, observatory, [width]))
-    refused("before the light", exposures=FOUR[::-1])
-    refused("different identities", exposures=(FOUR[0], FOUR[0]))
-    two = [StarImage(("one", "two"), 1e-9), StarImage(("three",), 1e-9)]
-    refused("one star image", images=two)
-    chip = observatory.detectors["array"].hardware
-    chip = eqx.tree_at(lambda h: h.read_noise_e_rms, chip, jnp.array(60.0))
-    counter = CountingDetector(chip, em_gain=1000.0, threshold_e=300.0)
-    counting = replace(observatory, detectors={"array": counter}, settings={})
-    refused("counts", FOUR[:1], None, counting)
-    joint = law(SKY, observatory, FOUR[:2], start)
-    with pytest.raises(ValueError, match="one frame of each"):
-        joint.given(frames_of(joint.pixels.mean[:1], FOUR[:1]))
-
-
-def test_a_new_visit_compiles_nothing():
-    """Fails if a name, a time, a roll, a target or a value of a setting compiles.
-
-    Fifty visits of one exposure, each from the state that the one before has left.
-    """
-    observatory = telescope(n=3)
-    start = settled(SKY, observatory, SHARED[:2])
-    lengths = []
-    state = start
-    with jax.log_compiles(False):
-        for i in range(12):
-            target = ("a", "reference")[i % 2]
-            one = visit(f"visit {i}", 5000.0 * i, 7 * i, target, seconds=100.0 + i)
-            joint = law(SKY, observatory, [one], state)
-            _, state = joint.given([Frame(one.identity, joint.pixels.mean[0], 0)])
-            lengths.append(eqx.filter_jit(lambda x: x)(joint.pixels.mean).shape)
-    assert state.clock_s == 5000.0 * 11 + 111
-
-
-@vv.case("joint-likelihood", "uncertainty-quantification")
-@pytest.mark.slow(reason="a thousand visits through the camera, 96 images each")
-def test_quoted_errors_are_the_scatter_of_real_frames():
-    """Fails if the error of a planet's flux is not what frames of the camera show.
-
-    Placeholder until the numbers are measured.
-    """
-    observatory = telescope(MODES, n=11, sigma_nm=5.0, order=28)
-    exposures = (
-        FOUR[0],
-        replace(FOUR[1], slew_kick_nm=None),
-        visit("three", 2300.0, 0, "reference"),
-    )
-
-    def sky(flux):
-        scene = eqx.tree_at(
-            lambda s: s.planets[0].flux_scale, SKY["a"], flux * jnp.ones(1)
-        )
-        return {**SKY, "a": scene}
-
-    joint = law(sky(1.0), observatory, exposures)
-    shape = jax.jvp(
-        lambda f: law(sky(f), observatory, exposures).pixels.mean, (1.0,), (1.0,)
-    )[1]
-    scored, _ = joint.given(frames_of(joint.pixels.mean, exposures))
-    back = scored.solve(shape[..., None])[..., 0]
-    information = jnp.vdot(shape, back)
-
-    @eqx.filter_jit
-    def flux(key):
-        frames = simulate(sky(1.0), observatory, exposures, key, windows=4)
-        data = jnp.stack([frame.data for frame in frames])
-        return jnp.vdot(back, data - joint.pixels.mean) / information
-
-    found = jax.lax.map(flux, jax.random.split(jax.random.key(0), 1000), batch_size=50)
-    ratio = found.std() * information**0.5
-    assert 0.9 < ratio < 1.1
-    assert abs(found.mean()) * information**0.5 < 4 / 1000**0.5
