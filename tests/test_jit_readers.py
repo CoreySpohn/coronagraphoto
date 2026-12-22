@@ -411,7 +411,7 @@ def test_uncovered_node_sets_nonfinite():
     ``Rates.status`` on the traced route; nodes inside a band leave the word
     at zero. ``observe`` of that trial returns a NaN, all-invalid image under
     either policy instead of raising in the detector draw, and a clean trial
-    is valid everywhere. Exact.
+    is valid on the rendered footprint. Exact.
     """
     path = _two_child_observatory()
     scene = make_system(star=FlatStar(jnp.asarray(1e6)), smooth_planet=True)
@@ -433,15 +433,18 @@ def test_uncovered_node_sets_nonfinite():
             observe(key, scene, path, planned, sampling=sampling, unverified=policy)
             for policy in ("reject", "allow")
         )
-        return rates, frames
+        support = coronagraphoto.expected(
+            scene, path, exposure, sampling=sampling
+        ).supported
+        return rates, frames, support
 
     read = eqx.filter_jit(words)
-    clean, clean_frames = read(quadrature.nodes_nm)
+    clean, clean_frames, support = read(quadrature.nodes_nm)
     assert [int(w) for w in clean] == [0, 0]
     for frame in clean_frames:
-        assert np.asarray(frame.valid).all()
+        np.testing.assert_array_equal(frame.valid, support)
         assert np.isfinite(np.asarray(frame.image.data)).all()
-    outside, frames = read(jnp.array([[550.0, 600.0]]))
+    outside, frames, _ = read(jnp.array([[550.0, 600.0]]))
     assert [int(w) for w in outside] == [ox.NONFINITE] * 2
     for frame in frames:
         assert not np.asarray(frame.valid).any()

@@ -818,7 +818,7 @@ def test_observe_unverified_policy():
 
     Under the default reject, a field word of NO_LINEAR_BOUND gives an image
     that is NaN and invalid at every pixel. Under allow the same trial draws
-    the clean frame for the same key, bit for bit, all valid, and
+    the clean frame for the same key, bit for bit, with the same validity, and
     ``built_at`` records the policy; a fatal NONFINITE word is refused under
     allow too. A misspelled policy raises before the render. Exact.
     """
@@ -832,13 +832,16 @@ def test_observe_unverified_policy():
         return cp.observe(key, scene, flagged, exposure, sampling=sampling, **policy)
 
     clean = frame(0)
-    assert np.asarray(clean.valid).all()
+    rates = cp.expected(
+        scene, _with(path, replace(field, word=0)), exposure, sampling=sampling
+    )
+    np.testing.assert_array_equal(clean.valid, rates.supported)
     rejected = frame(ox.NO_LINEAR_BOUND)
     assert np.isnan(np.asarray(rejected.image.data)).all()
     assert not np.asarray(rejected.valid).any()
     allowed = frame(ox.NO_LINEAR_BOUND, unverified="allow")
     assert allowed.image.data.tobytes() == clean.image.data.tobytes()
-    assert np.asarray(allowed.valid).all()
+    np.testing.assert_array_equal(allowed.valid, clean.valid)
     assert ("unverified", stamp_value("allow")) in allowed.built_at
     assert ("unverified", stamp_value("allow")) not in clean.built_at
     fatal = frame(ox.NONFINITE, unverified="allow")

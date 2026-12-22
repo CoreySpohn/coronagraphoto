@@ -749,8 +749,8 @@ def observe(
     ``exposure.plan``, which is required. Plan fields are scalar or (W,), with W
     matching the band axis. Detector noise is drawn once after combining all
     source terms. The roll lives on ``data.exposure.pointing``, not on the
-    image grid. The variance and flags are absent, and every pixel is marked
-    valid when the status word is admitted (below). ``built_at`` records the
+    image grid. The variance and flags are absent. A valid pixel must be
+    supported by the render and its trial admitted. ``built_at`` records the
     producer, its version, the detector class and the sampling's ``layout``
     stamp. A readout that measures only part of the live time also records
     its ``effective_time_fraction`` for conversion back to a rate.
@@ -855,5 +855,5 @@ def observe(
         ),
         quadrature_facts(sampling.quadrature, values=True),
     )
-    valid = jnp.broadcast_to(admitted, values.shape)
+    valid = jnp.broadcast_to(admitted & rates.supported, values.shape)
     return ExposureData(image, exposure, valid=valid, built_at=built_at)

@@ -972,6 +972,9 @@ def test_pixels_beyond_the_tables_are_zero_and_unsupported():
     assert np.all(inside > 0)
     assert np.all(np.asarray(rates.local_zodi)[0][expected_support] > 0)
     assert np.isfinite(np.asarray(rates.star_leakage)).all()
+    planned = replace(exposure, plan=FramePlan(1.0, 1))
+    data = cp.observe(jax.random.key(0), scene, path, planned, sampling=sampling)
+    np.testing.assert_array_equal(data.valid[0], expected_support)
     integrated = photons.integrate()
     np.testing.assert_array_equal(integrated.supported, photons.supported)
 
@@ -1651,7 +1654,7 @@ def test_observe_is_the_detector_draw_of_the_expected_electrons(
     assert result.image.measure == Measure.integral()
     assert result.variance is None
     assert result.flags is None
-    np.testing.assert_array_equal(result.valid, np.ones(actual.shape, dtype=bool))
+    np.testing.assert_array_equal(result.valid, rates.supported)
     for plan in (None, RampPlan(1.0, 2, 1)):
         with pytest.raises(ValueError, match="FramePlan"):
             cp.observe(

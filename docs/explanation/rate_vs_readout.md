@@ -185,8 +185,9 @@ image = data.image
 Read the electrons through `data.image.data` and the pointing and frame plan through `data.exposure`.
 The roll is `data.exposure.pointing.roll_deg`; the image grid does not carry it, and the mapping from
 sky to pixel is on the [image orientation](image_orientation) page. A simulated draw has no variance
-(`data.variance` is None) and no flags, and `data.valid` is detector validity: every pixel is marked
-valid, and the support of the rendered sources is not folded into it. The bands of `data.image` are the
+(`data.variance` is None) and no flags. A pixel is valid only when the render covers it and the
+trial status is admitted. If a lit planet lies outside the source table at any contributing node,
+the rates carry `INFEASIBLE_RATE` and the entire draw is invalid. The bands of `data.image` are the
 commanded bands of the exposure. Use `data.sky_to_pixel(east, north, parity)`, with the detector parity of the instrument (-1 here), to locate a target-relative sky position.
 
 Individual sources are the fields of the record, and `.total()` is their sum. A scene with
