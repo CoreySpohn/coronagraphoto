@@ -1629,9 +1629,11 @@ def scene_aperture_rates(
     ``roll_deg`` is as in :func:`aperture_rates`. The returned ``Rates`` follows
     the layout of every ``Rates`` with a quadrature: the band and node axes lead and the
     batch axes trail, so fields have shape ``(W, Q, K, T)``, ``n_pix`` has
-    shape ``(W, K, T)``, and ``variance`` has the squared-weight rates. Pass it
-    to :func:`optixstuff.snr` or :func:`optixstuff.exposure_time`, which return
-    one value per band, planet and time. A planet with ``scene.valid`` False
+    shape ``(W, K, T)``, and ``variance`` has the squared-weight rates. Map
+    :func:`optixstuff.snr` or :func:`optixstuff.exposure_time` over the trailing
+    two axes with ``jax.vmap``, leaving quadrature and field sources shared
+    in both records. Each call requires a scalar trial status.
+    A planet with ``scene.valid`` False
     reads zero in every field, so its exposure time is invalid, not a number.
     ``supported`` has shape ``(W, K, T)``: False where the read is outside what
     the coronagraph data hold (see :func:`aperture_rates`), with zero fields.
