@@ -1,0 +1,108 @@
+"""One frame at a time: the frames of `simulate`, and the field of the star."""
+
+from dataclasses import replace
+
+import ineedvalidation as vv
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from optixstuff.grids import PixelGrid
+from optixstuff.light import Wavefront
+from physicaloptix.core import Field, PlaneKind
+from physicaloptix.elements import ModeBasis
+from physicaloptix.live import LiveOptics
+from physicaloptix.path import OpticalPath
+
+from coronagraphoto.exposure import prepare
+from coronagraphoto.frames import simulate
+from coronagraphoto.night import read_keys, star_field, take
+from coronagraphoto.observation import collect
+from coronagraphoto.observatory import Observatory
+from tests.test_visit import BAND, FOUR, SKY, telescope, visit
+
+pytestmark = pytest.mark.float64_only(reason="frames are compared bit for bit")
+
+
+@vv.case("night", "code-verification")
+@pytest.mark.medium(reason="four exposures, once together and once one by one")
+def test_frames_taken_one_by_one_are_those_of_simulate():
+    """Fails if a night that a loop commands cannot be drawn from its exposures.
+
+    The second exposure follows a slew. Up to it the frames agree bit for bit, and from
+    it on to rounding, with and without the keys of the reads formed ahead.
+    """
+    observatory = telescope()
+    drift = observatory.telescope.drift
+    key = jax.random.key(3)
+    whole = simulate(SKY, observatory, FOUR, key, windows=2)
+    keys = read_keys(key, [e.identity for e in FOUR])
+    left, stop_s = None, 0.0
+    for i, (exposure, frame) in enumerate(zip(FOUR, whole, strict=True)):
+        if left is not None:
+            left = drift.coast(left, exposure.start_s - stop_s)[1]
+        alone, after = take(SKY, observatory, exposure, key, slewed_nm=left, windows=2)
+        ahead, _ = take(
+            SKY,
+            observatory,
+            exposure,
+            key,
+            read_key=keys[i],
+            slewed_nm=left,
+            windows=2,
+        )
+        np.testing.assert_array_equal(ahead.data, alone.data)
+        np.testing.assert_array_equal(alone.status, frame.status)
+        if i == 0:
+            np.testing.assert_array_equal(alone.data, frame.data)
+        else:
+            np.testing.assert_allclose(alone.data, frame.data, rtol=1e-12)
+        left, stop_s = after, prepare(SKY, observatory, exposure).stop_s
+
+
+def test_what_a_frame_alone_refuses():
+    """Fails if two frames of a night can be given one noise."""
+    observatory, key = telescope(), jax.random.key(3)
+    with pytest.raises(ValueError, match="repeat"):
+        read_keys(key, ["one", "two", "one"])
+
+    @jax.jit
+    def at(start_s):
+        return take(SKY, observatory, visit("now", start_s, 70), key)[0].data
+
+    with pytest.raises(ValueError, match="Give a read_key"):
+        at(100.0)
+
+
+@vv.case("night", "code-verification")
+@pytest.mark.medium(reason="a live optic of two Lyot planes, four places in a pixel")
+@pytest.mark.parametrize("basis", [None, ((0.0, -0.045), (0.05, 0.02))])
+def test_the_square_of_the_stars_field_is_its_charge(basis):
+    """Fails if the field that a loop believes in is not the light of the camera.
+
+    On pixels that are square, and on some turned by a right angle with a shear, where
+    the places in a pixel need the whole basis. The exposure holds a command. Its mode
+    that the field names counts once, as a part of the total, and the other one stays.
+    """
+    pupil = PixelGrid.pupil(24)
+    x, y = pupil.coordinates()
+    inside = jax.nn.sigmoid(96 * (0.47 - jnp.hypot(x, y)))
+    entrance = Field(inside, pupil, PlaneKind.PUPIL)
+    maps = jnp.stack([4 * x, 8 * x * y])
+    modes = ModeBasis(maps, jnp.zeros(2), names=("tip", "astigmatism"))
+    clock_rad = 0.0 if basis is None else np.pi / 2
+    optic = LiveOptics(entrance, OpticalPath(()), BAND, 6.5, modes, clock_rad)
+    toy = telescope(modes=("tip",), n=7)
+    chip = replace(toy.detectors["array"], basis_arcsec=basis)
+    instrument = replace(toy.instruments["band"], optics=optic)
+    observatory = Observatory(toy.telescope, {"array": chip}, {"band": instrument})
+    held = Wavefront(("astigmatism", "tip"), [60.0, 40.0])
+    ready = prepare(
+        {"a": SKY["reference"]}, observatory, visit("one", 0.0, 70, command=held)
+    )
+
+    field = star_field(ready, ("tip",))(jnp.array([45.0]))
+    charge = collect(ready, Wavefront(("tip",), [5.0])).charge.data[0]
+
+    light = ready.plan.live_time_s * jnp.sum(abs(field) ** 2, axis=0)
+    np.testing.assert_allclose(light, charge, rtol=0, atol=2e-3 * charge.max())

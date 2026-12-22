@@ -564,11 +564,12 @@ class _Case(eqx.Module):
         return prepare({"": scene}, observatory, self.exposure)
 
 
-def _expand(case: _Case, width: int, options: dict):
+def _expand(case: _Case, width: int, slopes: bool, options: dict):
     """Return the line that stands for the record of an exposure, and its light.
 
     The line is its value where all unknowns are zero, and its slopes: first those in
-    the shared values, filled up to ``width`` columns, then those in the modes.
+    the shared values, filled up to ``width`` columns, then those in the modes. Without
+    ``slopes`` it stays at the predicted modes, and has no columns for them.
     """
     drift, leaves = case.drift, jax.tree.leaves(case.parts)
     here = jnp.concatenate((jnp.zeros(0), *(leaves[i].ravel() for i in case.moved)))
@@ -606,8 +607,11 @@ def _expand(case: _Case, width: int, options: dict):
     )
     # The scatter is of second order already. It changes a slope at third order, and
     # would make each of these images as dear as the mean.
-    _, modes, _ = line(lambda nm: predict(here, nm, None), there)
-    mean = mean - shared @ here - modes @ there
+    modes = jnp.zeros((*mean.shape, 0))
+    if slopes:
+        _, modes, _ = line(lambda nm: predict(here, nm, None), there)
+        mean = mean - modes @ there
+    mean = mean - shared @ here
     idle = jnp.zeros((*mean.shape, width - here.size))
     response = jnp.concatenate((shared, idle, modes), axis=-1)
     return mean, response, words, charge, starlight
@@ -695,6 +699,7 @@ def law(
     noise_charge: ArrayLike | tuple[ArrayLike, ...] | None = None,
     nodes: int | None = None,
     time_bins: int = 1,
+    drift_slopes: bool = True,
 ) -> FrameLaw:
     """Return the joint law of the records of some exposures.
 
@@ -730,6 +735,10 @@ def law(
         noise_charge: Charge at which the noise is formed, as ``FrameLaw.charge``.
         nodes: As for :func:`~coronagraphoto.observation.collect`.
         time_bins: As there.
+        drift_slopes: False leaves out how the records answer to the drift, each mode of
+            which costs an image. Then this is no law of the records, but the part of
+            one that holds the drift itself, such as
+            :func:`~coronagraphoto.near.law_near`.
     """
     exposures = tuple(exposures)
     names = tuple(exposure.identity for exposure in exposures)
@@ -812,10 +821,12 @@ def law(
         cases.append(_Case(parts, numbers, window, tuple(at for at, _ in found)))
         idle = widest[len(reads[i]) :]  # their columns are zero
         own = range(len(kept) + i * len(modes), len(kept) + (i + 1) * len(modes))
-        reads[i] += [*idle, *own]
+        reads[i] += [*idle, *(own if drift_slopes else ())]
 
     options = dict(nodes=nodes, time_bins=time_bins)
-    lines, row = _on_each_detector(_expand, cases, detectors, len(widest), options)
+    lines, row = _on_each_detector(
+        _expand, cases, detectors, len(widest), drift_slopes, options
+    )
     charges = [lines[name][3][k] for name, k in zip(detectors, row, strict=True)]
     held = charges if noise_charge is None else noise_charge
     held = jax.tree.map(as_float_leaf, held)
