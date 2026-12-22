@@ -686,18 +686,34 @@ def _render(scene, sel, *args, **kwargs):
             "from the scene or use a detector with response=None"
         )
     offsets, weights = response.displacements(sel.detector.pixel_pitch_um)
+
     # Diffusion commutes with pixel integration. Query the optics for each
     # displaced box, including light beyond the edge of the detector.
-    values, static, speckle, words = jax.lax.map(
-        lambda xy: render(diffusion_xy=xy), offsets
+    def step(carry, node):
+        xy, weight = node
+        total, static, speckle, word = carry
+        values, static_xy, speckle_xy, word_xy = render(diffusion_xy=xy)
+        return (
+            jax.tree.map(lambda a, v: a + like(weight, v) * v, total, values),
+            static & static_xy,
+            speckle & speckle_xy,
+            word | word_xy,
+        ), None
+
+    template = (
+        render(diffusion_xy=offsets[0])
+        if jax.config.jax_disable_jit
+        else jax.eval_shape(lambda xy: render(diffusion_xy=xy), offsets[0])
     )
-    static = jnp.all(static, axis=0)
-    speckle = jnp.all(speckle, axis=0)
+    values, static, speckle, word = jax.tree.map(
+        lambda x: jnp.zeros(x.shape, x.dtype), template
+    )
+    initial = (values, ~static, ~speckle, word)
+    total, static, speckle, word = jax.lax.scan(step, initial, (offsets, weights))[0]
     kept = static if kwargs["static_beyond_speckle"] else static & speckle
     if kwargs["kind"] == "photons":
         kept = kept[:, None]
-    total = jax.tree.map(lambda v: jnp.einsum("i,i...->...", weights, v), values)
-    return _zero_unsupported(total, kept), static, speckle, jnp.bitwise_or.reduce(words)
+    return _zero_unsupported(total, kept), static, speckle, word
 
 
 def _render_at_shift(
