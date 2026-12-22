@@ -398,18 +398,23 @@ def _expand(case: _Case, width: int, options: dict):
         rest = record.status, charge.data, light.starlight_e * jnp.max(each)
         return record.data, rest
 
-    def slopes(push, count):
-        return jnp.moveaxis(jax.lax.map(push, jnp.eye(count)), 0, -1)
+    def line(function, point):
+        """Return values, slopes along the last axis, and the rest of the output."""
+
+        def along(tangent):
+            value, slope, rest = jax.jvp(function, (point,), (tangent,), has_aux=True)
+            return value, slope, rest
+
+        axes = (None, -1, None)  # the values are the same along every tangent
+        return jax.vmap(along, out_axes=axes)(jnp.eye(point.size))
 
     spread = None if drift is None else drift.spread_nm
-    mean, push, (words, charge, starlight) = jax.linearize(
-        lambda values: predict(values, there, spread), here, has_aux=True
+    mean, shared, (words, charge, starlight) = line(
+        lambda values: predict(values, there, spread), here
     )
-    shared = slopes(push, here.size)
     # The scatter is of second order already. It changes a slope at third order, and
     # would make each of these images as dear as the mean.
-    _, push = jax.linearize(lambda nm: predict(here, nm, None)[0], there)
-    modes = slopes(push, there.size)
+    _, modes, _ = line(lambda nm: predict(here, nm, None), there)
     mean = mean - shared @ here - modes @ there
     idle = jnp.zeros((*mean.shape, width - here.size))
     response = jnp.concatenate((shared, idle, modes), axis=-1)
