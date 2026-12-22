@@ -1,135 +1,180 @@
 """What was commanded and what was recorded: ``Exposure`` and ``Frame``.
 
-Times are seconds from the epoch of the scene, which all targets of one observation
-share. :func:`seconds_since` is the one way in from a calendar date or an MJD.
+An :class:`Exposure` is a page of a log book: names, a start, a pointing, a frame plan.
+:func:`check_exposures` compares the pages with the sky and the observatory, and
+:func:`prepare` turns one into numbers, without names, for a compiled function.
+
+Times are those of a clock at the observatory. They are not corrected for the light's
+way to the barycenter of the solar system, which takes up to 8.3 minutes.
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+import warnings
+from collections.abc import Callable, Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import replace
-from datetime import UTC, datetime
+from itertools import pairwise
 from typing import Any
 
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.constants import d2s
+from chargedup.integration import AbstractDetector
 from hwoutils.epoch import Epoch
 from hwoutils.leaves import as_float_leaf, as_leaf, is_concrete, require_range
+from hwoutils.numerics import roundoff
 from hwoutils.precision import float_dtype, require_float64
 from hwoutils.status import NONFINITE, is_left_out, is_unknown
 from jaxtyping import Array, ArrayLike
-from optixstuff import FramePlan
+from optixstuff import FramePlan, Pointing
 from optixstuff.light import Wavefront
 from priorities import Gaussian
 
-from coronagraphoto.observatory import Observatory, _require_type
+from coronagraphoto.observatory import (
+    Instrument,
+    Observatory,
+    Telescope,
+    _require_type,
+)
 
 __all__ = [
     "REJECTED",
     "Exposure",
     "Frame",
+    "PreparedExposure",
     "check_exposures",
+    "for_each_exposure",
+    "prepare",
     "read_date",
-    "seconds_since",
-    "stack",
 ]
 
 REJECTED = 1 << 11
 """The record itself says that this pixel is bad. This bit is of the kind unknown."""
-_CLOCK_S = 1e-3  # tol: physical, s, the resolution of times in a file header
-_DAY_ONE_JD = 1721425.5  # Julian date at the start of 0001-01-01
 
 
-def read_date(date: str, *, scale: str = "utc") -> Epoch:
-    """Return the instant of a calendar date, for an epoch or for its seconds.
-
-    Args:
-        date: ISO 8601, such as ``"2023-11-04"`` or ``"2023-11-04T03:12:00.125"``, to
-            the microsecond. A date that ends in ``Z`` or states an offset is UTC.
-        scale: Time scale on which a date without an offset is read.
-
-    Returns:
-        The instant on that scale.
-    """
-    moment = datetime.fromisoformat(date)
-    if moment.tzinfo is not None:
-        if scale != "utc":
-            raise ValueError(f"the date {date!r} is UTC, and the scale is {scale!r}")
-        moment = moment.astimezone(UTC).replace(tzinfo=None)
-    midnight = datetime(moment.year, moment.month, moment.day)
-    day = _DAY_ONE_JD + midnight.toordinal() - 1
-    return Epoch(day, (moment - midnight).total_seconds() / d2s, scale)
+@contextmanager
+def _refuse_guesses(what):
+    """Turn a bad date, or one whose leap seconds nobody knows, into a short error."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            yield
+    except (ValueError, Warning) as error:
+        raise ValueError(
+            f"cannot read {what}. Write 2023-11-04T03:12:00Z for UTC, or leave out "
+            "the Z and give the scale. UTC in the far future has leap seconds that "
+            "nobody knows yet: use TDB or TT there"
+        ) from error
 
 
-def seconds_since(epoch: Epoch, date: Any = None, *, mjd: ArrayLike | None = None):
-    """Return the seconds from an epoch to a date.
-
-    The date is read on the time scale of the epoch and nothing is converted. UTC and
-    TDB differ by 69 s, so an object that states another scale is refused, and so is a
-    UTC date (one that ends in ``Z``) against an epoch on another scale.
+def read_date(
+    date: Any = None, *, mjd: float | None = None, scale: str | None = None
+) -> Epoch:
+    """Return the instant of a date, on a stated time scale.
 
     Args:
-        epoch: The epoch of the scene, ``scene.epoch``.
-        date: An ISO 8601 date, or an object with ``jd1`` and ``jd2`` such as an
-            ``Epoch`` or an ``astropy.time.Time``.
-        mjd: Modified Julian date, in place of ``date``. A 64-bit one resolves about a
-            microsecond.
+        date: ISO 8601 such as ``"2023-11-04T03:12:00.125Z"``, where Z says UTC, or
+            without the Z if ``scale`` is given. An ``astropy.time.Time`` or an
+            ``Epoch`` states its scale itself.
+        mjd: Modified Julian date, in place of ``date``. A 64-bit one is rounded to
+            about a microsecond.
+        scale: Time scale: ``"utc"``, ``"tai"``, ``"tt"``, ``"tdb"`` or ``"tcb"``.
 
     Returns:
-        Seconds, a 64-bit host value.
+        The instant on that scale. Leap seconds are kept.
     """
-    if isinstance(date, str):
-        date = read_date(date, scale=epoch.scale)
-    return epoch.days(date, mjd=mjd) * d2s
+    from astropy.time import Time
+
+    if (date is None) == (mjd is None):
+        raise ValueError("give either a date or mjd=")
+    stated = getattr(date, "scale", None)
+    if isinstance(date, str) and date.endswith("Z"):
+        date, stated = date[:-1], "utc"
+    if stated and scale and stated != scale:
+        raise ValueError(f"{date} is {stated}, and the scale is given as {scale}")
+    scale = stated or scale
+    if scale is None:
+        raise ValueError(
+            f"say on which time scale {mjd if date is None else date} is, for example "
+            'with scale="utc"; UTC and TDB differ by more than a minute'
+        )
+    if hasattr(date, "jd1"):
+        return Epoch(date.jd1, date.jd2, scale)
+    with _refuse_guesses(f"{mjd if date is None else date!r} on the scale {scale!r}"):
+        if date is None:
+            instant = Time(mjd, format="mjd", scale=scale)
+        else:
+            instant = Time(date, scale=scale)
+        return Epoch(instant.jd1, instant.jd2, scale)
+
+
+def _seconds_between(epoch: Epoch, instant: Epoch) -> float:
+    """Return elapsed seconds on the scale of the epoch.
+
+    A difference of two UTC times is one of TAI, so it counts the leap seconds.
+    """
+    with _refuse_guesses(f"the time from {epoch} to {instant}"):
+        last = getattr(_as_time(instant), epoch.scale)
+        return float((last - _as_time(epoch)).sec)
+
+
+def _as_time(instant: Epoch):
+    """Return an instant as an astropy ``Time``, which knows the leap seconds."""
+    from astropy.time import Time
+
+    return Time(instant.jd1, instant.jd2, format="jd", scale=instant.scale)
 
 
 class Exposure(eqx.Module):
-    """One stretch of time on one target with one instrument, as it was commanded.
+    """One coadd on one target with one instrument, as it was commanded.
 
-    ``identity``, ``target``, ``instrument`` and ``settings`` are names and static. A
-    compiled function is compiled again for every new name, so a caller that maps or
-    loops over exposures drops the names that differ: :func:`stack`, :meth:`unnamed`.
+    How long it takes follows from ``plan`` and the read time of the detector.
 
     Attributes:
-        identity: Name of this exposure. None for one that was stacked.
-        target: Name of the target in the sky. None for one that was stacked.
+        identity: Name of this exposure.
+        target: Name of the target in the sky.
         instrument: Name of the instrument.
-        start_s: Start, in seconds from the epoch of the scene.
-        stop_s: End, in seconds from the epoch of the scene.
-        roll_deg: Position angle of the detector's +y axis, from north through east.
-        plan: Frames taken between the start and the end.
+        start: Start of the first frame as a date, or None if ``start_s`` is given.
+        start_s: Start in seconds from the epoch of the target's scene, or None.
+        start_rounded_to_s: Step to which the start was rounded when it was written
+            down, such as 0.001 for a file header with milliseconds.
+        pointing: Roll, and where the telescope puts the target relative to the mask.
+            It moves the star on the mask. An instrument's pose moves the image only.
+        plan: Frames taken, one after the other. A ramp is one frame.
         settings: Names of the settings of the observatory that hold.
-        command: Known change of the wavefront by a mirror, by name of the mode, or
-            None. It adds to the drift and holds during the exposure.
-        slew: What moving to the target did to the modes of the drift just before the
-            start, or None. A root of zeros says that it is known.
+        command: Known wavefront that a mirror adds during this exposure, by mode, or
+            None. It is the whole of it: it does not add to that of earlier exposures.
+        slew_kick_nm: What a slew just before this exposure did to the drifting modes,
+            as a belief, or None without a slew. Exposures that start together with
+            the same belief share one kick.
     """
 
-    identity: str | None = eqx.field(static=True)
-    target: str | None = eqx.field(static=True)
+    identity: str = eqx.field(static=True)
+    target: str = eqx.field(static=True)
     instrument: str = eqx.field(static=True)
-    start_s: Array
-    stop_s: Array
-    roll_deg: Array
+    start: Epoch | None = eqx.field(static=True)
+    start_s: Array | None
+    start_rounded_to_s: float = eqx.field(static=True)
+    pointing: Pointing
     plan: FramePlan
     settings: tuple[str, ...] = eqx.field(static=True)
     command: Wavefront | None
-    slew: Gaussian | None
+    slew_kick_nm: Gaussian | None
 
     def __init__(
         self,
-        identity: str | None,
+        identity: str,
         *,
-        target: str | None,
+        target: str,
         instrument: str,
-        start_s: ArrayLike,
-        stop_s: ArrayLike | None = None,
-        roll_deg: ArrayLike,
+        start: Any = None,
+        start_s: ArrayLike | None = None,
+        start_rounded_to_s: float = 0.0,
+        pointing: Pointing,
         plan: FramePlan,
         settings: Iterable[str] = (),
         command: Wavefront | None = None,
-        slew: Gaussian | None = None,
+        slew_kick_nm: Gaussian | None = None,
     ):
         """Write down one exposure.
 
@@ -137,158 +182,247 @@ class Exposure(eqx.Module):
             identity: Name of this exposure.
             target: Name of the target.
             instrument: Name of the instrument.
-            start_s: Start, in seconds from the epoch of the scene.
-            stop_s: End, or None for frames that follow each other without a gap.
-            roll_deg: Position angle of the detector's +y axis.
+            start: Start as a date that states its scale: a string that ends in Z, or
+                what :func:`read_date` returns or accepts with a scale of its own.
+            start_s: Start in seconds from the epoch of the target's scene, instead.
+            start_rounded_to_s: Step to which the start was rounded.
+            pointing: Roll and offset.
             plan: Frames taken.
             settings: Names of settings.
-            command: Known change of the wavefront.
-            slew: What moving to the target did.
+            command: Known wavefront that a mirror adds.
+            slew_kick_nm: What a slew did to the drifting modes.
         """
         if isinstance(settings, str):
             raise TypeError(f"settings must be a list of names, got {settings!r}")
-        _require_type("plan", plan, FramePlan)
         self.identity, self.target, self.instrument = identity, target, instrument
-        self.start_s = as_float_leaf(start_s)
-        self.stop_s = as_float_leaf(
-            self.start_s + plan.live_time_s if stop_s is None else stop_s
-        )
-        self.roll_deg = as_float_leaf(roll_deg)
-        self.plan = plan
+        self.start = None if start is None else read_date(start)
+        self.start_s = None if start_s is None else as_float_leaf(start_s)
+        self.start_rounded_to_s = float(start_rounded_to_s)
+        self.pointing, self.plan = pointing, plan
         self.settings = tuple(settings)
-        self.command, self.slew = command, slew
+        self.command, self.slew_kick_nm = command, slew_kick_nm
 
     def __check_init__(self):
-        """Refuse times that contradict each other, and a command that is not known."""
+        """Refuse an exposure that does not say when, where or how long."""
         what = f"the exposure {self.identity!r}"
-        times = {name: getattr(self, name) for name in ("start_s", "stop_s")}
-        for name, value in {**times, "roll_deg": self.roll_deg}.items():
-            if value.shape != ():
-                raise ValueError(f"{name} of {what} must be one number; map over more")
-            require_range(f"{name} of {what}", value)
-        require_float64(what, times)
+        for name in ("identity", "target", "instrument"):
+            _require_type(f"{name} of {what}", getattr(self, name), str)
+        _require_type(f"pointing of {what}", self.pointing, Pointing)
+        _require_type(f"plan of {what}", self.plan, FramePlan)
+        if (self.start is None) == (self.start_s is None):
+            raise ValueError(f"{what} needs either a start or start_s")
+        if self.start_s is not None:
+            if self.start_s.shape != ():
+                raise ValueError(f"start_s of {what} must be one number")
+            require_range(f"start_s of {what}", self.start_s)
+            require_float64(what, self.start_s)
+        require_range(f"start_rounded_to_s of {what}", self.start_rounded_to_s, 0.0)
+        if self.pointing.roll_deg.shape != ():
+            raise ValueError(f"roll_deg of {what} must be one number")
+        for value in jax.tree.leaves(self.pointing):
+            require_range(f"pointing of {what}", value)
         if self.plan.live_time_s.shape != ():
             raise ValueError(f"{what} needs a plan with one frame time and one count")
+        if is_concrete(self.plan) and not np.asarray(self.plan.n_frames) > 0:
+            raise ValueError(f"{what} takes no frames")
         if self.command is not None and self.command.spread_nm is not None:
             raise ValueError(f"the command of {what} is known, so it has no spread")
-        if is_concrete(self.start_s, self.stop_s, self.plan):
-            window = float(self.stop_s) - float(self.start_s)
-            if window < 0:
-                raise ValueError(
-                    f"{what} ends at {float(self.stop_s)} s, before it starts at "
-                    f"{float(self.start_s)} s"
-                )
-            if not float(self.plan.live_time_s) <= window + _CLOCK_S:
-                raise ValueError(
-                    f"{what} lasts {window} s, and its frames need "
-                    f"{float(self.plan.live_time_s)} s"
-                )
-
-    def unnamed(self) -> "Exposure":
-        """Return this exposure without its identity and target.
-
-        Such exposures share one compiled program for all times, rolls and frame plans.
-        """
-        return replace(self, identity=None, target=None)
 
     def __str__(self) -> str:
         """Describe the exposure in one line."""
-        if not is_concrete(self) or self.start_s.ndim:
+        if not is_concrete(self):
             return repr(self)
-        frames = self.plan
+        if self.start is None:
+            start = f"from {float(self.start_s):.0f} s"
+        else:
+            start = f"from {_as_time(self.start).isot} {self.start.scale.upper()}"
+        frames, offset = self.plan, self.pointing.offset_mas
         parts = [
             f"{self.identity!r}: {self.target!r} with {self.instrument!r}",
-            f"{float(self.start_s):.0f} to {float(self.stop_s):.0f} s",
-            f"roll {float(self.roll_deg):g} deg",
+            start,
             f"{float(frames.n_frames):g} frames of {float(frames.frame_time_s):g} s",
+            f"roll {float(self.pointing.roll_deg):g} deg",
         ]
+        if offset is not None and np.any(offset):
+            parts.append(f"star at ({float(offset[0]):g}, {float(offset[1]):g}) mas")
         if self.settings:
-            parts.append("settings " + ", ".join(map(repr, self.settings)))
+            parts.append(", ".join(map(repr, self.settings)))
         if self.command is not None:
-            parts.append("command in " + ", ".join(self.command.names))
-        if self.slew is not None:
-            parts.append("slew in " + ", ".join(self.slew.names))
+            parts.append("mirror adds " + ", ".join(self.command.names))
+        if self.slew_kick_nm is not None:
+            parts.append("slew kicks " + ", ".join(self.slew_kick_nm.names))
         return ", ".join(parts)
 
 
-def stack(exposures: Sequence[Exposure]) -> Exposure:
-    """Join exposures of one shape into one record, to map over with ``jax.vmap``.
+class PreparedExposure(eqx.Module):
+    """One exposure as numbers, with everything it named and none of the names.
 
-    Every array gains a leading axis. The identities and targets are dropped, because
-    one record has one name for each: keep the list for them. Exposures with different
-    settings stack after :meth:`Observatory.configured`, not here.
+    This is what a compiled function takes. Prepared exposures with parts of the same
+    kind and shape share one program, whatever they were called.
+
+    Attributes:
+        scene: Scene of the target.
+        telescope: The telescope, with the settings of the exposure.
+        detector: The detector, with the settings of the exposure.
+        instrument: The instrument, with the settings of the exposure.
+        start_s: Start of the first frame, in seconds from ``scene.epoch``.
+        stop_s: End of the light of the last frame.
+        pointing: Roll, and where the star lands behind the mask: the commanded offset
+            plus the telescope's pointing error.
+        plan: Frames taken.
+        command: Known wavefront that a mirror adds, or None.
+        slew_kick_nm: What a slew did to the drifting modes, or None.
+    """
+
+    scene: Any
+    telescope: Telescope
+    detector: AbstractDetector
+    instrument: Instrument
+    start_s: Array
+    stop_s: Array
+    pointing: Pointing
+    plan: FramePlan
+    command: Wavefront | None
+    slew_kick_nm: Gaussian | None
+
+
+def prepare(
+    sky: Mapping[str, Any], observatory: Observatory, exposure: Exposure
+) -> PreparedExposure:
+    """Look up what an exposure names, and return its numbers without the names.
+
+    A public function of named exposures calls it outside its compiled part, so that a
+    new name does not compile a new program. It also works on traced values.
 
     Args:
-        exposures: Exposures with the same instrument, settings, modes and kind of plan.
+        sky: The scene of each target, by name.
+        observatory: The observatory.
+        exposure: The exposure.
 
     Returns:
-        The joined record.
+        The exposure as numbers.
+
+    Raises:
+        ValueError: If the target is not in the sky, if a slew kicks a mode that does
+            not drift, or for a reason of :meth:`Observatory.configured`.
     """
-    exposures = [exposure.unnamed() for exposure in exposures]
-    for name in ("instrument", "settings"):
-        found = sorted({getattr(exposure, name) for exposure in exposures})
-        if len(found) > 1:
-            raise ValueError(f"cannot stack exposures with different {name}: {found}")
-    if len(set(map(jax.tree.structure, exposures))) != 1:
+    what = f"the exposure {exposure.identity!r}"
+    if exposure.target not in sky:
         raise ValueError(
-            "cannot stack exposures whose commands or slews differ in kind"
+            f"{what} names the target {exposure.target!r}, which is not in the sky"
         )
-    return jax.tree.map(lambda *leaves: jnp.stack(leaves), *exposures)
+    scene = sky[exposure.target]
+    telescope, detector, instrument = observatory.configured(exposure)
+    kick = exposure.slew_kick_nm
+    if kick is not None:
+        modes = () if telescope.drift is None else telescope.drift.names
+        still = sorted(set(kick.names) - set(modes))
+        if still:
+            raise ValueError(
+                f"the slew of {what} kicks {still}, and the telescope drifts in "
+                f"{list(modes)}"
+            )
+    start = exposure.start_s
+    if start is None:
+        start = as_float_leaf(_seconds_between(scene.epoch, exposure.start))
+    clock = detector.hardware
+    span = exposure.plan.collection_span_s(
+        read_time_s=clock.read_time_s, overlaps_read=clock.overlaps_read
+    )
+    offset_mas = telescope.pointing_error_mas
+    if exposure.pointing.offset_mas is not None:
+        offset_mas = offset_mas + exposure.pointing.offset_mas
+    return PreparedExposure(
+        scene,
+        telescope,
+        detector,
+        instrument,
+        start,
+        start + span,
+        Pointing(exposure.pointing.roll_deg, offset_mas),
+        exposure.plan,
+        exposure.command,
+        kick,
+    )
+
+
+def for_each_exposure(
+    function: Callable[..., Any],
+    sky: Mapping[str, Any],
+    observatory: Observatory,
+    exposures: Iterable[Exposure],
+    *args: Any,
+) -> dict[str, Any]:
+    """Call a function on each exposure as numbers, and label the results.
+
+    Compile the function once, outside, with ``equinox.filter_jit``. It then runs
+    without compiling again for exposures whose parts have the same kind and shape.
+
+    Args:
+        function: Takes a :class:`PreparedExposure`, then ``args``.
+        sky: The scene of each target, by name.
+        observatory: The observatory.
+        exposures: Exposures with different identities.
+        *args: More arguments, the same for every exposure.
+
+    Returns:
+        The result for each identity. A :class:`Frame` in it carries the identity.
+    """
+    results = {}
+    for exposure in exposures:
+        name = exposure.identity
+        if name in results:
+            raise ValueError(f"two exposures have the identity {name!r}")
+        result = function(prepare(sky, observatory, exposure), *args)
+        results[name] = jax.tree.map(
+            lambda x, name=name: replace(x, exposure=name) if _is_frame(x) else x,
+            result,
+            is_leaf=_is_frame,
+        )
+    return results
 
 
 def check_exposures(
-    exposures: Iterable[Exposure], observatory: Observatory, sky: Mapping[str, Any]
+    sky: Mapping[str, Any], observatory: Observatory, exposures: Iterable[Exposure]
 ) -> None:
     """Refuse a list of exposures that this observatory cannot take of this sky.
 
-    Two instruments may observe at the same time, and one instrument may not take two
-    exposures at once. Call it before compiling anything.
+    Exposures on two detectors may run at the same time. Two on one detector may not,
+    whatever their instruments, and a detector is busy until its last read ends. Starts
+    that were rounded may overlap by half of their steps.
 
     Args:
-        exposures: Exposures in any order, not stacked.
-        observatory: The observatory.
         sky: The scene of each target, by name.
+        observatory: The observatory.
+        exposures: Exposures in any order.
 
     Raises:
-        ValueError: If two exposures have one identity or overlap on one instrument, if
-            one names an unknown target, instrument or setting, if its settings clash
-            (see :meth:`Observatory.configured`), if a slew moves a mode without a
-            drift, or if the targets count time from different epochs.
+        ValueError: If two exposures have one identity or overlap on one detector, if
+            the targets count time from different epochs, or for a reason of
+            :func:`prepare`.
     """
-    drift = observatory.telescope.drift
-    modes = () if drift is None else drift.names
-    first: dict[str, Exposure] = {}
+    busy, names, epochs = [], set(), {}
     for exposure in exposures:
-        what = f"the exposure {exposure.identity!r}"
-        if exposure.identity is None or exposure.target is None:
-            raise ValueError("check exposures before their names are dropped")
-        if exposure.identity in first:
-            raise ValueError(f"two exposures have the identity {exposure.identity!r}")
-        first[exposure.identity] = exposure
-        if exposure.target not in sky:
-            raise ValueError(
-                f"{what} names the target {exposure.target!r}, which is not in the sky"
-            )
-        observatory.configured(exposure)
-        still = () if exposure.slew is None else set(exposure.slew.names) - set(modes)
-        if still:
-            raise ValueError(
-                f"the slew of {what} moves {sorted(still)}, and the telescope drifts "
-                f"in {list(modes)}"
-            )
-    latest: dict[str, tuple[float, str]] = {}
-    for exposure in sorted(first.values(), key=lambda e: float(e.start_s)):
-        used = exposure.instrument
-        stop, before = latest.get(used, (-np.inf, None))
-        if stop > float(exposure.start_s) + _CLOCK_S:
-            raise ValueError(
-                f"the exposures {before!r} and {exposure.identity!r} overlap on "
-                f"{used!r}"
-            )
-        latest[used] = float(exposure.stop_s), exposure.identity
-    epochs = {name: sky[name].epoch for name in {e.target for e in first.values()}}
+        name = exposure.identity
+        if name in names:
+            raise ValueError(f"two exposures have the identity {name!r}")
+        names.add(name)
+        ready = prepare(sky, observatory, exposure)
+        epochs[exposure.target] = ready.scene.epoch
+        start = float(ready.start_s)
+        stop = start + float(exposure.plan.occupied_time_s(ready.detector.hardware))
+        busy.append((ready.instrument.detector, start, stop, name, exposure))
     if len(set(epochs.values())) > 1:
         raise ValueError(f"the targets count time from different epochs: {epochs}")
+    busy.sort(key=lambda entry: entry[:3])
+    for before, after in pairwise(busy):
+        rounded = before[4].start_rounded_to_s + after[4].start_rounded_to_s
+        slack = rounded / 2 + float(roundoff(abs(before[2]), n_ops=4))
+        if before[0] == after[0] and before[2] > after[1] + slack:
+            raise ValueError(
+                f"the exposures {before[3]!r} and {after[3]!r} overlap by "
+                f"{before[2] - after[1]:.6g} s on the detector {before[0]!r}"
+            )
 
 
 class Frame(eqx.Module):
@@ -301,7 +435,8 @@ class Frame(eqx.Module):
         Frame("roll 1", counts * gain, jnp.where(quality & 1, REJECTED, 0))
 
     Attributes:
-        exposure: Identity of the exposure, or None inside a map over exposures.
+        exposure: Identity of the exposure, or None in a compiled function, where
+            :func:`for_each_exposure` fills it in.
         data: Recorded electrons, shape (ny, nx).
         status: Status words as in ``hwoutils.status``, shape (ny, nx).
     """
@@ -325,14 +460,16 @@ class Frame(eqx.Module):
                 "does not say which value is good, and an archive's quality flags "
                 "use their own bits, so translate both"
             )
-        if is_concrete(words) and jnp.any(words != words.astype(jnp.int32)):
+        lost = jnp.any(words != words.astype(jnp.int32))
+        if not is_concrete(lost):
+            words = eqx.error_if(words, lost, "a status word must fit in 32 bits")
+        elif lost:
             raise ValueError("a status word must fit in 32 bits")
         self.exposure = exposure
         self.data = as_float_leaf(data).astype(float_dtype())
-        lost = jnp.where(jnp.isfinite(self.data), 0, NONFINITE)
-        self.status = (
-            jnp.broadcast_to(words, self.data.shape).astype(jnp.int32) | lost
-        ).astype(jnp.int32)
+        unusable = jnp.where(jnp.isfinite(self.data), 0, NONFINITE)
+        words = jnp.broadcast_to(words.astype(jnp.int32), self.data.shape)
+        self.status = (words | unusable).astype(jnp.int32)
 
     def __check_init__(self):
         """Refuse data that are not one image."""
@@ -352,3 +489,7 @@ class Frame(eqx.Module):
             f"{self.exposure!r}: {nx} x {ny} pixels, {lost} unknown "
             f"({nonfinite} not finite), {partial} with something left out"
         )
+
+
+def _is_frame(x) -> bool:
+    return isinstance(x, Frame)

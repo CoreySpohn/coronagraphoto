@@ -17,6 +17,7 @@ each pin is deleted once its release is published.
 | Build | hatchling | 1.26.3 |
 | Build | hatch-fancy-pypi-readme | 24.1.0 |
 | Build | hatch-vcs | 0.4.0 |
+| Runtime | astropy | 6.1 |
 | Runtime | chargedup | 0.1.0 |
 | Runtime | equinox | 0.13.2 |
 | Runtime | jax | 0.8.1 |

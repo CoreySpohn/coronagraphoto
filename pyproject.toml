@@ -17,6 +17,7 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Astronomy",
 ]
 dependencies = [
+  "astropy>=6.1",
   "chargedup>=0.1.0",
   "equinox>=0.13.3",
   "hwoutils[jax]>=4.0.0",
@@ -42,7 +43,6 @@ docs = [
   "hwostyle>=1.4.0",
 ]
 test = [
-  "astropy>=6.0.0",
   "jaxedith>=5.0.0",
   "ineedvalidation>=1.1.0",
   "pytest>=9.0",

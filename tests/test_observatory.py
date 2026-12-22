@@ -14,12 +14,11 @@ import pytest
 from astropy.io import fits
 from astropy.time import Time
 from chargedup import IntegratingDetector as Hardware
-from chargedup import InterpixelCapacitance
 from chargedup.integration import IntegratingDetector
 from hwoutils.conversions import jy_to_photons_per_nm_per_m2
 from hwoutils.epoch import Epoch
 from hwoutils.status import NONFINITE, is_unknown
-from optixstuff import FramePlan
+from optixstuff import FramePlan, Pointing
 from optixstuff.aperture_table import ApertureTable, IdealCircle
 from optixstuff.grids import Frame as DiffractionFrame
 from optixstuff.grids import PixelGrid
@@ -33,9 +32,9 @@ from coronagraphoto.exposure import (
     Exposure,
     Frame,
     check_exposures,
+    for_each_exposure,
+    prepare,
     read_date,
-    seconds_since,
-    stack,
 )
 from coronagraphoto.observatory import Instrument, Observatory, Telescope, ZeroPoint
 
@@ -69,18 +68,24 @@ class Spot(AbstractOptics):
         return Image(data, 0, grid, (), "density", 8.3 / (2 * np.pi * width))
 
 
+def sensor(**changes):
+    """Return a small detector; every number in it is different."""
+    parts = {
+        "pixel_scale_arcsec": 0.04,
+        "shape": (48, 48),
+        "qe": 0.8,
+        "survival_fraction": 0.9,
+        "read_noise_e_rms": 3.0,
+        "read_time_s": 2.0,
+    }
+    return IntegratingDetector(Hardware(**{**parts, **changes}))
+
+
 def camera(**changes):
-    """Return a small instrument; every number in it is different."""
-    hardware = Hardware(
-        pixel_scale_arcsec=0.04,
-        shape=(48, 48),
-        qe=0.8,
-        survival_fraction=0.9,
-        read_noise_e_rms=3.0,
-    )
+    """Return a small instrument on the detector called chip."""
     parts = {
         "optics": Spot(jnp.asarray(0.6)),
-        "detector": IntegratingDetector(hardware),
+        "detector": "chip",
         "rule": RULE,
         "gain": Transmission([500.0, 520.0], [0.5, 0.5]),
         "pose": Pose([0.0, 0.0]),
@@ -90,10 +95,18 @@ def camera(**changes):
 
 @pytest.fixture(scope="module")
 def observatory():
-    """Return two instruments behind one telescope, with three settings."""
+    """Return two instruments on one detector and one on another, with settings."""
     drift = Process(("tip", "focus"), [2.0, 5.0], [3e4, 2e5])
     return (
-        Observatory(Telescope(20.0, drift), {"blue": camera(), "red": camera()})
+        Observatory(
+            Telescope(20.0, drift),
+            detectors={"chip": sensor(), "other": sensor(qe=0.7)},
+            instruments={
+                "blue": camera(),
+                "red": camera(),
+                "side": camera(detector="other"),
+            },
+        )
         .with_setting(
             "moved", lambda o: o.instruments["blue"].pose.shift_arcsec, [1, 2]
         )
@@ -110,12 +123,13 @@ def observatory():
 
 
 class Target(eqx.Module):
-    """What the check of a schedule reads from a scene."""
+    """What the records read from a scene, and a flux."""
 
+    flux: jax.Array = eqx.field(converter=jnp.asarray, default=1e3)
     epoch: Epoch = eqx.field(static=True, default=Epoch())
 
 
-SKY = {"star": Target(), "reference": Target()}
+SKY = {"star": Target(), "reference": Target(2e3)}
 
 
 def exposure(identity="a", **changes):
@@ -123,10 +137,11 @@ def exposure(identity="a", **changes):
     parts = {
         "target": "star",
         "instrument": "blue",
-        "start_s": 100.0,
-        "roll_deg": 5.0,
+        "pointing": Pointing(5.0),
         "plan": PLAN,
     }
+    if "start" not in changes:
+        parts["start_s"] = 100.0
     return Exposure(identity, **{**parts, **changes})
 
 
@@ -134,10 +149,11 @@ def exposure(identity="a", **changes):
 @pytest.mark.parametrize(
     ("name", "line"),
     [
-        ("nircam_two_rolls", "24300 to 26700 s, roll 81 deg, 20 frames of 120 s"),
-        ("hwo_drifting_dark_hole", "command in defocus, astigmatism"),
+        ("nircam_two_rolls", "from 2023-11-04T07:30:00.000 UTC, 20 frames of 120 s"),
+        ("hwo_drifting_dark_hole", "mirror adds defocus, astigmatism"),
         ("roman_reference_sequence", "hardware.excess_noise_factor_sq"),
-        ("survey_of_300_stars", "300 stars, 1.2e+13 to 2.5e+13 e"),
+        ("hwo_spectrum_three_visits", "from 7776000 s, 360 frames of 100 s"),
+        ("survey_of_300_stars", "visit to star 299: 1.16e+13 electrons"),
     ],
 )
 def test_example_runs_and_prints_its_records(name, line, monkeypatch, capsys):
@@ -155,34 +171,66 @@ def test_light_is_lost_once_in_each_place(observatory):
     three frames of 10 s. The rule and the pixels add up to a part in 1e10.
     """
     by_hand = 1e3 * 20.0 * 20.0 * 0.5 * 0.6 * (0.9 * 0.8) * (3 * 10.0)
-    telescope, instrument = observatory.configured(exposure())
-    detector = instrument.detector
+    telescope, detector, instrument = observatory.configured(exposure())
     image = instrument.optics.columns(
         [0.05, -0.11], None, RULE.nodes_nm, detector.cells(), pose=instrument.pose
     )
-    electrons = 1e3 * jnp.sum(instrument.response(telescope)) * PLAN.live_time_s
-    charge = detector.gather(image)
-    np.testing.assert_allclose(electrons * charge.data.sum(), by_hand, rtol=1e-10)
+    per_second = 1e3 * jnp.sum(instrument.response(telescope, detector))
+    charge = detector.gather(image).data.sum()
+    np.testing.assert_allclose(per_second * PLAN.live_time_s * charge, by_hand, 1e-10)
 
 
 def test_a_zero_point_replaces_what_it_measured():
-    """Fails if a measured rate is combined again with area, yield or the stop's loss.
+    """Fails if a measured rate meets the area, the yield or the stop's loss again.
 
     The rate is computed by hand for the same hardware, for a source of 1 Jy whose
     photons per nm fall as one over the wavelength, so their integral is a logarithm.
     """
     photons = jy_to_photons_per_nm_per_m2(1.0, 1.0) * np.log(520.0 / 500.0)
-    rate = photons * 20.0 * 0.5 * (0.9 * 0.8) * 0.6
-    measured = ZeroPoint(rate, Transmission([500.0, 520.0], [7.0, 7.0]), 0.6)
-    telescope = Telescope(20.0)
-    expected = camera().response(telescope)
-    np.testing.assert_allclose(
-        camera(gain=measured).response(telescope), expected, rtol=1e-11
-    )
-    # The area is inside the measurement, so another area changes nothing.
-    np.testing.assert_allclose(
-        camera(gain=measured).response(Telescope(1.0)), expected, rtol=1e-11
-    )
+    open_pupil = photons * 20.0 * 0.5 * (0.9 * 0.8)
+    flat = Transmission([500.0, 520.0], [7.0, 7.0])
+    expected = camera().response(Telescope(20.0), sensor())
+    for measured in (
+        ZeroPoint.through_stop(0.6 * open_pupil, flat, fraction_passed=0.6),
+        ZeroPoint.corrected_for_stop(open_pupil, flat),
+    ):
+        # The area and the yield are inside the measurement, so others change nothing.
+        for telescope, chip in (
+            (Telescope(20.0), sensor()),
+            (Telescope(1.0), sensor(survival_fraction=0.1)),
+        ):
+            response = camera(gain=measured).response(telescope, chip)
+            np.testing.assert_allclose(response, expected, rtol=1e-11)
+    with pytest.raises(ValueError, match="fraction of light that a stop passes"):
+        ZeroPoint.through_stop(1.0, flat, fraction_passed=1.0)
+
+
+def test_a_rule_reproduces_the_calibrated_rate():
+    """Fails if a bend of the response or a part of the band is lost in silence.
+
+    The part from 500 to 510 nm of a flat response holds log(510/500) / log(520/500)
+    of the photons of a source that is flat in frequency.
+    """
+    bent = Transmission([500.0, 507.0, 520.0], [0.0, 1.0, 0.0])
+    measured = ZeroPoint.corrected_for_stop(3.0, bent)
+    with pytest.raises(ValueError, match="of the calibrated rate"):
+        camera(gain=measured)
+    fine = camera(gain=measured, rule=BandRule.from_band(BAND, bent))
+    reference = jy_to_photons_per_nm_per_m2(1.0, fine.rule.nodes_nm)
+    rate = fine.response(Telescope(1.0), sensor()) @ reference
+    np.testing.assert_allclose(rate, 3.0, rtol=1e-7)
+
+    part = Band(500.0, 510.0)
+    rule = BandRule.from_band(part)
+    flat = Transmission([500.0, 520.0], [1.0, 1.0])
+    whole = ZeroPoint.corrected_for_stop(3.0, flat)
+    with pytest.raises(ValueError, match="for_part_of_band"):
+        camera(gain=whole, rule=rule)
+    half = camera(gain=whole.for_part_of_band(part), rule=rule)
+    reference = jy_to_photons_per_nm_per_m2(1.0, rule.nodes_nm)
+    rate = half.response(Telescope(1.0), sensor()) @ reference
+    share = np.log(510.0 / 500.0) / np.log(520.0 / 500.0)
+    np.testing.assert_allclose(rate, 3.0 * share, rtol=1e-9)
 
 
 def test_a_setting_equals_writing_the_leaf_by_hand(observatory):
@@ -210,10 +258,10 @@ def test_a_setting_equals_writing_the_leaf_by_hand(observatory):
             [0.0, 0.0],
             None,
             RULE.nodes_nm,
-            part.instrument.detector.cells(),
+            part.detector.cells(),
             pose=part.instrument.pose,
         )
-        total = jnp.sum(part.instrument.response(part.telescope))
+        total = jnp.sum(part.instrument.response(part.telescope, part.detector))
         return total * image.data[20, 27]
 
     near = eqx.tree_at(
@@ -250,7 +298,7 @@ def test_an_exposure_refuses_settings_that_clash_or_do_nothing(observatory):
     for settings, instrument, words in (
         (("moved", "wheel"), "blue", ["'a'", "'moved'", "'wheel'", SHIFT]),
         (("moved", "moved"), "blue", ["'moved' and 'moved'"]),
-        (("moved",), "red", ["'moved'", "changes nothing", "'red'"]),
+        (("moved",), "red", ["'moved'", "changes nothing", "'chip'"]),
         (("missing",), "blue", ["'missing'", "only"]),
         ((), "green", ["'green'", "only"]),
     ):
@@ -259,45 +307,121 @@ def test_an_exposure_refuses_settings_that_clash_or_do_nothing(observatory):
         assert all(word in str(refusal.value) for word in words), refusal.value
 
 
+def test_a_setting_passes_the_checks_of_what_it_changes(observatory):
+    """Fails if a setting brings hardware in that its owner's constructor refuses.
+
+    Such a setting predicted negative electrons.
+    """
+    for where, value, field in (
+        (lambda o: o.telescope.area_m2, -5.0, "telescope.area_m2"),
+        (
+            lambda o: o.instruments["blue"].gain.transmission,
+            50.0,
+            "instruments['blue'].gain.response.values",
+        ),
+        (
+            lambda o: o.detectors["chip"].hardware.read_noise_e_rms,
+            -1.0,
+            "detectors['chip'].hardware.read_noise_e_rms",
+        ),
+    ):
+        changed = observatory.with_setting("bad", where, value)
+        with pytest.raises(ValueError) as refusal:
+            changed.configured(exposure(settings=["bad"]))
+        message = str(refusal.value)
+        assert all(word in message for word in ("'a'", "'bad'", field)), message
+    # A traced trial is not checked, so a fit can take the derivative of one.
+    small = observatory.with_setting("start", lambda o: o.telescope.area_m2, 20.0)
+
+    @jax.grad
+    def slope(area_m2):
+        trial = eqx.tree_at(
+            lambda o: o.settings["start"].telescope.area_m2, small, area_m2
+        )
+        telescope, detector, part = trial.configured(exposure(settings=["start"]))
+        return jnp.sum(part.response(telescope, detector))
+
+    np.testing.assert_allclose(slope(20.0), 20.0 * 0.5 * 0.72, rtol=1e-12)
+
+
+def test_a_setting_inside_a_zero_point_is_refused():
+    """Fails if an exposure states an area or a yield that its calibration replaces."""
+    flat = Transmission([500.0, 520.0], [1.0, 1.0])
+    measured = Observatory(
+        Telescope(20.0),
+        {"chip": sensor()},
+        {"blue": camera(gain=ZeroPoint.corrected_for_stop(3.0, flat))},
+    )
+    inside = {
+        "area": lambda o: o.telescope.area_m2,
+        "window": lambda o: o.detectors["chip"].hardware.survival_fraction,
+    }
+    for name, where in inside.items():
+        idle = measured.with_setting(name, where, 0.5)
+        with pytest.raises(ValueError, match=f"'{name}'.*already contains"):
+            idle.configured(exposure(settings=[name]))
+    noisy = measured.with_setting(
+        "mode",
+        lambda o: (
+            o.detectors["chip"].hardware.survival_fraction,
+            o.detectors["chip"].hardware.read_noise_e_rms,
+        ),
+        (0.5, 9.0),
+    )
+
+    def read_noise():
+        detector = noisy.configured(exposure(settings=["mode"])).detector
+        return detector.hardware.read_noise_e_rms
+
+    # Compiled as well, where a check of concrete values must not be staged.
+    assert read_noise() == eqx.filter_jit(read_noise)() == 9.0
+
+
 def test_a_setting_changes_values_and_not_hardware(observatory):
-    """Fails if a setting that has no effect, or needs other hardware, is written."""
-    bare = Observatory(observatory.telescope, {"blue": camera(pose=None)})
+    """Fails if a setting is empty, ambiguous, or needs other hardware."""
+    parts = (observatory.telescope, observatory.detectors)
+    bare = Observatory(*parts, {"blue": camera(pose=None)})
+    area = lambda o: o.telescope.area_m2  # noqa: E731
     for where, value, words in (
-        (lambda o: o.telescope.area_m2, 20.0, "'new' changes nothing"),
-        (lambda o: o.instruments["blue"].pose, Pose([0, 1]), "another instrument"),
+        (lambda o: (), (), "picks nothing"),
+        (lambda o: (area(o), area(o)), (1.0, 2.0), "telescope.area_m2 twice"),
+        (lambda o: o.instruments["blue"].pose, [0, 1], "missing value"),
+        (lambda o: o.instruments["blue"].pose.shift_arcsec, [0, 1], "does not have"),
+        (lambda o: o.instruments["none"].pose, [0, 1], "does not have"),
         (lambda o: o.instruments["blue"].rule.band, BAND, "another instrument"),
-        (lambda o: o.telescope.area_m2, [1.0, 2.0], "shape"),
-        (lambda o: (o.telescope.area_m2,), 3.0, "tuple of 1"),
+        (lambda o: o.instruments["blue"].rule.weights_nm, 0.0, "another band"),
+        (area, [1.0, 2.0], "'new', telescope.area_m2: got a value of shape"),
+        (lambda o: (area(o),), 3.0, "tuple of 1"),
     ):
         with pytest.raises(ValueError, match=words):
             bare.with_setting("new", where, value)
     with pytest.raises(ValueError, match="already a setting 'small'"):
-        observatory.with_setting("small", lambda o: o.telescope.area_m2, 3.0)
+        observatory.with_setting("small", area, 3.0)
+    # The part that the setting changes is gone, so its value would bring it back.
+    others = {**observatory.instruments, "blue": camera(pose=None)}
     with pytest.raises(ValueError, match="'moved' was written for other hardware"):
-        replace(observatory, instruments={"blue": camera(pose=None), "red": camera()})
+        replace(observatory, instruments=others)
 
 
-def test_an_instrument_refuses_parts_that_do_not_fit():
+def test_parts_that_do_not_fit_are_refused():
     """Fails if a gain in percent or off the band, or a wrong part, passes silently."""
     for changes, error, words in (
         ({"gain": Transmission([500.0, 520.0], [50, 50])}, ValueError, "throughput"),
         ({"gain": Transmission([0.5, 0.52], [0.5, 0.5])}, ValueError, "every node"),
-        ({"starlight": np.zeros((3, 3))}, ValueError, "pixels"),
-        ({"detector": camera().detector.hardware}, TypeError, "AbstractDetector"),
+        ({"detector": sensor()}, TypeError, "name of a detector"),
     ):
         with pytest.raises(error, match=words):
             camera(**changes)
-    # A window with coupled pixels also collects the charge that leaks into it.
-    taps = InterpixelCapacitance(np.full((3, 3), 0.005))
-    coupled = Hardware(pixel_scale_arcsec=0.04, shape=(48, 48), ipc=taps)
-    window = IntegratingDetector(coupled, origin_yx=(8, 8), shape=(20, 20))
-    camera(detector=window, starlight=np.zeros((22, 22)))
-    with pytest.raises(ValueError, match=r"collects charge in \(22, 22\) pixels"):
-        camera(detector=window, starlight=np.zeros((20, 20)))
     with pytest.raises(ValueError, match="area_m2"):
         Telescope(0.0)
-    with pytest.raises(ValueError, match="passed_by_optics"):
-        ZeroPoint(1.0, Transmission([500.0, 520.0], [1.0, 1.0]), 0.0)
+    chip = sensor()
+    for detectors, error, words in (
+        ({"other": chip}, ValueError, "'blue' names the detector 'chip'"),
+        ({"chip": chip, "copy": chip}, ValueError, "one detector has two names"),
+        ({"chip": chip.hardware}, TypeError, "AbstractDetector"),
+    ):
+        with pytest.raises(error, match=words):
+            Observatory(Telescope(20.0), detectors, {"blue": camera()})
 
 
 def test_an_aperture_table_replaces_the_optics_and_says_so():
@@ -319,83 +443,149 @@ def test_an_aperture_table_replaces_the_optics_and_says_so():
     )
     assert camera().makes_images
     assert not camera(optics=table, pose=None).makes_images
-    with pytest.raises(ValueError, match="cannot apply pose"):
+    with pytest.raises(ValueError, match="cannot apply a pose"):
         camera(optics=table)
     with pytest.raises(ValueError, match="other nodes"):
         camera(optics=table, pose=None, rule=RULE.coarse(2))
 
 
-def test_an_exposure_refuses_impossible_times():
-    """Fails if an exposure may run backwards or hold more frames than fit."""
-    assert exposure().stop_s == 130.0
+def test_an_exposure_says_when_where_and_how_long():
+    """Fails if an exposure without a start, a scale, a roll or a frame is accepted."""
     for changes, words in (
-        ({"stop_s": 90.0}, "'a' ends at 90.0 s, before it starts at 100.0 s"),
-        ({"stop_s": 120.0}, "'a' lasts 20.0 s, and its frames need 30.0 s"),
-        ({"start_s": np.nan, "stop_s": 1.0}, "start_s of the exposure 'a'"),
-        ({"start_s": [1.0, 2.0], "stop_s": 99.0}, "one number"),
+        ({"start_s": None}, "'a' needs either a start or start_s"),
+        ({"start": "2023-11-04T03:12:00Z", "start_s": 1.0}, "either"),
+        ({"start": "2023-11-04T03:12:00"}, "which time scale"),
+        ({"start_s": np.nan}, "start_s of the exposure 'a'"),
+        ({"start_s": [1.0, 2.0]}, "one number"),
+        ({"pointing": Pointing(np.inf)}, "pointing of the exposure 'a'"),
+        ({"plan": FramePlan(10.0, 0)}, "'a' takes no frames"),
         ({"command": Wavefront(["tip"], [1.0], [[1.0]])}, "no spread"),
     ):
         with pytest.raises(ValueError, match=words):
             exposure(**changes)
-    with pytest.raises(TypeError, match="list of names"):
-        exposure(settings="wheel")
-    with pytest.raises(TypeError, match="plan"):
-        exposure(plan=30.0)
+    for changes, words in (
+        ({"settings": "wheel"}, "list of names"),
+        ({"plan": 30.0}, "plan of the exposure 'a'"),
+        ({"pointing": 5.0}, "pointing of the exposure 'a'"),
+        ({"target": None}, "target of the exposure 'a'"),
+    ):
+        with pytest.raises(TypeError, match=words):
+            exposure(**changes)
+
+
+def test_a_schedule_follows_the_reads_of_the_detector(observatory):
+    """Fails if a detector is free before its last read, or busy for the other one.
+
+    Three frames of 10 s from 100 s, with 2 s of read after each, collect until 134 s
+    and occupy the detector until 136 s.
+    """
+    first = exposure()
+    ready = prepare(SKY, observatory, first)
+    assert (ready.start_s, ready.stop_s) == (100.0, 134.0)
+
+    def check(*others):
+        check_exposures(SKY, observatory, [*others, first])
+
+    check(exposure("next", start_s=136.0), exposure("side", instrument="side"))
+    for other in (
+        exposure("b", start_s=135.9995),
+        exposure("b", start_s=100.0, instrument="red"),
+        exposure("b", start_s=0.0, plan=FramePlan(1000.0, 1)),
+    ):
+        with pytest.raises(ValueError, match="on the detector 'chip'"):
+            check(other)
+    # Two starts from a header in steps of 1 ms can be wrong by half a step each.
+    rounded = {"start_rounded_to_s": 0.001}
+    first = exposure(**rounded)
+    check(exposure("b", start_s=135.9991, **rounded))
+    with pytest.raises(ValueError, match="overlap"):
+        check(exposure("b", start_s=135.998, **rounded))
 
 
 def test_a_schedule_refuses_what_the_observatory_cannot_do(observatory):
-    """Fails if a bad list of exposures is accepted, or named wrongly."""
-    late = exposure("late", start_s=130.0)
-    long = exposure("long", start_s=0.0, stop_s=1000.0)
-    elsewhere = exposure("red one", instrument="red")
-    slewed = exposure("s", slew=Gaussian(("tip",), [0.0], [[1.0]]))
-    # Out of order, back to back, and at the same time on the other instrument.
-    check_exposures([late, elsewhere, slewed], observatory, SKY)
-    short = exposure("short", start_s=10.0)
+    """Fails if an exposure that leads nowhere is accepted, or named wrongly."""
+    kick = Gaussian(("coma",), [0.0], [[1.0]])
     for exposures, words in (
-        ([exposure(), exposure("b", start_s=129.0)], "'a' and 'b' overlap on 'blue'"),
-        ([late, short, long], "'long' and 'short' overlap"),
         ([exposure(), exposure(start_s=500.0)], "identity 'a'"),
         ([exposure(target="nobody")], "'a' names the target 'nobody'"),
         ([exposure(instrument="green")], "'a' names the instrument 'green'"),
         ([exposure(settings=["missing"])], "'a' names the setting 'missing'"),
         ([exposure(settings=["moved", "wheel"])], "both set"),
-        ([exposure(slew=Gaussian(("coma",), [0.0], [[1.0]]))], "'a' moves .'coma'"),
-        ([exposure().unnamed()], "names are dropped"),
+        ([exposure(slew_kick_nm=kick)], "'a' kicks .'coma'"),
     ):
         with pytest.raises(ValueError, match=words):
-            check_exposures(exposures, observatory, SKY)
-    other = {**SKY, "reference": Target(Epoch(2460000.5))}
+            check_exposures(SKY, observatory, exposures)
+    other = {**SKY, "reference": Target(epoch=Epoch(2460000.5))}
+    pair = [exposure(), exposure("r", target="reference", instrument="side")]
+    check_exposures(SKY, observatory, pair)
     with pytest.raises(ValueError, match="different epochs"):
-        check_exposures(
-            [late, exposure("r", target="reference", instrument="red")],
-            observatory,
-            other,
-        )
+        check_exposures(other, observatory, pair)
 
 
-def test_every_kind_of_date_gives_the_same_seconds():
-    """Fails if a date loses a day, a fraction of a second or its time scale."""
-    epoch = read_date("2023-11-04")
-    assert epoch == Epoch(2460252.5, scale="utc")
-    for date in (
-        "2023-11-04T03:12:00.125",
+def test_dates_count_real_seconds_from_the_epoch_of_the_target(observatory):
+    """Fails if a leap second, a time scale or a day is lost.
+
+    UTC had a leap second at the end of 2016. On 2023-11-04 TDB was ahead of UTC by
+    37 s (leap seconds) + 32.184 s (TT) - 1.4 ms (the annual term).
+    """
+
+    def seconds(epoch, start):
+        sky = {"star": Target(epoch=epoch)}
+        return float(prepare(sky, observatory, exposure(start=start)).start_s)
+
+    midnight = read_date("2017-01-01T00:00:00Z")
+    for clock, elapsed in (("59", -2.0), ("60", -1.0), ("60.5", -0.5)):
+        start = f"2016-12-31T23:59:{clock}Z"
+        np.testing.assert_allclose(seconds(midnight, start), elapsed, atol=1e-9)
+
+    day = Epoch(2460252.5, scale="tdb")
+    ahead = 37 + 32.184 - 0.00146
+    for start in (
         "2023-11-04T03:12:00.125Z",
-        "2023-11-04T05:12:00.125+02:00",
-        read_date("2023-11-04T03:12:00.125"),
+        read_date("2023-11-04T03:12:00.125", scale="utc"),
         Time("2023-11-04T03:12:00.125", scale="utc"),
+        # A 64-bit MJD of today has steps of 0.6 microseconds.
+        read_date(mjd=60252 + 11520.125 / 86400, scale="utc"),
+        read_date("2023-11-04T03:12:37.125", scale="tai"),
     ):
-        np.testing.assert_allclose(seconds_since(epoch, date), 11520.125, atol=1e-9)
-    # A 64-bit MJD of today has steps of 0.6 microseconds.
-    mjd = 60252 + 11520.125 / 86400
-    np.testing.assert_allclose(seconds_since(epoch, mjd=mjd), 11520.125, atol=1e-6)
-    dynamical = Epoch(2460252.5, scale="tdb")
-    with pytest.raises(ValueError, match="is UTC"):
-        seconds_since(dynamical, "2023-11-04T03:12:00Z")
-    with pytest.raises(ValueError, match="scale"):
-        seconds_since(dynamical, Time("2023-11-04", scale="utc"))
-    with pytest.raises(TypeError, match="ambiguous"):
-        seconds_since(epoch, 60252.0)
+        np.testing.assert_allclose(seconds(day, start), 11520.125 + ahead, atol=1e-5)
+    dynamical = read_date("2023-11-04T03:12:00", scale="tdb")
+    np.testing.assert_allclose(seconds(day, dynamical), 11520.0, atol=1e-9)
+
+    for date, scale, words in (
+        ("2023-11-04T03:12:00Z", "tdb", "is utc"),
+        ("2023-11-04T03:12:00+02:00", "utc", "cannot read"),
+        ("2045-01-01T00:00:00Z", None, "leap seconds that nobody knows"),
+        ("2023-11-04T03:12:00", None, "which time scale"),
+    ):
+        with pytest.raises(ValueError, match=words):
+            read_date(date, scale=scale)
+    with pytest.raises(ValueError, match="which time scale"):
+        read_date(mjd=60252.0)
+    far = read_date("2045-01-01", scale="tdb")
+    assert seconds(day, far) == (far.jd1 + far.jd2 - 2460252.5) * 86400
+
+
+def test_the_star_lands_where_pointing_and_its_error_put_it(observatory):
+    """Fails if the pointing or its error is lost, or is taken for the pose."""
+    aimed = exposure(pointing=Pointing(5.0, [20.0, -3.0]), settings=["placed"])
+    placed = observatory.with_setting(
+        "placed", lambda o: o.telescope.pointing_error_mas, [0.0, 0.0]
+    )
+
+    def star(error_mas):
+        trial = eqx.tree_at(
+            lambda o: o.settings["placed"].telescope.pointing_error_mas,
+            placed,
+            error_mas,
+        )
+        ready = prepare(SKY, trial, aimed)
+        np.testing.assert_array_equal(ready.instrument.pose.shift_arcsec, 0.0)
+        return ready.pointing.offset_xy_arcsec
+
+    where, slope = star(jnp.array([1.5, 0.5])), jax.jacobian(star)(jnp.zeros(2))
+    np.testing.assert_allclose(where, [0.0215, -0.0025], rtol=1e-12)
+    np.testing.assert_allclose(slope, 1e-3 * np.eye(2), rtol=1e-12)
 
 
 def test_a_file_and_a_simulation_give_one_kind_of_frame():
@@ -434,13 +624,17 @@ def test_a_file_and_a_simulation_give_one_kind_of_frame():
         Frame("a", image, np.isnan(image))
     with pytest.raises(ValueError, match="32 bits"):
         Frame("a", image, 1 << 40)
+    narrow = eqx.filter_jit(lambda words: Frame(None, jnp.ones((3, 4)), words).status)
+    assert narrow(jnp.asarray(REJECTED))[0, 0] == REJECTED
+    with pytest.raises(Exception, match="32 bits"):
+        narrow(jnp.asarray(1 << 40))
 
 
 def test_a_saved_record_comes_back_the_same(observatory):
     """Fails if a name, a setting, a missing part or a bit is lost on the way."""
     records = (
         observatory,
-        exposure(settings=["moved"], command=Wavefront(["tip"], [0.1])),
+        exposure(start="2023-11-04T03:12:00Z", command=Wavefront(["tip"], [0.1])),
         Frame("a", np.array([[np.nan, 1 / 3]]), REJECTED),
     )
     back = pickle.loads(pickle.dumps(records))
@@ -460,45 +654,48 @@ def test_a_saved_record_comes_back_the_same(observatory):
         np.testing.assert_array_equal(old, new)
 
 
-def test_new_values_do_not_compile_again(observatory):
-    """Fails if a time, a roll, a plan or a value of the hardware is static."""
+def test_new_names_and_values_do_not_compile_again(observatory):
+    """Fails if a name, a time, a roll, a plan or a value of the hardware is static."""
     traces = []
 
     @eqx.filter_jit
-    def rate(hardware, one):
-        traces.append(one.identity)
-        telescope, instrument = hardware.configured(one)
-        window = one.stop_s - one.start_s + one.plan.live_time_s + one.roll_deg
-        return window * jnp.sum(instrument.response(telescope))
+    def rate(ready):
+        traces.append(ready)
+        window = ready.stop_s - ready.start_s + ready.pointing.roll_deg
+        response = ready.instrument.response(ready.telescope, ready.detector)
+        image = jnp.full((2, 2), ready.scene.flux * window * jnp.sum(response))
+        return Frame(None, image, 0)
 
-    visits = [
-        exposure(f"visit {i}", start_s=1e8 * i, stop_s=1e8 * i + 50 + i, roll_deg=i)
-        for i in range(3)
-    ]
-    visits[2] = replace(visits[2], plan=FramePlan(frame_time_s=2.0, n_frames=7))
-    single = [rate(observatory, visit.unnamed()) for visit in visits]
-    larger = eqx.tree_at(
-        lambda o: o.telescope.area_m2, observatory, 2 * observatory.telescope.area_m2
+    both = observatory.with_setting(
+        "low", lambda o: o.instruments["blue"].gain.transmission, 0.25
     )
-    np.testing.assert_allclose(rate(larger, visits[0].unnamed()), 2 * single[0])
-    assert traces == [None]
+    exposures = [
+        exposure("first"),
+        exposure("second", start_s=1e8, pointing=Pointing(7.0, [1.0, 2.0])),
+        exposure("third", target="reference", plan=FramePlan(2.0, 7)),
+        exposure("fourth", settings=["low"]),
+        exposure("fifth", start="2023-11-04T03:12:00Z", settings=["small"]),
+    ]
+    frames = for_each_exposure(rate, SKY, both, exposures)
+    assert len(traces) == 1
+    assert [frame.exposure for frame in frames.values()] == list(frames)
+    # Collection in s plus the roll in deg, the flux and the half of a setting, against
+    # the first: 34 + 5 at 1e3.
+    size = {name: float(frame.data[0, 0]) for name, frame in frames.items()}
+    by_hand = {
+        "first": 1.0,
+        "second": (34 + 7) / 39,
+        "third": 2 * (7 * 2 + 6 * 2 + 5) / 39,
+        "fourth": 0.5,
+        "fifth": 0.5,
+    }
+    for name, factor in by_hand.items():
+        np.testing.assert_allclose(size[name] / size["first"], factor, rtol=1e-12)
 
-    mapped = jax.vmap(rate, in_axes=(None, 0))
-    np.testing.assert_allclose(mapped(observatory, stack(visits)), single, rtol=1e-14)
-    mapped(larger, stack(visits[::-1]))
-    assert traces == [None]
-    # A name is static, so each new one costs a program.
-    rate(observatory, visits[0])
-    rate(observatory, visits[1])
-    assert traces[1:] == ["visit 0", "visit 1"]
-
-
-def test_stack_refuses_exposures_of_different_kinds():
-    """Fails if a setting or an instrument is lost when exposures are joined."""
-    for other, words in (
-        (exposure("b", instrument="red"), "different instrument"),
-        (exposure("b", settings=["wheel"]), "different settings"),
-        (exposure("b", command=Wavefront(["tip"], [0.1])), "differ in kind"),
-    ):
-        with pytest.raises(ValueError, match=words):
-            stack([exposure(), other])
+    ready = [prepare(SKY, both, one) for one in exposures]
+    stacked = jax.tree.map(lambda *leaves: jnp.stack(leaves), *ready)
+    mapped = jax.vmap(rate)(stacked)
+    np.testing.assert_allclose(mapped.data[:, 0, 0], list(size.values()), rtol=1e-14)
+    assert len(traces) == 1
+    with pytest.raises(ValueError, match="identity 'first'"):
+        for_each_exposure(rate, SKY, both, [exposures[0], exposures[0]])
