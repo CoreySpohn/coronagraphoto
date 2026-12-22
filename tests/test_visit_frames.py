@@ -253,6 +253,32 @@ def test_calls_that_make_no_sense_are_refused():
         joint.given(frames_of(joint.pixels.center[:1], FOUR[:1]))
 
 
+@vv.case("joint-likelihood", "code-verification")
+@pytest.mark.medium(reason="one law with known and one with traced numbers")
+def test_a_state_belongs_to_the_drift_that_made_it():
+    """Fails if a state made at 2 nm of drift serves a telescope that drifts by 20 nm.
+
+    The law would expect 2 nm in the first window. It refuses at once, or when the
+    program runs if the drift is traced, and takes the drift of the state in both.
+    """
+    observatory, one = telescope(n=3), FOUR[:1]
+    state = settled(SKY, observatory)
+    with pytest.raises(ValueError, match="another drift"):
+        law(SKY, telescope(n=3, sigma_nm=20.0), one, state)
+
+    @eqx.filter_jit
+    def spread(sigma_nm):
+        moved = eqx.tree_at(
+            lambda o: o.telescope.drift.sigma, observatory, sigma_nm[None]
+        )
+        return law(SKY, moved, one, state).belief.root
+
+    expected = law(SKY, observatory, one, state).belief.root
+    np.testing.assert_allclose(spread(jnp.array(2.0)), expected, rtol=1e-12)
+    with pytest.raises(eqx.EquinoxRuntimeError, match="another drift"):
+        spread(jnp.array(20.0))
+
+
 @pytest.mark.medium(reason="two programs, and the check of twelve calls")
 def test_a_new_visit_compiles_nothing(monkeypatch):
     """Fails if a name, a time, a roll, a target or a value traces the camera again.

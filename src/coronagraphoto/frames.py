@@ -6,16 +6,16 @@ from hashlib import sha256
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 from optixstuff.light import Image, Wavefront
 from skyscapes.scene import Scene
 
-from coronagraphoto.exposure import Exposure, Frame, prepare_all
+from coronagraphoto.exposure import Exposure, Frame, _detectors_of, prepare_all
 from coronagraphoto.observation import collect, read
 from coronagraphoto.observatory import Observatory
 from coronagraphoto.visit import (
     StarImage,
-    _detectors_of,
     _drift_of,
     _images_of,
     _on_each_detector,
@@ -52,9 +52,9 @@ def simulate(
             :func:`~coronagraphoto.visit.law`.
         key: PRNG key. The history of the drift is a function of it and of time alone,
             the noise of a read of it and the identity of the exposure, a slew's kick of
-            it and the second at which the slew ends, and a star image of it and the
-            identities that the image names. So visits may be drawn one by one with one
-            key.
+            it and the second nearest to the first start after the slew, and a star
+            image of it and the identities that the image names. So visits may be drawn
+            one by one with one key. Two slews that end in one second are drawn alike.
         image: Star image that exposures share, or several, each drawn once, or None.
         windows: Parts of an exposure in which the wavefront holds still. The scatter of
             the drift inside one of them is missing from the light.
@@ -68,29 +68,26 @@ def simulate(
     # Noise is keyed by what it belongs to, never by a place in a list.
     drawn = {
         name: (one, _named_key(image_key, *sorted(one.exposures)))
-        for one in _images_of(image)
+        for one in _images_of(image, exposures)
         for name in one.exposures
     }
-    timeline = _timeline(exposures, prepared)
+    detectors = _detectors_of(observatory, exposures)
+    timeline, slews = _timeline(exposures, prepared, detectors)
     path, clock_s = drift.path(path_key), prepared[timeline[0].members[0]].start_s
     slewed_nm = jnp.zeros(len(drift.names))
     items = [None] * len(exposures)
-    read_keys = [None] * len(exposures)
-    for cluster in timeline:
+    for cluster, kick in zip(timeline, slews, strict=True):
         first_s = prepared[cluster.members[0]].start_s
         _, slewed_nm = drift.coast(slewed_nm, jnp.maximum(first_s - clock_s, 0.0))
         clock_s = first_s
-        if cluster.kicked is not None:
-            kick = prepared[cluster.kicked].slew_kick_nm
+        if kick is not None:
             # One slew is one event, whoever names it: the one that ends at this second.
-            ends_s = prepared[cluster.kicked].start_s
-            second = jnp.round(ends_s).astype(jnp.int32).astype(jnp.uint32)
-            drawn_nm = kick.sample(jax.random.fold_in(kick_key, second))
+            second = jnp.round(first_s).astype(jnp.int64).astype(jnp.uint64)
+            drawn_nm = kick.sample(_fold_64(kick_key, second))
             at = jnp.array([drift.names.index(name) for name in kick.names])
             slewed_nm = slewed_nm.at[at].add(drawn_nm)
         for i in cluster.members:
             exposure, one = exposures[i], prepared[i]
-            read_keys[i] = _named_key(read_key, exposure.identity)
             edges_s = jnp.linspace(one.start_s, one.stop_s, windows + 1)
 
             def mean_nm(start_s, stop_s, first_s=clock_s, slewed_nm=slewed_nm):
@@ -105,21 +102,18 @@ def simulate(
                 pattern = shared.sd * jax.random.normal(seed, pattern.shape)
             light = replace(one, slew_kick_nm=None, noise=None)
             items[i] = (light, wavefronts_nm, pattern)
-    detectors = _detectors_of(observatory, exposures)
-    collected = _on_each_detector(
+    collected, row = _on_each_detector(
         _collect_in_windows, items, detectors, drift.names, time_bins
     )
-    charge, words = [None] * len(exposures), [None] * len(exposures)
-    for places, (charges, marks) in collected.values():
-        for i, one_charge, one_marks in zip(places, charges, marks, strict=True):
-            charge[i], words[i] = one_charge, one_marks
 
     frames = []
     for i, (exposure, one) in enumerate(zip(exposures, prepared, strict=True)):
+        charge, words = (each[row[i]] for each in collected[detectors[i]])
         detector, plan = one.detector, one.plan
-        light = Image(charge[i], words[i], detector.charge_grid, (), "total")
-        noise = None if one.noise is None else one.noise(detector, charge[i], plan)
-        data = detector.draw(read_keys[i], charge[i], plan, noise)
+        light = Image(charge, words, detector.charge_grid, (), "total")
+        noise = None if one.noise is None else one.noise(detector, charge, plan)
+        mine = _named_key(read_key, exposure.identity)
+        data = detector.draw(mine, charge, plan, noise)
         frames.append(Frame(exposure.identity, data, read(one, light).status))
     return tuple(frames)
 
@@ -127,7 +121,13 @@ def simulate(
 def _named_key(key, *names) -> Array:
     """Return the key of what has these names, the same in every call and process."""
     digest = sha256(repr(names).encode()).digest()
-    return jax.random.fold_in(key, int.from_bytes(digest[:4], "big"))
+    return _fold_64(key, np.uint64(int.from_bytes(digest[:8], "big")))
+
+
+def _fold_64(key, number) -> Array:
+    """Fold all bits of an unsigned number into a key, which takes 32 at a time."""
+    key = jax.random.fold_in(key, (number & 0xFFFFFFFF).astype(jnp.uint32))
+    return jax.random.fold_in(key, (number >> 32).astype(jnp.uint32))
 
 
 def _collect_in_windows(item, modes, time_bins):

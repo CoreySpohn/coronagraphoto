@@ -346,7 +346,47 @@ def test_order_does_not_matter_and_parts_give_the_whole():
         law(SKY, observatory, EXPOSURES[1:2], state)
 
 
-@pytest.mark.medium(reason="the checks of seven calls, each with its camera")
+def pair(second, seconds=(10.0, 10.0), slews=(None, None)):
+    """An exposure of the first camera at 0 s, and one of the second camera."""
+    a = visit("a", 0.0, 70, seconds=seconds[0], slew_kick_nm=slews[0])
+    return a, red("b", second, 70, seconds=seconds[1], slew_kick_nm=slews[1])
+
+
+@vv.case("joint-likelihood", "code-verification")
+@pytest.mark.medium(reason="four programs for four orders of starts and stops")
+@pytest.mark.parametrize(
+    ("given", "meant"),
+    [
+        (pair(5.0, (10.0, 1.1)), pair(5.0, (10.0, 1.1))),
+        (pair(0.0, (100.0, 100.8)), pair(0.0, (100.0, 100.8))),
+        (pair(0.4, slews=(None, KICK)), pair(0.4, slews=(KICK, None))),
+        (pair(0.4, slews=(KICK, KICK)), pair(0.4, slews=(KICK, None))),
+        (pair(9.7, slews=(None, KICK)), pair(10.0, slews=(None, KICK))),
+    ],
+    ids=["inside", "stops", "slew of the second", "slew of both", "after"],
+)
+def test_rounded_starts_keep_every_window_and_one_slew(given, meant):
+    """Fails if a rounding of 1 s changes a window, a slew or the clock.
+
+    The second camera exposes inside the first one, stops 0.8 s after it, or starts
+    0.4 s after it, which is together, so that one slew acts at the first start. Or it
+    starts 0.3 s before the end of the first, and then follows it, after a slew. The
+    drift has the closed form of the exposures that are meant.
+    """
+    observatory = two_cameras()
+    rounded = [replace(e, start_rounded_to_s=1.0) for e in given]
+    joint = law(SKY, observatory, rounded)
+    belief, process = joint.pixels.belief, observatory.telescope.drift
+    parts = drift_in_closed_form(process, meant)
+    for mode, (mean, covariance, _) in zip(process.names, parts, strict=True):
+        own = belief.select([f"0:{mode}", f"1:{mode}"])
+        np.testing.assert_allclose(own.mean, mean[1:], atol=1e-10)
+        found = own.root @ own.root.T
+        np.testing.assert_allclose(found, covariance[1:, 1:], atol=1e-8)
+    assert joint.after.clock_s == max(e.start_s + e.plan.live_time_s for e in given)
+
+
+@pytest.mark.medium(reason="the checks of eleven calls, each with its camera")
 def test_calls_of_two_cameras_that_make_no_sense_are_refused():
     """Fails if an overlap, a slew or an image that cannot be gives a number."""
     observatory = two_cameras()
@@ -359,13 +399,26 @@ def test_calls_of_two_cameras_that_make_no_sense_are_refused():
     refused("'d' starts before", (a, b, red("d", 1400.0, 70)))
     refused("no slew can come", (a, replace(b, slew_kick_nm=KICK)))
     other = Gaussian(("astigmatism",), [2.5], [[0.7]])
-    pair = replace(a, slew_kick_nm=KICK), replace(together, slew_kick_nm=other)
-    refused("two different kicks", pair)
+    differ = replace(a, slew_kick_nm=KICK), replace(together, slew_kick_nm=other)
+    refused("two different kicks", differ)
     refused("one pattern", (a, together), image=StarImage(("a", "c"), 1e-9))
     twice = StarImage(("a",), 1e-9), StarImage(("a",), 2e-9)
     refused("one star image only", (a, together), image=twice)
     refused("scored together", (a,), image=StarImage(("a", "gone"), 1e-9))
     refused("noise_charge", (a, together), noise_charge=(jnp.zeros((4, 4)),))
+    refused("not longer than the rounding", (replace(a, start_rounded_to_s=1000.0),))
+    with pytest.raises(ValueError, match="one pattern"):
+        image = StarImage(("a", "c"), 1e-9)
+        simulate(SKY, observatory, (a, together), jax.random.key(0), image=image)
+
+    @eqx.filter_jit
+    def traced(kick, again):
+        both = replace(a, slew_kick_nm=kick), replace(together, slew_kick_nm=again)
+        return law(SKY, observatory, both).pixels.belief.mean
+
+    assert np.all(np.isfinite(traced(KICK, KICK)))
+    with pytest.raises(eqx.EquinoxRuntimeError, match="two different kicks"):
+        traced(KICK, other)
 
 
 @vv.case("joint-likelihood", "code-verification")
@@ -486,10 +539,7 @@ def test_noise_belongs_to_an_exposure_and_not_to_a_place_in_a_list():
     one, with the drift on.
     """
     observatory = two_cameras(sigma_nm=0.0)
-    pair = (
-        visit("a", 0.0, 70, slew_kick_nm=KICK),
-        red("b", 0.0, 70, slew_kick_nm=KICK),
-    )
+    pair = visit("a", 0.0, 70, slew_kick_nm=KICK), red("b", 0.0, 70, slew_kick_nm=KICK)
     images = StarImage(("a",), 3e-6), StarImage(("b",), 3e-6)
     key = jax.random.key(3)
 
@@ -505,6 +555,12 @@ def test_noise_belongs_to_an_exposure_and_not_to_a_place_in_a_list():
     turned = draw(pair[::-1], images[::-1])
     for name in both:
         np.testing.assert_array_equal(turned[name], both[name])
+    # Nor is who names the slew. Far from the epoch it has its own second too.
+    other = draw((replace(pair[0], slew_kick_nm=None), pair[1]), images)
+    np.testing.assert_array_equal(other["b"], both["b"])
+    late = [visit("e", s, 0, "reference", slew_kick_nm=KICK) for s in (2.2e9, 2.3e9)]
+    one, two = (draw((exposure,), None)["e"] for exposure in late)
+    assert np.any(one != two)
 
     drifting = two_cameras()
     later = visit("c", 9000.0, 70)

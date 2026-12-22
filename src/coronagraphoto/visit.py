@@ -19,7 +19,9 @@ model that are only known to some width, and starlight that the optics do not pr
 a drift ``d`` of a mode the line misses ``c * (d**2 - var(d))``, with the leak ``c`` of
 that mode per nm squared. That averages to zero and adds scatter that the law does not
 quote. The size of it does not depend on the noise, so the more precise the data, the
-smaller the drift at which it matters.
+smaller the drift at which it matters. Two cameras that expose together miss the same,
+and the law calls them independent: in a window ``T`` much shorter than the memory
+``tau``, the drift inside it alone moves both by ``0.3 * c * var(d) * T / tau``.
 
 **Several cameras and several stars.** Exposures of any instruments may be scored in
 one call. Those on one detector follow each other, and those on two may run at the same
@@ -44,7 +46,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.epoch import Epoch
-from hwoutils.leaves import as_float_leaf, is_concrete, optional
+from hwoutils.leaves import as_float_leaf, optional
 from hwoutils.numerics import roundoff
 from hwoutils.precision import float_dtype
 from hwoutils.status import is_unknown
@@ -65,6 +67,9 @@ from coronagraphoto.exposure import (
     Exposure,
     Frame,
     PreparedExposure,
+    _detectors_of,
+    _refuse_if,
+    _slack_s,
     _times_are_known,
     for_each,
     prepare,
@@ -107,8 +112,12 @@ class StarImage(eqx.Module):
     out. After a change that makes new speckles, or for another star, name the
     exposures in another image. No exposure is in two.
 
-    Images are independent of each other, also those of two cameras that look at the
-    same speckles in the same seconds. The law does not know that link.
+    **Two cameras that see the same speckles** get independent images, since the law
+    does not know that link, and one pattern then counts as two. With a single roll,
+    and both cameras limited by speckles in one band, the quoted error of a planet is
+    0.7 of the real one. With a spectrograph it is lower, because each of its channels
+    counts as one more pattern. So score such a pair together only where rolls or a
+    reference star take the pattern out of each camera by itself.
 
     **One pattern** needs one place of the star on the mask, and one color. Speckles
     grow with the wavelength and fade with its square. If the mean wavelengths of two
@@ -163,6 +172,8 @@ class State(eqx.Module):
         belief: What is known now, data included: the shared values and the drifting
             modes, as values and not as departures from a point.
         shared: The shared values.
+        drift: The drift that it was made with. A law refuses a state of another one:
+            what data have said about one drift is not true of the next.
     """
 
     clock_s: Array | None = eqx.field(converter=optional(as_float_leaf))
@@ -170,6 +181,14 @@ class State(eqx.Module):
     predicted: Gaussian = eqx.field(converter=_as_square)
     belief: Gaussian = eqx.field(converter=_as_square)
     shared: tuple[Shared, ...]
+    drift: Process
+
+
+def _same(value, other, why):
+    """Return a value that must equal another one, and refuse it if it does not."""
+    with jax.ensure_compile_time_eval():
+        differ = jnp.logical_not(eqx.tree_equal(value, other))
+    return _refuse_if(differ, value, why)
 
 
 def _values(sky, observatory, shared) -> list[Array]:
@@ -206,7 +225,10 @@ def settled(
     """Return the state of an observatory that nobody has touched for a long time.
 
     The present values are the centers of the priors. A fit that tries other values
-    calls this once before it starts, and passes the same state with every trial.
+    calls this once before it starts, and passes the same state with every trial. That
+    holds as long as the drift is not what it tries, because a state belongs to one
+    drift. A fit of the drift makes a state for each trial, from the first sky and
+    observatory with the drift of the trial.
 
     Args:
         sky: The scene of each target, by name.
@@ -226,7 +248,7 @@ def settled(
         jnp.concatenate((*(value.ravel() for value in values), still.mean)),
         jnp.diag(jnp.concatenate((*widths, drift.sigma))),
     )
-    return State(clock_s, None, still, belief, shared)
+    return State(clock_s, None, still, belief, shared, drift)
 
 
 class FrameLaw(eqx.Module):
@@ -292,11 +314,11 @@ class FrameLaw(eqx.Module):
         """
         if not isinstance(self.pixels, GroupedLaw):
             stacks = (stacks,)
-        images = dict(
-            (i, stack[k])
+        images = {
+            i: image
             for group, stack in zip(self.groups, stacks, strict=True)
-            for k, i in enumerate(group)
-        )
+            for i, image in zip(group, stack, strict=True)
+        }
         return [images[i] for i in range(len(self.exposures))]
 
     def sample(self, key: Array) -> tuple[tuple[Frame, ...], State]:
@@ -359,7 +381,7 @@ def _score(pixels: SetLaw | GroupedLaw, data, status) -> Scored:
 
 
 @eqx.filter_jit
-def _draw(pixels: SetLaw | GroupedLaw, key) -> tuple[Array, Gaussian]:
+def _draw(pixels: SetLaw | GroupedLaw, key) -> tuple:
     """Draw data, and return the unknowns that they were drawn with as a known value."""
     first, second = jax.random.split(key)
     drawn = pixels.belief.sample(first)
@@ -377,131 +399,109 @@ class _Cluster(NamedTuple):
     members: tuple[int, ...]  # by their starts
     cuts: tuple[tuple[int, int], ...]  # (exposure, 0 its start or 1 its stop), in time
     spans: tuple[tuple[int, int], ...]  # the cuts at which each member starts and stops
-    kicked: int | None  # the member that carries the slew at the first cut
 
 
-def _timeline(exposures, prepared) -> tuple[_Cluster, ...]:
-    """Sort exposures into clusters in time, and cut each at all starts and stops."""
-    with jax.ensure_compile_time_eval():
-        if not _times_are_known(prepared):  # prepare_all has refused any overlap
-            groups = [[i] for i in range(len(prepared))]
-            times = None
-        else:
+def _timeline(exposures, prepared, detectors) -> tuple[tuple, list[Gaussian | None]]:
+    """Sort exposures into clusters in time, and cut each at all starts and stops.
+
+    Rounded starts decide what overlaps and what starts together, and no more: every
+    window keeps its own length.
+
+    Returns:
+        The clusters, and the kick of the slew before each one, or None.
+    """
+    places = range(len(prepared))
+    if _times_are_known(prepared):
+        with jax.ensure_compile_time_eval():
             times = [(float(one.start_s), float(one.stop_s)) for one in prepared]
-            groups, end = [], None
-            for i in sorted(range(len(times)), key=lambda i: times[i]):
-                if end is not None and times[i][0] < times[end][1] - _rounded_s(
-                    exposures, i, end, times[end][1]
-                ):
-                    groups[-1].append(i)
-                    end = max(end, i, key=lambda j: times[j][1])
-                else:
-                    groups.append([i])
-                    end = i
-        clusters = []
-        for members in groups:
-            cuts, spans = [(members[0], 0), (members[0], 1)], {members[0]: (0, 1)}
-            if len(members) > 1:
-                edges = sorted(
-                    (times[i][side], side, i) for i in members for side in (0, 1)
+            slack = [float(_slack_s(exposures[i], prepared[i])) for i in places]
+    else:  # they are in order, and prepare_all has refused any overlap
+        times, slack = [(2.0 * i, 2.0 * i + 1) for i in places], [0.0 for _ in places]
+
+    def overlap(i, j):
+        return times[j][1] - times[i][0] > slack[i] + slack[j]
+
+    def together(i, others):
+        """Say whether an exposure starts with the first of the others."""
+        late_s = times[i][0] - times[others[0]][0]
+        free = detectors[i] not in [detectors[j] for j in others]
+        return free and late_s <= slack[i] + slack[others[0]]
+
+    groups = []
+    for i in sorted(places, key=lambda i: times[i]):
+        # Who comes after all of a cluster comes after all earlier ones too.
+        if groups and (
+            together(i, groups[-1]) or any(overlap(i, j) for j in groups[-1])
+        ):
+            groups[-1].append(i)
+        else:
+            groups.append([i])
+
+    clusters, slews = [], []
+    for members in groups:
+        cuts, at, last_s = [], {}, -np.inf
+        for time_s, side, i in sorted(
+            (times[i][side], side, i) for i in members for side in (0, 1)
+        ):
+            if time_s - last_s > 4 * np.spacing(abs(time_s)):  # else it is roundoff
+                cuts.append((i, side))
+                last_s = time_s
+            at[i, side] = len(cuts) - 1
+        spans = tuple((at[i, 0], at[i, 1]) for i in members)
+        clusters.append(_Cluster(tuple(members), tuple(cuts), spans))
+        slew = None
+        for k, i in enumerate(members):
+            name, kick = exposures[i].identity, prepared[i].slew_kick_nm
+            if kick is None:
+                continue
+            if k > 0 and not together(i, members[:k]):
+                raise ValueError(
+                    f"the exposure {name!r} starts while another one is running, so no "
+                    "slew can come before it. Give a kick to exposures that start "
+                    "together"
                 )
-                cuts, at = [], {}
-                for time_s, side, i in edges:
-                    if cuts:
-                        j, other = cuts[-1]
-                        allowed_s = _rounded_s(exposures, i, j, time_s)
-                    if not cuts or time_s - times[j][other] > allowed_s:
-                        cuts.append((i, side))
-                    at[i, side] = len(cuts) - 1
-                spans = {i: (at[i, 0], at[i, 1]) for i in members}
-            kicked = _one_slew(exposures, prepared, members, spans)
-            spans = tuple(spans[i] for i in members)
-            clusters.append(_Cluster(tuple(members), tuple(cuts), spans, kicked))
-        return tuple(clusters)
+            if slew is None:
+                slew, first = kick, name
+                continue
+            why = f"the exposures {first!r} and {name!r} start together after one slew"
+            slew = _same(slew, kick, why + ", and have two different kicks")
+        slews.append(slew)
+    return tuple(clusters), slews
 
 
-def _rounded_s(exposures, i, j, time_s) -> float:
-    """Return how far apart two times of two exposures can be by rounding alone."""
-    steps = exposures[i].start_rounded_to_s + exposures[j].start_rounded_to_s
-    return steps / 2 + float(roundoff(jnp.abs(time_s), n_ops=4))
-
-
-def _one_slew(exposures, prepared, members, spans) -> int | None:
-    """Return the member whose slew acts at the start of a cluster, or None."""
-    kicked = [i for i in members if prepared[i].slew_kick_nm is not None]
-    for i in kicked:
-        kick, first = prepared[i].slew_kick_nm, prepared[kicked[0]].slew_kick_nm
-        if spans[i][0] > 0:
-            raise ValueError(
-                f"the exposure {exposures[i].identity!r} starts while another one is "
-                "running, so no slew can come before it. Give a kick to exposures "
-                "that start together"
-            )
-        same = kick is first or (
-            kick.names == first.names
-            and is_concrete((kick, first))
-            and eqx.tree_equal(kick, first)
-        )
-        if not same:
-            raise ValueError(
-                f"the exposures {exposures[kicked[0]].identity!r} and "
-                f"{exposures[i].identity!r} start together after one slew, and have "
-                "two different kicks"
-            )
-    return kicked[0] if kicked else None
-
-
-def _through(drift: Process, state, edges_s, cluster) -> tuple[list, Gaussian]:
+def _through(drift: Process, state, edges_s, cluster) -> Gaussian:
     """Carry a belief through the windows of a cluster, which starts at its state.
 
     The drift is carried from cut to cut. The mean over a window is then the sum of the
     means over its pieces, weighted by their lengths, and the pieces are dropped.
 
     Returns:
-        The belief at the start of each member, and the belief at the last cut with the
-        mean of each mode in the window of member ``i`` appended as ``"i:mode"``.
+        The belief at the last cut, with the mean of each mode in the window of member
+        ``i`` appended as ``"i:mode"``.
     """
-    labels = [str(i) for i in cluster.members]
-    if len(labels) == 1:
-        after = drift.advance(state, 0.0, edges_s[1] - edges_s[0], labels[0])
-        return [state], after
-    size, lengths_s = len(state.names), jnp.diff(edges_s)
-    at_cuts = [state]
+    lengths_s, size = jnp.diff(edges_s), len(state.names)
+    names = [f"{i}:{name}" for i in cluster.members for name in drift.names]
+    ahead = state
     for k, length_s in enumerate(lengths_s):
-        at_cuts.append(drift.advance(at_cuts[-1], 0.0, length_s, f"piece {k}"))
-    last = at_cuts[-1]
-    covers = np.array(
-        [[a <= k < b for k in range(len(lengths_s))] for a, b in cluster.spans]
-    )
-    weight = covers * lengths_s
+        ahead = drift.advance(ahead, 0.0, length_s, f"piece {k}")
+    covers = [[a <= k < b for k in range(len(lengths_s))] for a, b in cluster.spans]
+    weight = np.array(covers) * lengths_s
     weight = weight / weight.sum(axis=1, keepdims=True)
-    pieces = last.mean[size:], last.root[size:]
+    average = jnp.kron(weight, jnp.eye(len(drift.names)))
     mean, root = (
-        jnp.einsum(
-            "wk,km...->wm...",
-            weight,
-            part.reshape(len(lengths_s), -1, *part.shape[1:]),
-        ).reshape(-1, *part.shape[1:])
-        for part in pieces
+        jnp.concatenate((x[:size], average @ x[size:]))
+        for x in (ahead.mean, ahead.root)
     )
-    names = (*state.names, *(f"{i}:{name}" for i in labels for name in drift.names))
-    after = Gaussian(
-        names,
-        jnp.concatenate((last.mean[:size], mean)),
-        jnp.vstack((last.root[:size], root)),
-    )
-    # Columns that a later piece adds do not reach back to an earlier cut.
-    starts = [at_cuts[a] for a, _ in cluster.spans]
-    return [Gaussian(state.names, x.mean[:size], x.root[:size]) for x in starts], after
+    return Gaussian((*state.names, *names), mean, root)
 
 
 @eqx.filter_jit
 def _forecast(
-    drift: Process, clock_s, predicted, belief, windows, about, timeline
+    drift: Process, clock_s, predicted, belief, windows, slews, about, timeline
 ) -> tuple:
     """Carry the drift through the windows, once without data and once as believed.
 
-    Each window is a start, a stop and the kick of a slew at its start, or None.
+    Each window is a start and a stop. Each slew is the kick before a cluster, or None.
 
     Returns:
         The wavefront of each window for the camera: the point of expansion, and a root
@@ -517,22 +517,23 @@ def _forecast(
         state = Gaussian(state.names, waited.mean[rows], waited.root[rows])
         return state if kick is None else drift.kick(state, kick)
 
-    for cluster in timeline:
+    for cluster, kick in zip(timeline, slews, strict=True):
         edges_s = jnp.stack([windows[i][side] for i, side in cluster.cuts])
         gap_s = edges_s[0] - clock_s
         gap_s = jnp.where(gap_s > 0, gap_s, 0.0)
-        kick = None if cluster.kicked is None else windows[cluster.kicked][2]
         start, belief = (wait(x, gap_s, kick) for x in (predicted, belief))
-        starts, ahead = _through(drift, start, edges_s, cluster)
-        _, belief = _through(drift, belief, edges_s, cluster)
-        predicted, clock_s = ahead.select(modes), edges_s[-1]
+        ahead, belief = (_through(drift, x, edges_s, cluster) for x in (start, belief))
+        # Rounded starts may leave an earlier stop last.
+        predicted, clock_s = ahead.select(modes), jnp.maximum(clock_s, edges_s[-1])
         point = ahead if about is None else about
-        for i, first in zip(cluster.members, starts, strict=True):
-            here = _rename(point, [f"{i}:{name}" for name in modes], modes)
+        for i, (opens, _) in zip(cluster.members, cluster.spans, strict=True):
+            start_s, stop_s = windows[i]
+            here = first = _rename(point, [f"{i}:{name}" for name in modes], modes)
+            if about is None:
+                first = start if opens == 0 else wait(start, start_s - edges_s[0], None)
             # The scatter within the window and the one of its mean, together that of
             # the drift about the point. An optic pays for each column of a root.
-            length_s = windows[i][1] - windows[i][0]
-            inside = drift.spread(first if about is None else here, length_s)
+            inside = drift.spread(first, stop_s - start_s)
             root = jnp.hstack((here.root, inside))
             root = Gaussian(modes, here.mean, root).select(modes).root
             wavefronts[i] = Wavefront(modes, here.mean, root)
@@ -632,7 +633,7 @@ def _copy_shared(sky, observatory, shared):
         if any(leaf is copy for leaf in drift):
             raise ValueError(
                 f"{one.name!r} belongs to the law of the drift itself, and a record is "
-                "not linear in it. Fit it as a free value"
+                "not linear in it. Fit it as a free value, with a state for each trial"
             )
     return *model, copies
 
@@ -689,7 +690,7 @@ def law(
     *,
     image: StarImage | Iterable[StarImage] | None = None,
     about: Gaussian | None = None,
-    noise_charge: ArrayLike | None = None,
+    noise_charge: ArrayLike | tuple[ArrayLike, ...] | None = None,
     nodes: int | None = None,
     time_bins: int = 1,
 ) -> FrameLaw:
@@ -717,10 +718,10 @@ def law(
         sky: The scene of each target, by name.
         observatory: The observatory. Its telescope says how the wavefront drifts.
         exposures: Exposures of any instruments, in any order. Two on one detector
-            do not overlap. Times that are traced have to come in order, without any
-            overlap, and a slew acts at the start of the exposure that carries it.
+            do not overlap by more than the rounding of their starts. Times that are
+            traced have to come in order, without any overlap.
         state: The state in which they find the observatory, or None for one that has
-            settled and has no shared values.
+            settled and has no shared values. It has to come from the same drift.
         image: Star image that some of the exposures share, or several, or None.
         about: Belief about the mean of each mode in each window, ``"identity:mode"`` in
             nm, from a score of these exposures or of more, or None.
@@ -735,11 +736,17 @@ def law(
     prepared = prepare_all(sky, observatory, exposures)
     if state is None:
         state = settled(sky, observatory)
-    drift = _drift_of(observatory.telescope)
+    drift = _same(
+        _drift_of(observatory.telescope),
+        state.drift,
+        "the state was made with another drift than that of this telescope. Make it "
+        "anew with settled, and score all exposures again",
+    )
     modes, kept = drift.names, (*_names_of(shared, copies), *drift.names)
-    images = _images_of(image)
-    _check_call(exposures, prepared, state, images)
-    timeline = _timeline(exposures, prepared)
+    images = _images_of(image, exposures)
+    _check_call(prepared, state)
+    detectors = _detectors_of(observatory, exposures)
+    timeline, slews = _timeline(exposures, prepared, detectors)
     head = timeline[0].members[0]
     first_s = prepared[head].start_s
     clock_s = first_s if state.clock_s is None else state.clock_s
@@ -753,7 +760,7 @@ def law(
     )
     before = replace(state, clock_s=clock_s, epoch=prepared[0].scene.epoch)
 
-    windows = [(one.start_s, one.stop_s, one.slew_kick_nm) for one in prepared]
+    windows = [(one.start_s, one.stop_s) for one in prepared]
     means = [f"{name}:{mode}" for name in names for mode in modes]
     if about is not None:
         # A program must not know identities, or each new one compiles another.
@@ -765,6 +772,7 @@ def law(
         state.predicted,
         state.belief.select(kept),
         windows,
+        slews,
         about,
         timeline,
     )
@@ -777,7 +785,7 @@ def law(
         [n for _, k in found for n in range(ends[k], ends[k + 1])]
         for _, found in everything
     ]
-    width = max(map(len, reads))
+    widest = tuple(max(reads, key=len))
     cases = []
     for i, (exposure, one) in enumerate(zip(exposures, prepared, strict=True)):
         parts, found = everything[i]
@@ -800,35 +808,26 @@ def law(
         )
         window = wavefronts[i] if modes else None
         cases.append(_Case(parts, numbers, window, tuple(at for at, _ in found)))
-        idle = [0] * (width - len(reads[i]))  # their columns are zero
+        idle = widest[len(reads[i]) :]  # their columns are zero
         own = range(len(kept) + i * len(modes), len(kept) + (i + 1) * len(modes))
         reads[i] += [*idle, *own]
 
     options = dict(nodes=nodes, time_bins=time_bins)
-    detectors = _detectors_of(observatory, exposures)
-    expanded = _on_each_detector(_expand, cases, detectors, width, options)
-    charges = [None] * len(exposures)
-    for places, results in expanded.values():
-        for i, charge in zip(places, results[3], strict=True):
-            charges[i] = charge
-    if noise_charge is None:
-        held = charges
-    else:
-        if isinstance(noise_charge, tuple | list):
-            held = [as_float_leaf(charge) for charge in noise_charge]
-        else:
-            held = as_float_leaf(noise_charge)
-        if len(held) != len(exposures):
-            raise ValueError(f"noise_charge needs one image for each of {list(names)}")
+    lines, row = _on_each_detector(_expand, cases, detectors, len(widest), options)
+    charges = [lines[name][3][k] for name, k in zip(detectors, row, strict=True)]
+    held = charges if noise_charge is None else noise_charge
+    held = jax.tree.map(as_float_leaf, held)
+    if len(held) != len(exposures):
+        raise ValueError(f"noise_charge needs one image for each of {list(names)}")
 
     groups = _groups_of(names, detectors, images)
     laws = []
     for places, one in groups:
-        on, results = expanded[detectors[places[0]]]
-        if places != on:
-            at = np.array([on.index(i) for i in places])
-            results = jax.tree.map(lambda x, at=at: x[at], results)
-        mean, response, words, charge, starlight = results
+        line = lines[detectors[places[0]]]
+        if len(places) < len(line[0]):  # the detector has other groups too
+            at = np.array([row[i] for i in places])
+            line = jax.tree.map(lambda x, at=at: x[at], line)
+        mean, response, words, charge, starlight = line
         noise = _join_noise([prepared[i] for i in places], [held[i] for i in places])
         # Starlight that changes between exposures and is smooth in space belongs here,
         # as a term of the noise before the coupling. Its mean is in the mean already.
@@ -840,14 +839,13 @@ def law(
         mine = [reads[i] for i in places]
         laws.append(SetLaw(mean, words, noise, unknown, response, belief, mine))
     pixels = laws[0] if len(laws) == 1 else GroupedLaw(laws, belief)
-    if len({charge.shape for charge in charges}) == 1:
-        charges = jnp.stack(charges)
+    alike = len({charge.shape for charge in charges}) == 1
     after = replace(
         before, clock_s=end_s, predicted=predicted, belief=belief.select(kept)
     )
     return FrameLaw(
         pixels,
-        charges if isinstance(charges, Array) else tuple(charges),
+        jnp.stack(charges) if alike else tuple(charges),
         names,
         tuple(places for places, _ in groups),
         (*kept, *means),
@@ -856,31 +854,43 @@ def law(
     )
 
 
-def _images_of(image) -> tuple[StarImage, ...]:
-    """Return the star images of a call as a tuple."""
-    if image is None:
-        return ()
-    return (image,) if isinstance(image, StarImage) else tuple(image)
+def _images_of(image, exposures) -> tuple[StarImage, ...]:
+    """Return the star images of a call, and refuse those that cannot be of it."""
+    images = (image,) if isinstance(image, StarImage) else tuple(image or ())
+    instrument = {e.identity: e.instrument for e in exposures}
+    shared = [name for one in images for name in one.exposures]
+    if len(shared) != len(set(shared)):
+        raise ValueError(f"an exposure can be in one star image only, got {shared}")
+    missing = [name for name in shared if name not in instrument]
+    if missing:
+        raise ValueError(
+            f"{missing} share the star image, and are not in this call: all exposures "
+            "of an image have to be scored together"
+        )
+    for one in images:
+        used = sorted({instrument[name] for name in one.exposures})
+        if len(used) > 1:
+            raise ValueError(
+                f"one star image has one pattern of one color, and is named by the "
+                f"instruments {used}"
+            )
+    return images
 
 
-def _detectors_of(observatory, exposures) -> list[str]:
-    """Return the name of the detector of each exposure."""
-    return [observatory.instruments[e.instrument].detector for e in exposures]
-
-
-def _on_each_detector(function, items, detectors, *args) -> dict:
+def _on_each_detector(function, items, detectors, *args) -> tuple[dict, list[int]]:
     """Run ``for_each`` on the items of each detector, whose results have one shape.
 
     Returns:
-        For each detector the places of its items, and their stacked results.
+        The stacked results of each detector, and the row of each item in its stack.
     """
     places = {}
     for i, name in enumerate(detectors):
         places.setdefault(name, []).append(i)
-    return {
-        name: (tuple(at), for_each(function, [items[i] for i in at], *args))
+    results = {
+        name: for_each(function, [items[i] for i in at], *args)
         for name, at in places.items()
     }
+    return results, [places[name].index(i) for i, name in enumerate(detectors)]
 
 
 def _groups_of(names, detectors, images) -> list[tuple[tuple[int, ...], object]]:
@@ -901,7 +911,7 @@ def _groups_of(names, detectors, images) -> list[tuple[tuple[int, ...], object]]
     return [(tuple(places), image) for places, image in groups.values()]
 
 
-def _check_call(exposures, prepared, state, images) -> None:
+def _check_call(prepared, state) -> None:
     """Refuse a call whose parts do not belong together."""
     if not all(one.detector.gaussian_reads for one in prepared):
         raise ValueError(
@@ -913,20 +923,3 @@ def _check_call(exposures, prepared, state, images) -> None:
         raise ValueError(
             f"the state counts time from {state.epoch}, and these scenes from {epoch}"
         )
-    instrument = {e.identity: e.instrument for e in exposures}
-    shared = [name for image in images for name in image.exposures]
-    if len(shared) != len(set(shared)):
-        raise ValueError(f"an exposure can be in one star image only, got {shared}")
-    missing = [name for name in shared if name not in instrument]
-    if missing:
-        raise ValueError(
-            f"{missing} share the star image, and are not in this call: all exposures "
-            "of an image have to be scored together"
-        )
-    for image in images:
-        used = sorted({instrument[name] for name in image.exposures})
-        if len(used) > 1:
-            raise ValueError(
-                f"one star image has one pattern of one color, and is named by the "
-                f"instruments {used}"
-            )
