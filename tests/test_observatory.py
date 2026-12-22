@@ -18,9 +18,6 @@ from hwoutils.conversions import jy_to_photons_per_nm_per_m2
 from hwoutils.epoch import Epoch
 from hwoutils.status import NONFINITE, REJECTED, is_unknown
 from optixstuff import FramePlan, Pointing
-from optixstuff.aperture_table import ApertureTable, IdealCircle
-from optixstuff.grids import Frame as DiffractionFrame
-from optixstuff.grids import PixelGrid
 from optixstuff.light import BandRule, Image, Pose, Wavefront
 from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, Transmission
@@ -369,31 +366,6 @@ def test_parts_that_do_not_fit_are_refused():
     ):
         with pytest.raises(error, match=words):
             Observatory(Telescope(20.0), detectors, {"blue": camera()})
-
-
-def test_an_aperture_table_replaces_the_optics_and_says_so():
-    """Fails if a table is taken with a pose or nodes that it cannot follow."""
-    frame = DiffractionFrame(510.0, 6.0, "circumscribed")
-    lattice = replace(PixelGrid.regular((4, 4), 0.02, "arcsec"), frame=frame)
-    ones = jnp.ones((2, 4, 4))
-    table = ApertureTable(
-        lattice,
-        [0.001],
-        RULE.nodes_nm,
-        source=ones,
-        star=ones[:, None],
-        sky=ones,
-        charge=ones,
-        read=ones,
-        status=0,
-        aperture=IdealCircle(0.7),
-    )
-    assert camera().makes_images
-    assert not camera(optics=table, pose=None).makes_images
-    with pytest.raises(ValueError, match="cannot apply a pose"):
-        camera(optics=table)
-    with pytest.raises(ValueError, match="other nodes"):
-        camera(optics=table, pose=None, rule=RULE.coarse(2))
 
 
 def test_an_exposure_says_when_where_and_how_long():

@@ -191,8 +191,6 @@ def collect(
     """
     scene, instrument, detector = ready.scene, ready.instrument, ready.detector
     optics, rule = instrument.optics, instrument.rule
-    if not instrument.makes_images:
-        raise TypeError("an aperture table cannot make an image")
     if type(time_bins) is not int or time_bins < 1:
         raise ValueError("time_bins must be a positive integer")
     if time_bins > 1 and not detector.gaussian_reads:

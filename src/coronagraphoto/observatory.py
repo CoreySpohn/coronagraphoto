@@ -27,7 +27,6 @@ from hwoutils.leaves import (
 )
 from hwoutils.precision import require_float64
 from jaxtyping import Array
-from optixstuff.aperture_table import ApertureTable
 from optixstuff.camera import AbstractCamera
 from optixstuff.light import BandRule, Pose
 from optixstuff.optics import AbstractOptics
@@ -169,8 +168,7 @@ class Instrument(eqx.Module):
     :meth:`response` is the product either way.
 
     Attributes:
-        optics: Optics that make images, or an ``ApertureTable``, which gives the sums
-            under one aperture and no image. :attr:`makes_images` says which.
+        optics: What makes an image of the sky.
         detector: Name of the detector that the light falls on. Instruments that name
             one detector take turns.
         rule: Wavelength nodes and weights of the band. They are fixed.
@@ -186,7 +184,7 @@ class Instrument(eqx.Module):
             spectrograph wants, or that ends before the spectra do.
     """
 
-    optics: AbstractOptics | ApertureTable
+    optics: AbstractOptics
     detector: str = eqx.field(static=True)
     rule: BandRule
     gain: Transmission | ZeroPoint
@@ -195,7 +193,7 @@ class Instrument(eqx.Module):
 
     def __check_init__(self):
         """Refuse parts of another kind, and parts that do not fit each other."""
-        _require_type("optics", self.optics, (AbstractOptics, ApertureTable))
+        _require_type("optics", self.optics, AbstractOptics)
         _require_type("detector", self.detector, str)
         _require_type("rule", self.rule, BandRule)
         _require_type("gain", self.gain, (Transmission, ZeroPoint))
@@ -212,26 +210,6 @@ class Instrument(eqx.Module):
                 )
         else:
             require_range("the throughput in gain", self.gain.transmission, 0.0, 1.0)
-        if not self.makes_images:
-            self._check_table()
-
-    def _check_table(self) -> None:
-        """Refuse what an aperture table cannot follow after it was calculated."""
-        if self.pose is not None:
-            raise ValueError(
-                "an aperture table cannot apply a pose; reduce the instrument with its "
-                "pose in place"
-            )
-        if self.camera is not None:
-            raise ValueError("an aperture table has no image that a camera could take")
-        table, rule = self.optics.nodes_nm, self.rule.nodes_nm
-        if is_concrete(table, rule) and not np.array_equal(table, rule):
-            raise ValueError("the aperture table holds for other nodes than the rule")
-
-    @property
-    def makes_images(self) -> bool:
-        """Whether the optics give images. An aperture table gives sums only."""
-        return isinstance(self.optics, AbstractOptics)
 
     def response(self, telescope: Telescope, detector: AbstractDetector) -> Array:
         """Return the electrons that a photon on each m^2 of the pupil gives.
@@ -471,13 +449,12 @@ class Observatory(eqx.Module):
             lines.append(f"detector {name!r}: {nx} x {ny} pixels")
         for name, part in self.instruments.items():
             band = part.rule.band
-            kind = "images from" if part.makes_images else "sums from"
             optics = type(part.optics).__name__
             if part.camera is not None:
                 optics += f" through {type(part.camera).__name__}"
             lines.append(
                 f"instrument {name!r}: {band.low_nm:g} to {band.high_nm:g} nm on "
-                f"{part.detector!r}, {kind} {optics}, "
+                f"{part.detector!r}, images from {optics}, "
                 f"gain from {type(part.gain).__name__}"
             )
         for name, changed in self.settings.items():
