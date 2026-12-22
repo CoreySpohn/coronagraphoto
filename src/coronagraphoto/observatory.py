@@ -158,7 +158,8 @@ class Instrument(eqx.Module):
         pose: Where the detector sits behind the optics, or None. A setting can move it
             only if it is given here, for example as ``Pose([0.0, 0.0])``.
         starlight: Light of the star that the optics do not predict, as a fraction of
-            the starlight per pixel of the detector, or None.
+            the starlight in each pixel of ``detector.charge_grid``, or None. That grid
+            is wider than the recorded one for a window whose pixels are coupled.
     """
 
     optics: AbstractOptics | ApertureTable
@@ -189,10 +190,11 @@ class Instrument(eqx.Module):
             )
         if self.starlight is not None:
             require_float64("starlight", self.starlight)
-            if self.starlight.shape != self.detector.grid.shape:
+            collecting = self.detector.charge_grid.shape
+            if self.starlight.shape != collecting:
                 raise ValueError(
-                    f"starlight has shape {self.starlight.shape}, and the detector has "
-                    f"{self.detector.grid.shape} pixels"
+                    f"starlight has shape {self.starlight.shape}, and the detector "
+                    f"collects charge in {collecting} pixels"
                 )
         if not self.makes_images:
             self._check_table()

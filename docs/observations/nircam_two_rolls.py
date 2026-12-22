@@ -28,7 +28,10 @@ telescope = Telescope(
 camera = Instrument(
     optics=ToyCoronagraph(F335M, diameter_m=6.5, period_arcsec=2.0, stop=0.8),
     detector=IntegratingDetector(
-        Hardware(pixel_scale_arcsec=0.063, shape=(64, 64), read_noise_e_rms=10.0)
+        Hardware(pixel_scale_arcsec=0.063, shape=(320, 320), read_noise_e_rms=10.0),
+        origin_yx=(128, 128),  # only the window around the star is kept
+        shape=(64, 64),
+        offset_e=25.0,
     ),
     rule=BandRule.from_band(F335M),
     # Measured on a star far from the mask but behind the stop, so the stop's loss is

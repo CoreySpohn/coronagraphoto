@@ -14,6 +14,7 @@ import pytest
 from astropy.io import fits
 from astropy.time import Time
 from chargedup import IntegratingDetector as Hardware
+from chargedup import InterpixelCapacitance
 from chargedup.integration import IntegratingDetector
 from hwoutils.conversions import jy_to_photons_per_nm_per_m2
 from hwoutils.epoch import Epoch
@@ -286,6 +287,13 @@ def test_an_instrument_refuses_parts_that_do_not_fit():
     ):
         with pytest.raises(error, match=words):
             camera(**changes)
+    # A window with coupled pixels also collects the charge that leaks into it.
+    taps = InterpixelCapacitance(np.full((3, 3), 0.005))
+    coupled = Hardware(pixel_scale_arcsec=0.04, shape=(48, 48), ipc=taps)
+    window = IntegratingDetector(coupled, origin_yx=(8, 8), shape=(20, 20))
+    camera(detector=window, starlight=np.zeros((22, 22)))
+    with pytest.raises(ValueError, match=r"collects charge in \(22, 22\) pixels"):
+        camera(detector=window, starlight=np.zeros((20, 20)))
     with pytest.raises(ValueError, match="area_m2"):
         Telescope(0.0)
     with pytest.raises(ValueError, match="passed_by_optics"):
