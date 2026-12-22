@@ -28,6 +28,7 @@ from hwoutils.leaves import (
 from hwoutils.precision import require_float64
 from jaxtyping import Array
 from optixstuff.aperture_table import ApertureTable
+from optixstuff.camera import AbstractCamera
 from optixstuff.light import BandRule, Pose
 from optixstuff.optics import AbstractOptics
 from optixstuff.spectral import Transmission
@@ -156,7 +157,8 @@ class Instrument(eqx.Module):
     ============================ ====================================================
     Collecting area              ``Telescope.area_m2``
     Focal mask and pupil stops   ``optics``: 1 is a photon on the entrance pupil
-    Mirrors and the filter       ``gain``, as a ``Transmission``
+    Mirrors, filter and prism    ``gain``, as a ``Transmission``
+    Light beside the lenslets    ``camera``
     Window of the detector       ``quantum_yield`` of the detector (its survival)
     Electrons per photon         ``quantum_yield`` of the detector
     Pixel to pixel differences   ``gather`` of the detector
@@ -176,6 +178,10 @@ class Instrument(eqx.Module):
             or a measured zero point.
         pose: Where the detector sits behind the optics, or None. It is a calibration
             of the instrument. Where the telescope points belongs to the exposure.
+            With a camera it moves the image on the entrance of the camera.
+        camera: A spectrograph between the optics and the detector, or None if the
+            optics put their light on the detector. Its ``rule(band)`` has nodes that
+            are close enough for a smooth spectrum, and a wider rule is refused.
     """
 
     optics: AbstractOptics | ApertureTable
@@ -183,6 +189,7 @@ class Instrument(eqx.Module):
     rule: BandRule
     gain: Transmission | ZeroPoint
     pose: Pose | None = None
+    camera: AbstractCamera | None = None
 
     def __check_init__(self):
         """Refuse parts of another kind, and parts that do not fit each other."""
@@ -191,6 +198,9 @@ class Instrument(eqx.Module):
         _require_type("rule", self.rule, BandRule)
         _require_type("gain", self.gain, (Transmission, ZeroPoint))
         _require_type("pose", self.pose, (Pose, type(None)))
+        _require_type("camera", self.camera, (AbstractCamera, type(None)))
+        if is_concrete(self.camera) and self.camera is not None:
+            self.camera.check_rule(self.rule)
         if isinstance(self.gain, ZeroPoint):
             band, whole = self.rule.band, self.gain.relative_response
             if band.low_nm > whole.low_nm or band.high_nm < whole.high_nm:
@@ -210,6 +220,8 @@ class Instrument(eqx.Module):
                 "an aperture table cannot apply a pose; reduce the instrument with its "
                 "pose in place"
             )
+        if self.camera is not None:
+            raise ValueError("an aperture table has no image that a camera could take")
         table, rule = self.optics.nodes_nm, self.rule.nodes_nm
         if is_concrete(table, rule) and not np.array_equal(table, rule):
             raise ValueError("the aperture table holds for other nodes than the rule")
@@ -453,9 +465,12 @@ class Observatory(eqx.Module):
         for name, part in self.instruments.items():
             band = part.rule.band
             kind = "images from" if part.makes_images else "sums from"
+            optics = type(part.optics).__name__
+            if part.camera is not None:
+                optics += f" through {type(part.camera).__name__}"
             lines.append(
                 f"instrument {name!r}: {band.low_nm:g} to {band.high_nm:g} nm on "
-                f"{part.detector!r}, {kind} {type(part.optics).__name__}, "
+                f"{part.detector!r}, {kind} {optics}, "
                 f"gain from {type(part.gain).__name__}"
             )
         for name, changed in self.settings.items():

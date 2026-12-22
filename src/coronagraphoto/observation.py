@@ -9,6 +9,7 @@ survey maps the first one over exposures and reads the charge itself::
 """
 
 from collections.abc import Mapping
+from dataclasses import replace
 from functools import partial
 from operator import add
 
@@ -24,7 +25,14 @@ from skyscapes.scene import Scene
 from coronagraphoto.exposure import Exposure, PreparedExposure, prepare
 from coronagraphoto.observatory import Observatory
 
-__all__ = ["COMPONENTS", "Collected", "collect", "expected", "read"]
+__all__ = [
+    "COMPONENTS",
+    "Collected",
+    "collect",
+    "expected",
+    "read",
+    "source_response",
+]
 
 COMPONENTS = ("star", "planets", "disk", "local_sky")
 """The order of the components on the axis of that name."""
@@ -70,6 +78,13 @@ def _sum(function, inputs):
     return jax.lax.scan(step, zero, inputs)[0]
 
 
+def _add_command(ready, wavefront):
+    """Return what a drift and the command of the exposure add to the optics."""
+    if ready.command is None or wavefront is None:
+        return ready.command if wavefront is None else wavefront
+    return wavefront + ready.command
+
+
 def _mark(image: Image, where, word) -> Image:
     """Add a mark to an image, in all pixels or one by one."""
     words = image.status | jnp.where(where, word, 0).astype(jnp.int32)
@@ -102,6 +117,10 @@ def collect(
     fourth power of the number of bins. Above ``LONGEST_PATH``, counted as the way on
     the sky plus the arc of the roll, the light carries ``BLUR_LEFT_OUT``.
 
+    **A spectrograph** takes the light of the optics one wavelength at a time, all four
+    components together, and the frame is the sum of what it puts on the detector. A
+    source beside its entrance gives no charge, and nothing marks that.
+
     **Detail of a disk.** Its light is integrated over the cells of the optics and put
     at their centers, with a second difference that corrects for their width. With cells
     of 0.9 lambda/D, a smooth disk with detail of 2.7 lambda/D is off by 0.4 to 0.7
@@ -116,6 +135,8 @@ def collect(
             drift and no slew is inferred from the telescope.
         nodes: Number of wavelength nodes for the optics, for the preconditioner of a
             solver and never for a number that is reported. None takes the full rule.
+            An instrument with a spectrograph needs all of them, because few nodes are
+            few spots and not a coarse spectrum.
         time_bins: Equal parts of the time from start to stop, for a source that moves
             far. The light is spread evenly over all of it, reads between the frames
             included.
@@ -129,10 +150,12 @@ def collect(
         raise TypeError("an aperture table cannot make an image")
     if type(time_bins) is not int or time_bins < 1:
         raise ValueError("time_bins must be a positive integer")
-    if ready.command is not None:
-        wavefront = ready.command if wavefront is None else wavefront + ready.command
+    wavefront = _add_command(ready, wavefront)
+    camera = instrument.camera
+    if camera is not None and nodes is not None:
+        raise ValueError("a spectrograph needs all nodes of the rule")
     few = rule if nodes is None else optics.coarse(rule, nodes)
-    nodes_nm, grid = jnp.asarray(few.nodes_nm), detector.cells()
+    grid = detector.cells() if camera is None else camera.cells()
     rest = grid, wavefront, instrument.pose
     response = instrument.response(ready.telescope, detector)
     turns, turn_rad = ready.pointing.roll_stop_deg is not None, 0.0
@@ -146,7 +169,7 @@ def collect(
         at_nodes = few.condense(flux * response, axis=-1)
         return at_nodes * few.weights_nm * ready.plan.live_time_s / time_bins
 
-    def draw(source):
+    def draw(nodes_nm, source):
         """Draw one source, and count its electrons if it has no place."""
         present, offset, diameter, values, path = source
 
@@ -180,12 +203,7 @@ def collect(
 
         places = [land(view, side) for view, side in zip(views, sides, strict=True)]
         counts, center = electrons(sky.flux), places[0][0]
-        star = draw((True, center, sky.diameter_arcsec[0], counts[0], path[0]))
-        planets = disk = local_sky = dark = jax.tree.map(jnp.zeros_like, star)
-        if len(sky.present) > 1:
-            slots = [(sky.present, place, None, counts / 2, path) for place in places]
-            both = jax.tree.map(lambda *x: jnp.concatenate([y[1:] for y in x]), *slots)
-            planets = _sum(draw, both)
+        dust = even = None
         if scene.disk is not None:
             cells = optics.cells(grid)
             wide = cells.padded(1)
@@ -198,33 +216,57 @@ def collect(
             here = dust[:, 1:-1, 1:-1]
             beside = dust[:, 1:-1, 2:] + dust[:, 1:-1, :-2]
             beside = beside + dust[:, 2:, 1:-1] + dust[:, :-2, 1:-1]
-            image = optics.apply(here - (beside - 4 * here) / 24, nodes_nm, *rest)
+            dust = here - (beside - 4 * here) / 24
+            # Where a sample looks past the last cell, no dust was given to the optics.
             x, y = grid.coordinates()
-            arc = jnp.hypot(x - center[0], y - center[1]) * turn_rad
             if instrument.pose is not None:
-                x, y = (
-                    at - by
-                    for at, by in zip((x, y), instrument.pose.shift_arcsec, strict=True)
-                )
-            i, j = cells.unit_to_pixel(x, y)
-            beyond = (jnp.abs(i - (cells.shape[1] - 1) / 2) > cells.shape[1] / 2) | (
-                jnp.abs(j - (cells.shape[0] - 1) / 2) > cells.shape[0] / 2
+                shift = instrument.pose.shift_arcsec
+                x, y = x - shift[0], y - shift[1]
+            (ny, nx), (i, j) = cells.shape, cells.unit_to_pixel(x, y)
+            beyond = (jnp.abs(i - (nx - 1) / 2) > nx / 2) | (
+                jnp.abs(j - (ny - 1) / 2) > ny / 2
             )
-            disk = _mark(_mark_blur(image, arc), beyond, SOURCE_LEFT_OUT), dark[1]
         if scene.local_zodi is not None:
-            light = electrons(background(scene, rule, middle))
-            local_sky = optics.uniform(light, nodes_nm, *rest), dark[1]
+            even = electrons(background(scene, rule, middle))
 
-        images, missing = zip(star, planets, disk, local_sky, strict=True)
-        together = Image(
-            jnp.stack([image.data for image in images]),
-            jnp.stack([image.status for image in images]),
-            grid,
-            ("component",),
-            "density",
-            max(image.cutoff for image in images),
-        )
-        return together, jnp.stack(missing), jnp.sum(counts[0])
+        def through_optics(nodes_nm, counts, dust, even):
+            """Return the image of each component, summed over some of the nodes."""
+            one = partial(draw, nodes_nm)
+            star = one((True, center, sky.diameter_arcsec[0], counts[:, 0], path[0]))
+            planets = disk = local_sky = dark = jax.tree.map(jnp.zeros_like, star)
+            if len(sky.present) > 1:
+                slots = [(sky.present, at, None, counts.T / 2, path) for at in places]
+                both = [jax.tree.map(lambda x: x[1:], slot) for slot in slots]
+                planets = _sum(one, jax.tree.map(lambda *x: jnp.concatenate(x), *both))
+            if dust is not None:
+                x, y = grid.coordinates()
+                arc = jnp.hypot(x - center[0], y - center[1]) * turn_rad
+                image = _mark_blur(optics.apply(dust, nodes_nm, *rest), arc)
+                disk = _mark(image, beyond, SOURCE_LEFT_OUT), dark[1]
+            if even is not None:
+                local_sky = optics.uniform(even, nodes_nm, *rest), dark[1]
+            images, missing = zip(star, planets, disk, local_sky, strict=True)
+            together = Image(
+                jnp.stack([image.data for image in images]),
+                jnp.stack([image.status for image in images]),
+                grid,
+                ("component",),
+                "density",
+                max(image.cutoff for image in images),
+            )
+            return together, jnp.stack(missing)
+
+        def through_camera(node):
+            """Return what one node puts on the detector."""
+            image, missing = through_optics(*jax.tree.map(lambda x: x[None], node))
+            return camera.disperse(image, node[0], detector.cells()), missing
+
+        parts = jnp.asarray(few.nodes_nm), counts.T, dust, even
+        if camera is None:
+            light, missing = through_optics(*parts)
+        else:
+            light, missing = _sum(through_camera, parts)
+        return light, missing, jnp.sum(counts[0])
 
     if time_bins == 1:
         light, missing_e, starlight_e = in_bin(0)
@@ -292,3 +334,46 @@ def expected(
     ready = prepare(sky, observatory, exposure)
     collected = collect(ready, wavefront, **options)
     return read(ready, collected.charge), collected
+
+
+@eqx.filter_jit
+def source_response(
+    ready: PreparedExposure, offset_arcsec, wavefront: Wavefront | None = None
+) -> Image:
+    """Return what a point source adds to the mean record, wavelength by wavelength.
+
+    Entry ``q`` is the record of 1 photon/s/m^2/nm at node ``q`` of the rule, with the
+    weight of that node in it. For a source that stands still with the flux ``f`` at the
+    nodes, ``response.weigh("node", f)`` is what it adds. With the noise of a frame, it
+    is all that a measurement of its spectrum needs.
+
+    Args:
+        ready: The exposure as numbers.
+        offset_arcsec: Position (x, y) of the source in the detector frame, behind the
+            pointing and the roll.
+        wavefront: As for :func:`collect`.
+
+    Returns:
+        Images on the recorded pixels with the axis ``"node"``.
+    """
+    instrument, detector, plan = ready.instrument, ready.detector, ready.plan
+    if not detector.gaussian_reads:
+        raise ValueError("the record of this detector is not linear in the light")
+    rule, camera = instrument.rule, instrument.camera
+    grid = detector.cells() if camera is None else camera.cells()
+    rest = grid, _add_command(ready, wavefront), instrument.pose
+    each = instrument.response(ready.telescope, detector) * rule.weights_nm
+    dark = jnp.zeros(detector.charge_grid.shape)
+
+    def at_node(node):
+        nm, value = node
+        image = instrument.optics.columns(offset_arcsec, None, nm[None], *rest)
+        image = image.weigh("node", value[None])
+        if camera is not None:
+            image = camera.disperse(image, nm, detector.cells())
+        record = read(ready, detector.gather(image))
+        still = detector.read_out(dark, plan)
+        return eqx.tree_at(lambda x: x.data, record, record.data - still)
+
+    nodes = jnp.asarray(rule.nodes_nm), each * plan.live_time_s
+    return replace(jax.lax.map(at_node, nodes), axes=("node",))
