@@ -421,7 +421,7 @@ def test_time_bins_split_the_exposure_evenly():
     ]
     np.testing.assert_allclose(image, 5 / 6 * sum(halves), rtol=float(ulps(1024, 1.0)))
     one = charges(sky, obs, whole)[1]
-    assert jnp.max(abs(image[1] - one)) > 0.01 * jnp.max(image[1])
+    assert jnp.max(abs(image[1] - one)) > 1e-3 * jnp.max(image[1])
     with pytest.raises(ValueError, match="time_bins"):
         expected(sky, obs, whole, time_bins=0)
 
@@ -474,6 +474,41 @@ class Spot(AbstractDisk):
         apart = jnp.hypot(east_arcsec - 0.13, north_arcsec - 0.06)
         value = jnp.exp(-((apart / self.width_arcsec) ** 2) / 2) / arcsec2rad**2
         return jnp.ones(jnp.shape(wavelength_nm) + (1,) * value.ndim) * value
+
+
+@vv.case("image-geometry", "code-verification")
+@pytest.mark.parametrize(
+    ("axis_AU", "period_arcsec", "days", "turn_deg", "most"),
+    [(1.0, 1.4, 20.0, 0.0, 5e-3), (3.0, 0.52, 0.01, 16.0, 1.5e-3)],
+    ids=["orbit beside the dark line", "roll in the clear"],
+)
+def test_a_moving_source_keeps_the_mean_and_the_spread_of_its_path(
+    axis_AU, period_arcsec, days, turn_deg, most
+):
+    """Fails if light that moves is drawn at one place, or at two that do not fit.
+
+    An orbit, and then a roll, move a planet by 0.3 and by 0.8 lambda/D. At its mean
+    place alone the peak would be off by 30 and by 5 percent. Two places at the right
+    distance leave an error that falls as the fourth power of the number of time bins,
+    and any other distance one that falls as the square. The first planet passes close
+    to the null of the mask. A spot of dust turns with the roll.
+    """
+    toy = ToyCoronagraph(BAND, 6.5, period_arcsec, stop=0.55, order=24)
+    scene = eqx.tree_at(
+        lambda s: s.disk, system((axis_AU,), dust=True), Spot(jnp.array(1e3), 0.05)
+    )
+    sky, obs = {"a": scene}, camera(toy, shape=(25, 25), pitch=0.022)
+    pointing = Pointing(20.0)
+    if turn_deg:
+        pointing = Pointing(60 - turn_deg / 2, roll_stop_deg=60 + turn_deg / 2)
+    exposure = visit(pointing, -days / 2 * d2s, FramePlan(days * d2s, 1))
+    one, two, many = (
+        charges(sky, obs, exposure, nodes=1, time_bins=n)[1:3] for n in (1, 2, 12)
+    )
+    for at in (0, 1) if turn_deg else (0,):
+        errors = [abs(image[at] - many[at]).max() for image in (one, two)]
+        assert errors[0] < most * many[at].max()
+        assert 12 < errors[0] / errors[1] < 20
 
 
 class Narrow(ToyCoronagraph):

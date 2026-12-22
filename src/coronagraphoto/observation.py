@@ -91,6 +91,20 @@ def collect(
     it can be mapped over exposures, compiled and differentiated. Exposures whose parts
     have the same kind and shape share one program.
 
+    **Motion.** Each planet is drawn at two places, which have the mean and the spread
+    of its path in a time bin. Along a path of 0.9 lambda/D behind a vortex the peak is
+    then off by 0.1 percent, and by 3 percent along 0.4 lambda/D beside the dark line of
+    a mask. A disk under a turning roll is drawn at two rolls. The error falls as the
+    fourth power of the number of bins. Above ``LONGEST_PATH``, counted as the way on
+    the sky plus the arc of the roll, the light carries ``BLUR_LEFT_OUT``.
+
+    **Detail of a disk.** Its light is integrated over the cells of the optics and put
+    at their centers, with a second difference that corrects for their width. With cells
+    of 0.9 lambda/D, a smooth disk with detail of 2.7 lambda/D is off by 0.4 to 0.7
+    percent of the peak of its image, and one with a sharp inner edge by 3 to 12
+    percent. With cells of half that width it is 0.03 to 0.05 and 0.4 to 3 percent.
+    Nothing marks this: an optic with narrower ``cells`` shows it.
+
     Args:
         ready: The exposure as numbers.
         wavefront: What a drift adds to the optics during this exposure, or None. The
@@ -98,9 +112,9 @@ def collect(
             drift and no slew is inferred from the telescope.
         nodes: Number of wavelength nodes for the optics, for the preconditioner of a
             solver and never for a number that is reported. None takes the full rule.
-        time_bins: Equal parts of the time from start to stop, each with one place per
-            source. The light is spread evenly over them, and reads between the frames
-            are not left out.
+        time_bins: Equal parts of the time from start to stop, for a source that moves
+            far. The light is spread evenly over all of it, reads between the frames
+            included.
 
     Returns:
         The charge, and the light of sources that the optics could not place.
@@ -117,6 +131,10 @@ def collect(
     nodes_nm, grid = jnp.asarray(few.nodes_nm), detector.cells()
     rest = grid, wavefront, instrument.pose
     response = instrument.response(ready.telescope, detector)
+    turns, turn_rad = ready.pointing.roll_stop_deg is not None, 0.0
+    if turns:
+        turn_deg = ready.pointing.roll_stop_deg - ready.pointing.roll_deg
+        turn_rad = jnp.radians(jnp.abs(turn_deg)) / time_bins
 
     def electrons(flux):
         # The sky and the losses are cheap and stay on the full rule. Only the optics
@@ -143,24 +161,31 @@ def collect(
             ready.start_s + (i + part) / time_bins * (ready.stop_s - ready.start_s)
             for part in (0, 0.5, 1)
         )
-        first, pointing, last = (
-            ready.pointing.at((i + part) / time_bins) for part in (0, 0.5, 1)
-        )
-        turn_rad = jnp.radians(jnp.abs(last.roll_deg - first.roll_deg))
-
         sky = sources(scene, rule, start, stop)
-        xy = pointing.detector_offsets_arcsec(*sky.offset_arcsec.T, parity=-1)
-        places, counts = jnp.stack(xy, axis=-1), electrons(sky.flux)
         moved = sky.ends_arcsec[:, 1] - sky.ends_arcsec[:, 0]
         path = jnp.hypot(*moved.T) + jnp.hypot(*sky.offset_arcsec.T) * turn_rad
-        star = draw((True, places[0], sky.diameter_arcsec[0], counts[0], path[0]))
+        # Light that is even along a path has the mean and the spread of two places: the
+        # middle, plus and minus the path over the root of twelve.
+        sides = -(12**-0.5), 12**-0.5
+        views = [ready.pointing.at((i + 0.5 + side) / time_bins) for side in sides]
+
+        def land(view, side):
+            xy = sky.offset_arcsec + side * moved
+            return jnp.stack(view.detector_offsets_arcsec(*xy.T, parity=-1), axis=-1)
+
+        places = [land(view, side) for view, side in zip(views, sides, strict=True)]
+        counts, center = electrons(sky.flux), places[0][0]
+        star = draw((True, center, sky.diameter_arcsec[0], counts[0], path[0]))
         planets = disk = local_sky = dark = jax.tree.map(jnp.zeros_like, star)
         if len(sky.present) > 1:
-            slots = sky.present, places, None, counts, path
-            planets = _sum(draw, jax.tree.map(lambda x: x[1:], slots))
+            slots = [(sky.present, place, None, counts / 2, path) for place in places]
+            both = jax.tree.map(lambda *x: jnp.concatenate([y[1:] for y in x]), *slots)
+            planets = _sum(draw, both)
         if scene.disk is not None:
             wide = optics.cells(grid).padded(1)
-            flux = cell_flux(scene, rule, middle, wide, pointing)
+            seen = views if turns else views[:1]
+            flux = [cell_flux(scene, rule, middle, wide, view) for view in seen]
+            flux = sum(flux) / len(flux)
             dust = jnp.moveaxis(electrons(jnp.moveaxis(flux, 0, -1)), -1, 0)
             # A sum over points needs the light at their places. Its mean over a cell
             # of width p differs from it by p**2 / 24 times the curvature.
@@ -169,7 +194,7 @@ def collect(
             beside = beside + dust[:, 2:, 1:-1] + dust[:, :-2, 1:-1]
             image = optics.apply(here - (beside - 4 * here) / 24, nodes_nm, *rest)
             x, y = grid.coordinates()
-            arc = jnp.hypot(x - places[0, 0], y - places[0, 1]) * turn_rad
+            arc = jnp.hypot(x - center[0], y - center[1]) * turn_rad
             disk = _mark_blur(image, arc), dark[1]
         if scene.local_zodi is not None:
             light = electrons(background(scene, rule, middle))
