@@ -77,8 +77,9 @@ class Exposure(eqx.Module):
             None. It is the whole of it: it does not add to that of earlier exposures.
             It adds to the optics' own wavefront and to a drift, mode by mode.
         slew_kick_nm: What a slew just before this exposure did to the drifting modes,
-            as a belief, or None without a slew. Exposures that start together with
-            the same belief share one kick.
+            as a belief, or None without a slew. Exposures that start together, on
+            different detectors, share one kick. Give it to any of them, or to each
+            the same. No slew happens while a detector exposes.
         noise: How this exposure was read, where that differs from its detector, or
             None. It is a function ``(detector, charge_e, plan)`` that returns a
             ``priorities.GridNoise``, an ``equinox.Module`` if it holds arrays. It
@@ -304,11 +305,15 @@ def _overlap_s(before, after) -> tuple[Array, Array]:
 def prepare_all(
     sky: Mapping[str, Any], observatory: Observatory, exposures: Iterable[Exposure]
 ) -> list[PreparedExposure]:
-    """Prepare exposures that follow each other in one visit, in the order of time.
+    """Prepare the exposures of one visit, in any order.
 
-    One wavefront drifts through all of them. So they count time from one epoch, do not
-    overlap by the rule of :func:`check_exposures`, and no setting changes the drift. It
-    works on traced values too.
+    One wavefront drifts through all of them. So they count time from one epoch and no
+    setting changes the drift. Two on one detector do not overlap, by the rule of
+    :func:`check_exposures`, and two on different detectors may.
+
+    It works on traced values too. When the times themselves are traced, nobody can say
+    which came first: then the exposures have to be given in the order of time, and none
+    may overlap another.
 
     Args:
         sky: The scene of each target, by name.
@@ -316,26 +321,41 @@ def prepare_all(
         exposures: The exposures.
 
     Returns:
-        Each exposure as numbers.
+        Each exposure as numbers, in the order given.
     """
     exposures = tuple(exposures)
     names = [exposure.identity for exposure in exposures]
     if not names or len(set(names)) < len(names):
         raise ValueError(f"a call needs exposures with different identities: {names}")
-    ready = [prepare(sky, observatory, exposure) for exposure in exposures]
+    # Times that stand in the exposures are numbers, also inside the caller's program.
+    with jax.ensure_compile_time_eval():
+        ready = [prepare(sky, observatory, exposure) for exposure in exposures]
     epochs = {one.scene.epoch for one in ready}
     if len(epochs) > 1:
         raise ValueError(f"the targets count time from different epochs: {epochs}")
-    for i, (before, after) in enumerate(
-        pairwise(zip(exposures, ready, strict=True)), start=1
-    ):
-        early_s, allowed_s = _overlap_s(before, after)
-        start_s = eqx.error_if(
-            ready[i].start_s,
-            early_s > allowed_s,
-            f"the exposure {names[i]!r} starts before {names[i - 1]!r} has been read",
-        )
-        ready[i] = replace(ready[i], start_s=start_s)
+    known = _times_are_known(ready)
+    order = range(len(ready))
+    if known:
+        order = sorted(order, key=lambda i: float(ready[i].start_s))
+    last = {}
+    for i in order:
+        key = observatory.instruments[exposures[i].instrument].detector
+        key = key if known else None
+        if key in last:
+            j = last[key]
+            with jax.ensure_compile_time_eval():
+                early_s, allowed_s = _overlap_s(
+                    (exposures[j], ready[j]), (exposures[i], ready[i])
+                )
+                over = early_s > allowed_s
+            what = f"the exposure {names[i]!r} starts before {names[j]!r} has been read"
+            if not known:
+                traced = ". Traced times have to come in order, without any overlap"
+                start_s = eqx.error_if(ready[i].start_s, over, what + traced)
+                ready[i] = replace(ready[i], start_s=start_s)
+            elif over:  # known times stay numbers, by which a law sorts them
+                raise ValueError(what)
+        last[key] = i
     baseline = jax.tree.leaves(observatory.telescope.drift)
     for name, one in zip(names, ready, strict=True):
         mine = jax.tree.leaves(one.telescope.drift)
@@ -345,6 +365,11 @@ def prepare_all(
                 "between exposures and has one law"
             )
     return ready
+
+
+def _times_are_known(ready) -> bool:
+    """Say whether the starts and ends can be compared outside of a program."""
+    return is_concrete([(one.start_s, one.stop_s) for one in ready])
 
 
 @eqx.filter_jit

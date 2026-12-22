@@ -238,7 +238,8 @@ def test_calls_that_make_no_sense_are_refused():
         settled(imaginary, observatory, [star])
     width = Shared("width", lambda _, o: o.telescope.drift.sigma, 1.0)
     refused("free value", state=settled(SKY, observatory, [width]))
-    refused("starts before", exposures=FOUR[::-1])
+    early = (FOUR[0], visit("two", 900.0, 110))
+    refused("'two' starts before", exposures=early)
     refused("different identities", exposures=(FOUR[0], FOUR[0]))
     chip = observatory.detectors["array"].hardware
     chip = eqx.tree_at(lambda h: h.read_noise_e_rms, chip, jnp.array(60.0))

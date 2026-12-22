@@ -150,7 +150,7 @@ def drift_by_hand(process, exposures):
     spans = np.array([float(e.plan.live_time_s) for e in exposures])
     times = starts[:, None] + spans[:, None] * (x + 1) / 2
     weight = weight / 2
-    end = starts[-1] + spans[-1]
+    end = np.max(starts + spans)
     parts = []
     for name, sigma, tau in zip(
         process.names, np.asarray(process.sigma), np.asarray(process.tau_s), strict=True
