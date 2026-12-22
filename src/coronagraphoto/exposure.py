@@ -41,7 +41,15 @@ from coronagraphoto.observatory import (
     _require_type,
 )
 
-__all__ = ["Exposure", "Frame", "PreparedExposure", "check_exposures", "prepare"]
+__all__ = [
+    "Exposure",
+    "Frame",
+    "PreparedExposure",
+    "check_exposures",
+    "for_each",
+    "prepare",
+    "prepare_all",
+]
 
 
 class Exposure(eqx.Module):
@@ -257,7 +265,7 @@ def check_exposures(
             the targets count time from different epochs, or for a reason of
             :func:`prepare`.
     """
-    busy, names, epochs = [], set(), {}
+    taken, names, epochs = [], set(), {}
     for exposure in exposures:
         name = exposure.identity
         if name in names:
@@ -265,21 +273,119 @@ def check_exposures(
         names.add(name)
         ready = prepare(sky, observatory, exposure)
         epochs[exposure.target] = ready.scene.epoch
-        start = float(ready.start_s)
-        stop = start + float(exposure.plan.occupied_time_s(ready.detector.hardware))
         detector = observatory.instruments[exposure.instrument].detector
-        busy.append((detector, start, stop, name, exposure))
+        taken.append((detector, float(ready.start_s), name, (exposure, ready)))
     if len(set(epochs.values())) > 1:
         raise ValueError(f"the targets count time from different epochs: {epochs}")
-    busy.sort(key=lambda entry: entry[:3])
-    for before, after in pairwise(busy):
-        rounded = before[4].start_rounded_to_s + after[4].start_rounded_to_s
-        slack = rounded / 2 + float(roundoff(abs(before[2]), n_ops=4))
-        if before[0] == after[0] and before[2] > after[1] + slack:
+    taken.sort(key=lambda entry: entry[:3])
+    for before, after in pairwise(taken):
+        early_s, allowed_s = _overlap_s(before[3], after[3])
+        if before[0] == after[0] and early_s > allowed_s:
             raise ValueError(
-                f"the exposures {before[3]!r} and {after[3]!r} overlap by "
-                f"{before[2] - after[1]:.6g} s on the detector {before[0]!r}"
+                f"the exposures {before[2]!r} and {after[2]!r} overlap by "
+                f"{float(early_s):.6g} s on the detector {before[0]!r}"
             )
+
+
+def _overlap_s(before, after) -> tuple[Array, Array]:
+    """Return how long before the end of a read the next exposure starts.
+
+    Each argument is an exposure and its numbers.
+
+    Returns:
+        The overlap, and the most that the rounding of the two starts can explain.
+    """
+    (one, ready), (two, later) = before, after
+    busy_s = ready.start_s + one.plan.occupied_time_s(ready.detector.hardware)
+    rounded_s = (one.start_rounded_to_s + two.start_rounded_to_s) / 2
+    return busy_s - later.start_s, rounded_s + roundoff(jnp.abs(busy_s), n_ops=4)
+
+
+def prepare_all(
+    sky: Mapping[str, Any], observatory: Observatory, exposures: Iterable[Exposure]
+) -> list[PreparedExposure]:
+    """Prepare exposures that follow each other in one visit, in the order of time.
+
+    One wavefront drifts through all of them. So they count time from one epoch, do not
+    overlap by the rule of :func:`check_exposures`, and no setting changes the drift. It
+    works on traced values too.
+
+    Args:
+        sky: The scene of each target, by name.
+        observatory: The observatory.
+        exposures: The exposures.
+
+    Returns:
+        Each exposure as numbers.
+    """
+    exposures = tuple(exposures)
+    names = [exposure.identity for exposure in exposures]
+    if not names or len(set(names)) < len(names):
+        raise ValueError(f"a call needs exposures with different identities: {names}")
+    ready = [prepare(sky, observatory, exposure) for exposure in exposures]
+    epochs = {one.scene.epoch for one in ready}
+    if len(epochs) > 1:
+        raise ValueError(f"the targets count time from different epochs: {epochs}")
+    for i, (before, after) in enumerate(
+        pairwise(zip(exposures, ready, strict=True)), start=1
+    ):
+        early_s, allowed_s = _overlap_s(before, after)
+        start_s = eqx.error_if(
+            ready[i].start_s,
+            early_s > allowed_s,
+            f"the exposure {names[i]!r} starts before {names[i - 1]!r} has been read",
+        )
+        ready[i] = replace(ready[i], start_s=start_s)
+    baseline = jax.tree.leaves(observatory.telescope.drift)
+    for name, one in zip(names, ready, strict=True):
+        mine = jax.tree.leaves(one.telescope.drift)
+        if any(a is not b for a, b in zip(mine, baseline, strict=True)):
+            raise ValueError(
+                f"a setting of the exposure {name!r} changes the drift, which goes on "
+                "between exposures and has one law"
+            )
+    return ready
+
+
+@eqx.filter_jit
+def _loop(function, common, varying, count, args):
+    def one(item):
+        return function(eqx.combine(common, item[1]), *args)
+
+    return jax.lax.map(one, (jnp.arange(count), varying))
+
+
+def for_each(function, items, *args):
+    """Call a function on every item, and stack the results in order.
+
+    Items of one kind and shape run in one compiled loop, which holds the arrays that
+    they have in common once. For exposures that is most of an observatory.
+
+    Args:
+        function: A function of a module, not one made on the spot, which would compile
+            at every call. It takes an item, and then ``args``.
+        items: Trees of arrays, such as prepared exposures.
+        *args: The same for every item. What is not an array is static.
+    """
+    kinds = {}
+    for i, item in enumerate(items):
+        leaves, structure = jax.tree.flatten(item)
+        shapes = tuple((leaf.shape, leaf.dtype) for leaf in leaves)
+        kinds.setdefault((structure, shapes), []).append((i, leaves))
+    order, results = [], []
+    for (structure, _), members in kinds.items():
+        places, leaves = zip(*members, strict=True)
+        columns = list(zip(*leaves, strict=True))
+        same = [all(leaf is column[0] for leaf in column) for column in columns]
+        pairs = list(zip(columns, same, strict=True))
+        common = structure.unflatten([c[0] if s else None for c, s in pairs])
+        varying = structure.unflatten([None if s else jnp.stack(c) for c, s in pairs])
+        results.append(_loop(function, common, varying, len(places), args))
+        order += places
+    if len(results) == 1:
+        return results[0]
+    back = np.argsort(order)
+    return jax.tree.map(lambda *x: jnp.concatenate(x)[back], *results)
 
 
 class Frame(eqx.Module):
