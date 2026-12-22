@@ -22,7 +22,7 @@ from conftest import (
 )
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
-from optixstuff import AbstractSpeckleField, SpeckleRealization
+from optixstuff import AbstractSpeckleField, FramePlan, SpeckleRealization
 from optixstuff.grids import Image, Measure
 from optixstuff.spectral import Band, Quadrature
 from skyscapes import PrecomputedZodi
@@ -73,7 +73,11 @@ def test_registration_rolls_the_planet_by_whole_pixels(roll_deg):
     scene = make_system(smooth_planet=True, contrast=1e-10)
     path = make_path(n=N, step=STEP_LOD)
     exposure, sampling = exposure_for(
-        scene, Quadrature.monochromatic(550.0), roll_deg=roll_deg, observatory=path
+        scene,
+        Quadrature.monochromatic(550.0),
+        roll_deg=roll_deg,
+        plan=FramePlan(1.0, 1),
+        observatory=path,
     )
     base = np.asarray(_planet(scene, path, exposure, sampling))
     pixel_mas = _pixel_mas(path)
@@ -84,6 +88,8 @@ def test_registration_rolls_the_planet_by_whole_pixels(roll_deg):
     inner = (slice(0, -2), slice(3, None))  # the wrapped rows and columns excluded
     np.testing.assert_allclose(moved[inner], rolled[inner], rtol=0, atol=atol)
     assert np.abs(moved - base).max() > 0.1 * base.max()
+    with pytest.raises(NotImplementedError, match="registration_mas"):
+        cp.observe(jax.random.key(0), scene, moved_path, exposure, sampling=sampling)
 
 
 def test_offset_compiles_once_and_is_differentiable(precision):

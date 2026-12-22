@@ -771,7 +771,8 @@ def observe(
         Integrated electron counts retain the quantity ``"electrons"``.
 
     Raises:
-        NotImplementedError: The exposure has an explicit pointing offset.
+        NotImplementedError: The exposure has an explicit pointing offset or
+            detector registration would be lost in the recorded coordinates.
         ValueError: The plan is missing or incompatible with the detector,
             the detector requires delivered variance or declares an unsupported
             observable, the event bands differ from
@@ -797,6 +798,11 @@ def observe(
         static_beyond_speckle=False,
     )
     detector = sel.detector
+    if detector.registration_mas is not None:
+        raise NotImplementedError(
+            "observe cannot record registration_mas for sky coordinates; "
+            "use a detector with registration_mas=None or render expected rates"
+        )
     if not isinstance(exposure.plan, detector.plan_type):
         raise ValueError(
             f"observe needs a {detector.plan_type.__name__} for this detector"
