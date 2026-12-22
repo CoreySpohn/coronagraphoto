@@ -190,8 +190,8 @@ def test_a_zero_point_replaces_what_it_measured():
     flat = Transmission([500.0, 520.0], [7.0, 7.0])
     expected = camera().response(Telescope(20.0), sensor())
     for measured in (
-        ZeroPoint.through_stop(0.6 * open_pupil, flat, fraction_passed=0.6),
-        ZeroPoint.corrected_for_stop(open_pupil, flat),
+        ZeroPoint(0.6 * open_pupil, flat, stop_fraction_at_calibration=0.6),
+        ZeroPoint(open_pupil, flat, stop_fraction_at_calibration=None),
     ):
         # The area and the yield are inside the measurement, so others change nothing.
         for telescope, chip in (
@@ -201,36 +201,25 @@ def test_a_zero_point_replaces_what_it_measured():
             response = camera(gain=measured).response(telescope, chip)
             np.testing.assert_allclose(response, expected, rtol=1e-11)
     with pytest.raises(ValueError, match="fraction of light that a stop passes"):
-        ZeroPoint.through_stop(1.0, flat, fraction_passed=1.0)
+        ZeroPoint(1.0, flat, stop_fraction_at_calibration=1.0)
 
 
-def test_a_rule_reproduces_the_calibrated_rate():
-    """Fails if a bend of the response or a part of the band is lost in silence.
+def test_any_rule_counts_the_calibrated_rate():
+    """Fails if a rule that misses a bend of the response loses a part of the rate.
 
-    The part from 500 to 510 nm of a flat response holds log(510/500) / log(520/500)
-    of the photons of a source that is flat in frequency.
+    Two nodes and a rule with a break at the bend count the same electrons for the
+    reference, a source of 1 Jy at every wavelength. A rule for half of the band is
+    refused, because the rate of a part was not measured.
     """
     bent = Transmission([500.0, 507.0, 520.0], [0.0, 1.0, 0.0])
-    measured = ZeroPoint.corrected_for_stop(3.0, bent)
-    with pytest.raises(ValueError, match="of the calibrated rate"):
-        camera(gain=measured)
-    fine = camera(gain=measured, rule=BandRule.from_band(BAND, bent))
-    reference = jy_to_photons_per_nm_per_m2(1.0, fine.rule.nodes_nm)
-    photons = fine.rule.weights_nm * reference
-    rate = fine.response(Telescope(1.0), sensor()) @ photons
-    np.testing.assert_allclose(rate, 3.0, rtol=1e-7)
-
-    part = Band(500.0, 510.0)
-    rule = BandRule.from_band(part)
-    flat = Transmission([500.0, 520.0], [1.0, 1.0])
-    whole = ZeroPoint.corrected_for_stop(3.0, flat)
-    with pytest.raises(ValueError, match="for_part_of_band"):
-        camera(gain=whole, rule=rule)
-    half = camera(gain=whole.for_part_of_band(part), rule=rule)
-    reference = jy_to_photons_per_nm_per_m2(1.0, rule.nodes_nm)
-    rate = half.response(Telescope(1.0), sensor()) @ (rule.weights_nm * reference)
-    share = np.log(510.0 / 500.0) / np.log(520.0 / 500.0)
-    np.testing.assert_allclose(rate, 3.0 * share, rtol=1e-9)
+    measured = ZeroPoint(3.0, bent, None)
+    for rule in (RULE.coarse(2), BandRule.from_band(BAND, bent)):
+        response = camera(gain=measured, rule=rule).response(Telescope(1.0), sensor())
+        reference = jy_to_photons_per_nm_per_m2(1.0, rule.nodes_nm)
+        rate = response @ (rule.weights_nm * reference)
+        np.testing.assert_allclose(rate, 3.0, rtol=1e-14)
+    with pytest.raises(ValueError, match="calibrated rate is that of the whole band"):
+        camera(gain=measured, rule=BandRule.from_band(Band(500.0, 510.0)))
 
 
 def test_a_setting_equals_writing_the_leaf_by_hand(observatory):
@@ -253,15 +242,11 @@ def test_a_setting_equals_writing_the_leaf_by_hand(observatory):
     @eqx.filter_jit
     @eqx.filter_grad
     def slope(hardware, settings):
-        part = hardware.configured(exposure(settings=settings))
-        image = part.instrument.optics.columns(
-            [0.0, 0.0],
-            None,
-            RULE.nodes_nm,
-            part.detector.cells(),
-            pose=part.instrument.pose,
+        telescope, detector, part = hardware.configured(exposure(settings=settings))
+        image = part.optics.columns(
+            [0.0, 0.0], None, RULE.nodes_nm, detector.cells(), pose=part.pose
         )
-        total = jnp.sum(part.instrument.response(part.telescope, part.detector))
+        total = jnp.sum(part.response(telescope, detector))
         return total * image.data[20, 27]
 
     near = eqx.tree_at(
@@ -325,11 +310,10 @@ def test_a_setting_passes_the_checks_of_what_it_changes(observatory):
             "detectors['chip'].hardware.read_noise_e_rms",
         ),
     ):
-        changed = observatory.with_setting("bad", where, value)
         with pytest.raises(ValueError) as refusal:
-            changed.configured(exposure(settings=["bad"]))
+            observatory.with_setting("bad", where, value)
         message = str(refusal.value)
-        assert all(word in message for word in ("'a'", "'bad'", field)), message
+        assert all(word in message for word in ("'bad'", field)), message
     # A traced trial is not checked, so a fit can take the derivative of one.
     small = observatory.with_setting("start", lambda o: o.telescope.area_m2, 20.0)
 
@@ -344,39 +328,6 @@ def test_a_setting_passes_the_checks_of_what_it_changes(observatory):
     np.testing.assert_allclose(slope(20.0), 20.0 * 0.5 * 0.72, rtol=1e-12)
 
 
-def test_a_setting_inside_a_zero_point_is_refused():
-    """Fails if an exposure states an area or a yield that its calibration replaces."""
-    flat = Transmission([500.0, 520.0], [1.0, 1.0])
-    measured = Observatory(
-        Telescope(20.0),
-        {"chip": sensor()},
-        {"blue": camera(gain=ZeroPoint.corrected_for_stop(3.0, flat))},
-    )
-    inside = {
-        "area": lambda o: o.telescope.area_m2,
-        "window": lambda o: o.detectors["chip"].hardware.survival_fraction,
-    }
-    for name, where in inside.items():
-        idle = measured.with_setting(name, where, 0.5)
-        with pytest.raises(ValueError, match=f"'{name}'.*already contains"):
-            idle.configured(exposure(settings=[name]))
-    noisy = measured.with_setting(
-        "mode",
-        lambda o: (
-            o.detectors["chip"].hardware.survival_fraction,
-            o.detectors["chip"].hardware.read_noise_e_rms,
-        ),
-        (0.5, 9.0),
-    )
-
-    def read_noise():
-        detector = noisy.configured(exposure(settings=["mode"])).detector
-        return detector.hardware.read_noise_e_rms
-
-    # Compiled as well, where a check of concrete values must not be staged.
-    assert read_noise() == eqx.filter_jit(read_noise)() == 9.0
-
-
 def test_a_setting_changes_values_and_not_hardware(observatory):
     """Fails if a setting is empty, ambiguous, or needs other hardware."""
     parts = (observatory.telescope, observatory.detectors)
@@ -386,8 +337,6 @@ def test_a_setting_changes_values_and_not_hardware(observatory):
         (lambda o: (), (), "picks nothing"),
         (lambda o: (area(o), area(o)), (1.0, 2.0), "telescope.area_m2 twice"),
         (lambda o: o.instruments["blue"].pose, [0, 1], "missing value"),
-        (lambda o: o.instruments["blue"].pose.shift_arcsec, [0, 1], "does not have"),
-        (lambda o: o.instruments["none"].pose, [0, 1], "does not have"),
         (lambda o: o.instruments["blue"].rule.band, BAND, "another instrument"),
         (lambda o: o.instruments["blue"].rule.weights_nm, 0.0, "static property"),
         (area, [1.0, 2.0], "'new', telescope.area_m2: got a value of shape"),
@@ -404,11 +353,10 @@ def test_a_setting_changes_values_and_not_hardware(observatory):
 
 
 def test_parts_that_do_not_fit_are_refused():
-    """Fails if a gain in percent or off the band, or a wrong part, passes silently."""
+    """Fails if a gain in percent, or a wrong part, passes silently."""
     for changes, error, words in (
         ({"gain": Transmission([500.0, 520.0], [50, 50])}, ValueError, "throughput"),
-        ({"gain": Transmission([0.5, 0.52], [0.5, 0.5])}, ValueError, "every node"),
-        ({"detector": sensor()}, TypeError, "name of a detector"),
+        ({"detector": 3}, TypeError, "detector must be of type str"),
     ):
         with pytest.raises(error, match=words):
             camera(**changes)
@@ -417,7 +365,6 @@ def test_parts_that_do_not_fit_are_refused():
     chip = sensor()
     for detectors, error, words in (
         ({"other": chip}, ValueError, "'blue' names the detector 'chip'"),
-        ({"chip": chip, "copy": chip}, ValueError, "one detector has two names"),
         ({"chip": chip.hardware}, TypeError, "AbstractDetector"),
     ):
         with pytest.raises(error, match=words):

@@ -30,8 +30,8 @@ def camera(low_nm, high_nm, detector, electrons_per_s_per_jy):
         ),
         detector=detector,
         rule=BandRule.from_band(Band(low_nm, high_nm), curve),
-        gain=ZeroPoint.through_stop(
-            electrons_per_s_per_jy, curve, fraction_passed=0.64
+        gain=ZeroPoint(
+            electrons_per_s_per_jy, curve, stop_fraction_at_calibration=0.64
         ),
         pose=Pose([0.0, 0.0]),  # where a calibration finds the detector
     )
