@@ -13,6 +13,7 @@ from chargedup import InterpixelCapacitance
 from chargedup.counting import CountingDetector
 from chargedup.integration import IntegratingDetector
 from hwoutils.constants import arcsec2rad
+from hwoutils.epoch import Epoch
 from hwoutils.status import (
     BLUR_LEFT_OUT,
     HEAD_ACCURACY,
@@ -899,6 +900,7 @@ def test_one_image_serves_other_dates_and_rolls(kind):
         diameter_lod=0.1,
         valid=jnp.zeros(2, bool),
         local_zodi=LeinertZodi(),
+        epoch=Epoch(2461140.5),
         ra_deg=80.0,
         dec_deg=35.0,
     )
