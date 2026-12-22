@@ -394,7 +394,8 @@ def source_response(
         planet: A planet of the scene. Its place and motion come from its orbit, and
             what a law of this sky holds of its light comes with them.
         offset_arcsec: In its place, position (east, north) from the star of a source
-            that stands still and that the sky does not have.
+            that stands still and that the sky does not have. The place of a planet of
+            the sky is refused: what is measured there would be a change of its light.
         wavefront: As for :func:`collect`.
 
     Returns:
@@ -410,6 +411,13 @@ def source_response(
     if planet is None:
         offset, moved = jnp.asarray(offset_arcsec), None
         held = jnp.zeros_like(seen.flux[0])
+        apart = jnp.hypot(*(seen.offset_arcsec[1:] - offset).T)
+        near = scene.valid & (apart < ready.detector.hardware.pixel_scale_arcsec)
+        if near.any():
+            raise ValueError(
+                f"planet {near.argmax()} of the scene is within a pixel of this place, "
+                "and a law of this sky holds its light: give planet, or take it out"
+            )
     else:
         if not 0 <= planet < scene.n_planets or not scene.valid[planet]:
             raise ValueError(f"the scene has no planet {planet}")
