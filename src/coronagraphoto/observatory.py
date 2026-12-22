@@ -31,6 +31,7 @@ from optixstuff.camera import AbstractCamera
 from optixstuff.light import BandRule, Pose
 from optixstuff.optics import AbstractOptics
 from optixstuff.spectral import Transmission
+from optixstuff.wavefront_error import WavefrontError
 from priorities import Process
 
 __all__ = ["Instrument", "Observatory", "Telescope", "ZeroPoint"]
@@ -61,6 +62,9 @@ class Telescope(eqx.Module):
             pointing of the exposure puts it: (x, y) on the detector's axes, shape (2,).
             It is one value for as long as the star is not placed again, so each
             placement is a setting, and a fit frees the value of that setting.
+        unknown: Errors of the wavefront that no mode names, by name, as spectra on the
+            entrance pupil. Instruments that name one of them see the same errors, in
+            every filter and at every command of a mirror, which is known.
     """
 
     area_m2: Array = eqx.field(converter=as_float_leaf)
@@ -68,10 +72,15 @@ class Telescope(eqx.Module):
     pointing_error_mas: Array = eqx.field(
         default=(0.0, 0.0), converter=as_float_leaf, kw_only=True
     )
+    unknown: dict[str, WavefrontError] = eqx.field(
+        default_factory=dict, converter=dict, kw_only=True
+    )
 
     def __check_init__(self):
         """Refuse an area that collects nothing, and parts of another kind."""
         _require_type("drift", self.drift, (Process, type(None)))
+        for name, one in self.unknown.items():
+            _require_type(f"unknown[{name!r}]", one, WavefrontError)
         if self.area_m2.shape != ():
             raise ValueError("area_m2 must be one number")
         require_range("area_m2", self.area_m2, 0.0, open_low=True)
@@ -182,6 +191,11 @@ class Instrument(eqx.Module):
             are close enough for a smooth spectrum, and a wider rule is refused. The
             observatory refuses a detector whose pixels have another size than the
             spectrograph wants, or that ends before the spectra do.
+        unknown: Names of the errors in ``Telescope.unknown`` that reach this
+            instrument. An error behind the telescope, such as that of a filter, has a
+            name of its own there that only this instrument lists, or its setting. An
+            empty tuple says that the optics are exact. None says nothing, and then what
+            depends on it refuses.
     """
 
     optics: AbstractOptics
@@ -190,6 +204,9 @@ class Instrument(eqx.Module):
     gain: Transmission | ZeroPoint
     pose: Pose | None = None
     camera: AbstractCamera | None = None
+    unknown: tuple[str, ...] | None = eqx.field(
+        default=None, static=True, converter=optional(tuple), kw_only=True
+    )
 
     def __check_init__(self):
         """Refuse parts of another kind, and parts that do not fit each other."""
@@ -276,6 +293,12 @@ class Observatory(eqx.Module):
                     f"the instrument {name!r} names the detector "
                     f"{instrument.detector!r}, and there are only "
                     f"{list(self.detectors)}"
+                )
+            missing = set(instrument.unknown or ()) - set(self.telescope.unknown)
+            if missing:
+                raise ValueError(
+                    f"the instrument {name!r} names the errors {sorted(missing)}, and "
+                    f"the telescope has {list(self.telescope.unknown)}"
                 )
             if instrument.camera is not None and is_concrete(instrument.camera):
                 # A window may cut spectra. It is the array that has to hold them.
