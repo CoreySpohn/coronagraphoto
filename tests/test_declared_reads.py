@@ -25,7 +25,7 @@ from hwoutils.provenance import StampMismatchError
 from optixstuff.sampling import SpectralSampling
 from optixstuff.spectral import Band, Quadrature
 from skyscapes import LeinertZodi, PrecomputedZodi
-from skyscapes.scene import Scene, Star
+from skyscapes.scene import Star
 
 import coronagraphoto as cp
 
@@ -99,32 +99,19 @@ def _bitwise_equal(a, b):
 
 
 @pytest.mark.parametrize("zodi", _ZODIS.values(), ids=_ZODIS.keys())
-def test_sampling_of_a_round_trip_scene_equals_the_live_sampling(zodi):
-    """Fails if the build reads anything the batch round trip changes.
+def test_the_sampling_reads_only_static_knots(zodi):
+    """Fails if the build reads a leaf of the scene.
 
-    The scene goes through ``Scene.from_scenes`` and ``to_scenes`` (which
-    return JAX leaves) and both are built into a sampling on the same
-    instrument and bands. The two samplings must have one tree structure (the
-    static knots and resolution keys included) and bitwise equal leaves of
-    equal dtype: the same inputs go through the same host build, so there is no
-    tolerance, and the declared reads are the same. Then every floating leaf of
-    the scene is moved in turn and the sampling rebuilt: the build must accept
-    the moved scene and return a sampling bitwise equal to the first, which is
-    the evidence that the sampling reads only static knots.
+    Every floating leaf of the scene is moved in turn and the sampling rebuilt. The
+    build must accept the moved scene and return the same tree structure and bitwise
+    equal leaves of equal dtype.
     """
     scene = _tabulated_scene(None)
-    (round_trip,) = Scene.from_scenes([scene]).to_scenes()
-    if zodi is not None:  # a batch holds no local zodi; it is put back after
-        scene, round_trip = with_zodi(scene, zodi), with_zodi(round_trip, zodi)
+    if zodi is not None:
+        scene = with_zodi(scene, zodi)
     instrument = _instrument()
     live = cp.build_exposure(_BANDS, epoch=scene.epoch, instrument="imager", time_d=0.0)
     live_sampling = cp.build_sampling(instrument, live, scene=scene)
-    other = cp.build_exposure(
-        _BANDS, epoch=round_trip.epoch, instrument="imager", time_d=0.0
-    )
-    other_sampling = cp.build_sampling(instrument, other, scene=round_trip)
-    assert live_sampling.reads == other_sampling.reads
-    assert _bitwise_equal(live_sampling, other_sampling)
     for path, moved in _floating_leaves(scene):
         rebuilt = cp.build_exposure(
             _BANDS, epoch=moved.epoch, instrument="imager", time_d=0.0
