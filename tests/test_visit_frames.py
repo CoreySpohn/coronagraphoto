@@ -111,6 +111,19 @@ def test_a_refused_score_changes_nothing():
     np.testing.assert_allclose(
         later.log_prob, both.log_prob - alone.log_prob, atol=1e-8
     )
+
+    # A trial with an impossible noise is refused too, and a fit can go on from there.
+    def trial(dark):
+        there = eqx.tree_at(
+            lambda o: o.detectors["array"].hardware.dark_current_e_per_pixel_s,
+            observatory,
+            dark,
+        )
+        scored, state = law(SKY, there, calm[:1], start).given(frames[:1])
+        return state.belief.mean.sum(), scored.log_prob
+
+    slope, score = jax.grad(trial, has_aux=True)(jnp.array(-5.0))
+    assert score == -jnp.inf and jnp.isfinite(slope)
     # A record that says so itself is not refused: time and the slew go on.
     empty = Frame("two", frames[1].data, REJECTED)
     scored, passed = law(SKY, observatory, FOUR[1:2], state).given([empty])
