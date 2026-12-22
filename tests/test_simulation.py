@@ -212,7 +212,10 @@ def _position_grad_setup(knots):
             Planet(
                 jnp.ones(2),
                 GridPhysicalModel(
-                    wave, jnp.array([0.0, 90.0, 180.0]), jnp.full((2, knots, 3), 1e-10)
+                    wave,
+                    jnp.array([0.0, 90.0, 180.0]),
+                    jnp.full((2, knots, 3), 1e-10),
+                    held="linear",
                 ),
             ),
         ),
@@ -691,7 +694,7 @@ def test_expected_integrates_declared_response_kink():
         path,
         jnp.full(2, 0.8),
     )
-    sky = PrecomputedZodi(jnp.array([500.0, 600.0]), jnp.full(2, 1e12))
+    sky = PrecomputedZodi(jnp.array([500.0, 600.0]), jnp.full(2, 1e12), held="linear")
     q = Quadrature.build((band,), system, path.select("imager"), sky, order=1)
     scene = with_zodi(system, sky)
     exposure, sampling = exposure_for(scene, q, observatory=path)
@@ -931,7 +934,7 @@ def test_pixels_beyond_the_tables_are_zero_and_unsupported():
 
     n, step = 24, 0.25
     path = make_path(n=n, step=step, detector_n=2 * n)
-    zodi = PrecomputedZodi(jnp.array([400.0, 700.0]), jnp.full(2, 1e12))
+    zodi = PrecomputedZodi(jnp.array([400.0, 700.0]), jnp.full(2, 1e12), held="linear")
     scene = with_zodi(make_system(), zodi)
     bands = (Band(500.0, 600.0),)
     exposure = cp.build_exposure(
@@ -1003,7 +1006,7 @@ def test_support_follows_the_deposit_read_on_a_coarse_detector(cells, detector_n
     import coronagraphoto as cp
 
     step = 0.25
-    zodi = PrecomputedZodi(jnp.array([400.0, 700.0]), jnp.full(2, 1e12))
+    zodi = PrecomputedZodi(jnp.array([400.0, 700.0]), jnp.full(2, 1e12), held="linear")
     scene = with_zodi(make_system(), zodi)
     renders = {}
     for n in (24, 48):

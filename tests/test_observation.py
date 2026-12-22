@@ -91,6 +91,7 @@ def system(axes=(1.0,), valid=None, dust=False):
         jnp.linspace(3200, 3400, 4),
         jnp.array([0.0, 90, 180]),
         jnp.full((count, 4, 3), 0.001),
+        held="linear",
     )
     return Scene.from_classical(
         FlatStar(100.0, 0.001),
@@ -106,7 +107,9 @@ def system(axes=(1.0,), valid=None, dust=False):
         M0_rad=0.0,
         valid=valid,
         disk=GradientDisk(jnp.array(1.0), jnp.array(0.0)) if dust else None,
-        local_zodi=PrecomputedZodi([3200, 3400], jnp.full(2, 5 / arcsec2rad**2))
+        local_zodi=PrecomputedZodi(
+            [3200, 3400], jnp.full(2, 5 / arcsec2rad**2), held="linear"
+        )
         if dust
         else None,
     )
@@ -185,7 +188,7 @@ def test_condense_after_spectral_losses():
     Its centroid sees 0.32 transmission. The band midpoint sees no line.
     """
     zodi = PrecomputedZodi(
-        [3300, 3302, 3304, 3310], jnp.array([0, 5, 0, 0]) / arcsec2rad**2
+        [3300, 3302, 3304, 3310], jnp.array([0, 5, 0, 0]) / arcsec2rad**2, held="linear"
     )
     sky = {"a": eqx.tree_at(lambda s: s.local_zodi, system(dust=True), zodi)}
     obs = eqx.tree_at(

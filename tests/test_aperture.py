@@ -789,6 +789,7 @@ def test_scene_route_is_a_vmap_of_the_read_and_feeds_the_calculator(plateau):
                     jnp.array([400.0, 500.0, 600.0, 700.0]),
                     jnp.array([0.0, 90.0, 180.0]),
                     jnp.full((2, 4, 3), 1e-10),
+                    held="linear",
                 ),
             ),
         ),
@@ -904,6 +905,7 @@ def test_thermal_record_and_scene_read(plateau):
                     jnp.array([400.0, 500.0, 600.0, 700.0]),
                     jnp.array([0.0, 90.0, 180.0]),
                     jnp.full((2, 4, 3), 1e-10),
+                    held="linear",
                 ),
             ),
         ),
@@ -1702,7 +1704,7 @@ def test_variable_star_constant_planet_flux(unit_response):
         wavelengths_nm=wave,
         times_d=jnp.array([0.0, 1.0]),
         flux_density_jy=photons_per_nm_per_m2_to_jy(flux, wave[:, None]),
-        interpolation_method="linear",
+        held="linear",
     )
     scene = make_system(
         star=star,
@@ -1746,7 +1748,7 @@ def test_planet_flux_and_contrast_node_axes(unit_response):
         flux_density_jy=photons_per_nm_per_m2_to_jy(
             jnp.array([1.0, 2.0, 4.0, 8.0]), wave
         )[:, None],
-        interpolation_method="linear",
+        held="linear",
     )
     scene = make_system(star=star, separation_arcsec=0.03)
     exposure, sampling = _build(
@@ -1814,7 +1816,7 @@ def two_band_record(unit_response):
         flux_density_jy=photons_per_nm_per_m2_to_jy(
             jnp.array([1.0, 2.0, 4.0, 8.0]), wave
         )[:, None],
-        interpolation_method="linear",
+        held="linear",
     )
     scene = make_system(star=star, separation_arcsec=0.03)
     exposure, sampling = _build(
