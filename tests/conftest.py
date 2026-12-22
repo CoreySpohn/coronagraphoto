@@ -523,7 +523,7 @@ def make_path(
 
 
 def worked_setup(*, n_wavelengths=1201):
-    """AB=5 flat F_nu, dense cubic photon interpolation, linear contrast.
+    """AB=5 flat F_nu as dense points, linear contrast.
 
     The coronagraph tables reach 12 lambda/D (n=96 at 0.25) so that the 7.2
     lambda/D detector half-width is supported at the 400 nm node, where the
