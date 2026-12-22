@@ -17,6 +17,7 @@ from conftest import (
 )
 from hwoutils.numerics import roundoff, sum_roundoff
 from optixstuff import (
+    OUT_OF_CALIBRATION_DOMAIN,
     Band,
     DeliveredVarianceDetector,
     EMCCDDetector,
@@ -443,10 +444,10 @@ def test_planet_source_support_selects_each_component(
     assert np.all((half_extents[1] < offsets) & (offsets < half_extents[0]))
     support = cp.planet_source_support(scene, path, exposure, sampling=sampling)
     np.testing.assert_array_equal(support[:, 0, 0], offsets <= half_extents)
-    # One missing lit source invalidates the trial even on a covered detector.
+    # A missing lit source is reported even on a covered detector.
     rates = cp.expected(scene, path, exposure, sampling=sampling)
     assert rates.supported.all()
-    assert rates.status != 0
+    assert rates.status == OUT_OF_CALIBRATION_DOMAIN
     assert not np.any(rates.planet[1])
 
     outside, outside_sampling = exposure_for(
@@ -1683,6 +1684,40 @@ def test_nonzero_pedestal_is_refused_even_when_traced(planned_observation):
         read(np.asarray(-0.25))
     words = jax.jit(jax.vmap(read))(np.array([-0.25, 0.0, 0.25]))
     np.testing.assert_array_equal(words != 0, [True, False, True])
+
+
+def test_an_outer_giant_is_refused_by_default_and_left_out_on_request(
+    planned_observation,
+):
+    """A planet beyond the table must not cost the planets the table covers.
+
+    Truth: the draw of the same scene with the giant's slot empty, same key. The
+    default gives NaN and no valid pixel; "allow" equals the truth bit for bit.
+    """
+    scene, hardware, exposure, _ = planned_observation
+    table = BoundedGaussianCoronagraph(n=16, bandpass=Band(500.0, 600.0))
+    hardware = with_instrument(hardware, coronagraph=table)
+    sampling = cp.build_sampling(
+        hardware, exposure, order=1, field_lod=0.0, scene=scene
+    )
+    planet = scene.planets[0]
+    giant = make_system(
+        separation_arcsec=np.array([0.02, 1.0]),
+        planet_groups=(planet, planet),
+        order=(0, 1),
+    )
+    alone = eqx.tree_at(lambda s: s.valid, giant, jax.numpy.array([True, False]))
+
+    def draw(sky, **policy):
+        key = jax.random.key(0)
+        return cp.observe(key, sky, hardware, exposure, sampling=sampling, **policy)
+
+    want, refused, allowed = draw(alone), draw(giant), draw(giant, unverified="allow")
+    assert want.valid.any()
+    assert not refused.valid.any()
+    assert np.isnan(refused.image.data).all()
+    np.testing.assert_array_equal(allowed.valid, want.valid)
+    np.testing.assert_array_equal(allowed.image.data, want.image.data)
 
 
 def test_observe_refuses_an_off_axis_exposure_before_any_other_check(

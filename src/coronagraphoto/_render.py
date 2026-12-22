@@ -19,6 +19,7 @@ from hwoutils.provenance import warn_unverified
 from optixstuff import (
     INFEASIBLE_RATE,
     NONFINITE,
+    OUT_OF_CALIBRATION_DOMAIN,
     Rates,
 )
 from optixstuff.coronagraph import (
@@ -234,7 +235,7 @@ def _node_rates(
         n_planets = node["planets"].shape[0]
         samples, valid = samples
         missing = jnp.any((node["planets"] > 0) & ~valid[:n_planets])
-        word = word | jnp.where(missing, INFEASIBLE_RATE, 0).astype(jnp.int32)
+        word = word | jnp.where(missing, OUT_OF_CALIBRATION_DOMAIN, 0).astype(jnp.int32)
         planet = gain * jnp.einsum("k,kyx->yx", node["planets"], samples[:n_planets])
         if node["field_sources"] is not None:
             field = gain * jnp.einsum(

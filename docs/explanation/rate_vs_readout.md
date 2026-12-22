@@ -187,7 +187,8 @@ The roll is `data.exposure.pointing.roll_deg`; the image grid does not carry it,
 sky to pixel is on the [image orientation](image_orientation) page. A simulated draw has no variance
 (`data.variance` is None) and no flags. A pixel is valid only when the render covers it and the
 trial status is admitted. If a lit planet lies outside the source table at any contributing node,
-the rates carry `INFEASIBLE_RATE` and the entire draw is invalid. The bands of `data.image` are the
+the rates carry `OUT_OF_CALIBRATION_DOMAIN` and the entire draw is NaN and invalid by default. Pass
+`unverified="allow"` to draw the sources the table covers, without the light of that planet. The bands of `data.image` are the
 commanded bands of the exposure. Use `data.sky_to_pixel(east, north, parity)`, with the detector parity of the instrument (-1 here), to locate a target-relative sky position.
 
 Individual sources are the fields of the record, and `.total()` is their sum. A scene with

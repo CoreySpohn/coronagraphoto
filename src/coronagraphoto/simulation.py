@@ -587,7 +587,9 @@ def photon_rates(
     host first with ``observer.require_covers(scene.epoch, time_d, ...)``.
 
     A nonzero electronic pedestal is refused (INFEASIBLE_RATE under a trace).
-    A lit planet outside the source domain at any real node sets INFEASIBLE_RATE.
+    A lit planet outside the source domain at any real node renders as no light
+    and sets OUT_OF_CALIBRATION_DOMAIN, an unverified bit: the other sources
+    keep their rates, and whoever applies a status policy decides.
     The coronagraph renders only what its data hold. ``supported`` of shape
     (W, ny, nx) is False at a detector pixel whose footprint, with the reach of
     each product's reconstruction, leaves any product the render reads at any
@@ -682,7 +684,9 @@ def expected(
     at the level of its reconstruction; the detector floors the total.
 
     A nonzero electronic pedestal is refused (INFEASIBLE_RATE under a trace).
-    A lit planet outside the source domain at any real node sets INFEASIBLE_RATE.
+    A lit planet outside the source domain at any real node renders as no light
+    and sets OUT_OF_CALIBRATION_DOMAIN, an unverified bit: the other sources
+    keep their rates, and whoever applies a status policy decides.
     ``supported`` of shape (W, ny, nx) is False where any node of the band
     reads beyond a product's data (see :func:`photon_rates`); the band-integrated
     planet, star leakage, local zodi and exozodi are zero there before the
@@ -764,6 +768,13 @@ def observe(
     A fatal bit is never admitted. Under ``unverified="allow"`` a word holding
     only unverified bits (``optixstuff.UNVERIFIED_BITS``) is drawn as usual
     and ``built_at`` records ``unverified="allow"``.
+
+    A lit planet beyond the coronagraph's source domain, such as an outer giant,
+    sets the unverified bit ``OUT_OF_CALIBRATION_DOMAIN``. By default the whole
+    image is therefore NaN and invalid. Pass ``unverified="allow"`` to draw every
+    source the coronagraph data cover, without the light of that planet;
+    :func:`planet_source_support` names it. Clearing its ``scene.valid`` slot
+    leaves it out of the scene instead.
 
     Args:
         key: JAX PRNG key for the detector noise draw.
