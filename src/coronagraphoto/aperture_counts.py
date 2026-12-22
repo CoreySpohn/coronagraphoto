@@ -11,6 +11,11 @@ circle on a few pixels and a read of that table::
     around = collect_background(ready)
     here = jax.vmap(lambda place: around.counts(table, place, left))(places)
 
+One image also serves the other dates and rolls of that star, see
+:meth:`Background.revisit`::
+
+    later = around.revisit(roll_deg, background(scene, rule, time_s))
+
 :func:`counts` does all of it for one planet of an exposure that is given by its names.
 """
 
@@ -33,12 +38,13 @@ from hwoutils.status import (
 )
 from jax import Array
 from jax.typing import ArrayLike
-from optixstuff import Pointing
+from optixstuff import FramePlan, Pointing
 from optixstuff.aperture_table import ApertureTable, IdealCircle
 from optixstuff.apertures import Circular
 from optixstuff.grids import PixelGrid
 from optixstuff.light import BandRule, Pose, Wavefront
-from skyscapes.light import sources
+from skyscapes.disk import AYOExozodi
+from skyscapes.light import background, sources
 from skyscapes.scene import Scene
 
 from coronagraphoto.exposure import Exposure, PreparedExposure, prepare
@@ -236,8 +242,13 @@ class Background(eqx.Module):
             of the light, shape (Q,).
         live_time_s: Time in which the exposure collects light.
         offset_arcsec: Where the planet of interest is, east and north of the star, or
-            None if it is not one of the scene.
+            None if it is not one of the scene or after :meth:`revisit`.
         flux: Its photons/s/m^2/nm at the nodes, shape (Q,), or None.
+        light: Electrons in the pixels, by ``BACKGROUND``, shape (5, y, x).
+        light_words: Status words of that light.
+        local_sky: Photons/s/m^2/nm/sr of the local sky at the nodes, shape (Q,).
+        round_dust: Whether the dust is known to look the same at every roll.
+        plan: The frames of the exposure.
         detector: The detector, for its pixels and how they leak into each other.
         pointing: Roll, and where the star lands.
         pose: Where the detector sits behind the optics, or None.
@@ -256,6 +267,80 @@ class Background(eqx.Module):
     pointing: Pointing
     pose: Pose | None
     rule: BandRule
+    light: Array
+    light_words: Array
+    local_sky: Array
+    plan: FramePlan
+    round_dust: bool = eqx.field(static=True)
+
+    def revisit(self, roll_deg: ArrayLike, local_sky: ArrayLike) -> "Background":
+        """Return the background of the same star at another date and roll.
+
+        It costs no image. Starlight, dark charge and reads stay with the telescope, so
+        a planet reads them at the pixels where the roll puts it. Dust that is round
+        about the star, and the even local sky, look the same at every roll, behind any
+        optics. Only the brightness of the local sky belongs to the date. Against an
+        image made at that roll and date, times to see a planet agree to 0.05 percent
+        behind three coronagraphs. What is left is the color of the local sky, which
+        changes a little with the date and is not followed.
+
+        It is taken as given that the star, the wavefront, the frames and the place of
+        the star on the mask are those of the image. Map it over dates::
+
+            later = around.revisit(roll_deg, background(scene, rule, time_s))
+            here = later.counts(table, place, subtraction)
+
+        Args:
+            roll_deg: Roll at that date, as in :class:`~optixstuff.Pointing`.
+            local_sky: Radiance of the local sky then at the nodes of the rule, from
+                :func:`skyscapes.light.background`, shape (Q,). The scene that was
+                imaged has to have a local sky for one to change.
+
+        Returns:
+            The background then. It knows no planet of interest: give its place to
+            :meth:`counts` and its flux to the answers, both of that date.
+
+        Raises:
+            RuntimeError: If the dust is not known to be round and the roll is another,
+                if the image holds other planets, which have moved since, or if a sky
+                appears where the image had none. Image those anew.
+        """
+        roll = as_float_leaf(roll_deg)
+        if not self.round_dust:
+            roll = eqx.error_if(
+                roll,
+                roll != self.pointing.roll_deg,
+                "the dust is not known to be round: image this roll",
+            )
+        # The electrons of the sky if the optics passed all of it, then and now.
+        before, now = (
+            jnp.sum(self.per_flux * value) for value in (self.local_sky, local_sky)
+        )
+        now = eqx.error_if(
+            now, (before == 0) & (now != 0), "the image has no local sky to scale"
+        )
+        factor = now / jnp.where(before == 0, 1.0, before)
+        light = eqx.error_if(
+            self.light,
+            jnp.any(self.light[BACKGROUND.index("planets")] != 0),
+            "the image holds other planets, which have moved: image this date",
+        )
+        light = light.at[BACKGROUND.index("local_sky")].multiply(factor)
+        parts, slopes, terms, words = _read_maps(
+            self.detector, self.plan, light, self.light_words
+        )
+        return replace(
+            self,
+            parts=parts,
+            slopes=slopes,
+            terms=terms,
+            words=words,
+            pointing=eqx.tree_at(lambda x: x.roll_deg, self.pointing, roll),
+            light=light,
+            local_sky=as_float_leaf(local_sky),
+            offset_arcsec=None,
+            flux=None,
+        )
 
     def counts(
         self,
@@ -366,20 +451,15 @@ def _collect_background(ready, planet, wavefront, time_bins) -> Background:
         ready = replace(ready, scene=eqx.tree_at(lambda s: s.valid, scene, rest))
     charge = collect(ready, wavefront, time_bins=time_bins).charge
     total = charge.weigh("component", jnp.ones(len(COMPONENTS)))
-    own = detector.status(total.data, plan)
-    # An aperture of one everywhere gives what each pixel adds to any sum.
-    ones = jnp.where(is_unknown(own), 0.0, 1.0)
-    _, slopes, _ = detector.pull_back(ones, total.data, plan)
-    whole = _leak_back(detector, _on_charge_grid(detector, ones, 0.0))
-    held = jnp.where(whole > 0, whole, 1.0)
-    slopes = jnp.where(whole > 0, slopes / jnp.stack((held, held**2)), 0.0)
     light = jnp.concatenate((charge.data, detector.dark_charge(plan)[None]))
+    parts, slopes, terms, words = _read_maps(detector, plan, light, total.status)
     response = instrument.response(ready.telescope, detector)
+    middle = (ready.start_s + ready.stop_s) / 2
     return Background(
-        slopes[:, None] * light,
+        parts,
         slopes,
-        _on_charge_grid(detector, detector.read_terms(total.data, plan), 0.0),
-        total.status | _on_charge_grid(detector, own, PIXEL_UNKNOWN),
+        terms,
+        words,
         response * rule.weights_nm * plan.live_time_s,
         plan.live_time_s,
         offset,
@@ -388,6 +468,30 @@ def _collect_background(ready, planet, wavefront, time_bins) -> Background:
         ready.pointing,
         instrument.pose,
         rule,
+        light,
+        total.status,
+        background(scene, rule, middle),
+        plan,
+        scene.disk is None or isinstance(scene.disk, AYOExozodi),
+    )
+
+
+@eqx.filter_jit
+def _read_maps(detector, plan, light, words):
+    """Make the maps of a background from the electrons of its parts."""
+    total = jnp.sum(light[: len(COMPONENTS)], axis=0)
+    own = detector.status(total, plan)
+    # An aperture of one everywhere gives what each pixel adds to any sum.
+    ones = jnp.where(is_unknown(own), 0.0, 1.0)
+    _, slopes, _ = detector.pull_back(ones, total, plan)
+    whole = _leak_back(detector, _on_charge_grid(detector, ones, 0.0))
+    held = jnp.where(whole > 0, whole, 1.0)
+    slopes = jnp.where(whole > 0, slopes / jnp.stack((held, held**2)), 0.0)
+    return (
+        slopes[:, None] * light,
+        slopes,
+        _on_charge_grid(detector, detector.read_terms(total, plan), 0.0),
+        words | _on_charge_grid(detector, own, PIXEL_UNKNOWN),
     )
 
 

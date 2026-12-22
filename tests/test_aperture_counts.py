@@ -20,6 +20,7 @@ from hwoutils.status import (
     SOURCE_LEFT_OUT,
     SOURCE_UNKNOWN,
     TOO_FAINT,
+    is_unknown,
 )
 from hwoutils.testing import ulps
 from jax.test_util import check_grads
@@ -38,10 +39,16 @@ from optixstuff.light import BandRule, Image, Pose
 from optixstuff.optics import AbstractOptics
 from optixstuff.spectral import Band, Transmission
 from optixstuff.toy_optics import ToyCoronagraph
-from skyscapes.disk import AYOExozodi
-from skyscapes.light import sources
+from skyscapes.disk import AYOExozodi, ExovistaDisk
+from skyscapes.light import background, sources
 from skyscapes.physical_model import GridPhysicalModel
-from skyscapes.scene import FlatStar, Planet, PrecomputedZodi, Scene
+from skyscapes.scene import (
+    FlatStar,
+    LeinertZodi,
+    Planet,
+    PrecomputedZodi,
+    Scene,
+)
 
 from coronagraphoto.aperture_counts import (
     Counts,
@@ -107,7 +114,9 @@ class Spot(AbstractOptics):
         return Image(data, words, grid, ("node",), "density", 1.7 / LOD)
 
 
-def scene(axes_AU=(0.36, 0.55), diameter_lod=0.13, valid=None, dust=3.0, star=3e6):
+def scene(
+    axes_AU=(0.36, 0.55), diameter_lod=0.13, valid=None, dust=3.0, star=3e6, **where
+):
     """Planets on tilted circles about a star at 10 pc, dust and local sky."""
     count, span = len(axes_AU), [450.0, 600.0]
     model = GridPhysicalModel(
@@ -129,7 +138,10 @@ def scene(axes_AU=(0.36, 0.55), diameter_lod=0.13, valid=None, dust=3.0, star=3e
         M0_rad=5.2,
         valid=valid,
         disk=AYOExozodi(dust, inner_radius_AU=0.1),
-        local_zodi=PrecomputedZodi(span, jnp.full(2, 0.3 / arcsec2rad**2)),
+        **{
+            "local_zodi": PrecomputedZodi(span, jnp.full(2, 0.3 / arcsec2rad**2)),
+            **where,
+        },
     )
 
 
@@ -695,3 +707,120 @@ def test_an_earth_twin_by_hand():
     # Another star without dust, for as long: the exozodi counts once.
     clean = replace(got, subtraction=replace(both, reference_system=jnp.array(0.0)))
     np.testing.assert_allclose(clean.exposure_time_s(flux, 7.0), 2.30e4, rtol=0.02)
+
+
+def seen_on(day, roll, sky, cam):
+    """An exposure as numbers on another day, at another roll."""
+    one = replace(visit(pointing=Pointing(roll)), start_s=day * 86400.0)
+    return prepare({"a": sky}, cam, one)
+
+
+@vv.case("aperture-sums", "code-verification")
+@pytest.mark.medium(reason="six images of a coronagraph on three detectors")
+@pytest.mark.parametrize("kind", ["plain", "coupled", "counting"])
+def test_one_image_serves_other_dates_and_rolls(kind):
+    """Fails if the sky keeps its old brightness, or a place or a count its old value.
+
+    The reference is an image made at each roll and date. The toy's mask varies along
+    one axis, so nothing behind it is round, and the local sky changes from one date to
+    the other by more than a factor of two. Its color changes a little too, which one
+    image cannot follow.
+    """
+    toy = ToyCoronagraph(BAND, 6.5, 12 * LOD, stop=0.75, order=36)
+    cam = camera(toy, CHIPS[kind]())
+    sky = scene(
+        diameter_lod=0.1,
+        valid=jnp.zeros(2, bool),
+        local_zodi=LeinertZodi(),
+        ra_deg=80.0,
+        dec_deg=35.0,
+    )
+    around = collect_background(seen_on(0.0, ROLL, sky, cam))
+    table = reduce_to_apertures(seen_on(0.0, ROLL, sky, cam), CIRCLE, lattice(count=4))
+    # The same light at places all over the array: it is not what is tested.
+    wide = PixelGrid.regular((4, 4), 8 * LOD, "arcsec", frame=FRAME)
+    wide = moved(table, wide)
+    turn = np.linspace(0.0, 2 * np.pi, 10, endpoint=False) + 0.3
+    at = jnp.asarray(np.linspace(1.0, 2.8, 10) * [np.cos(turn), np.sin(turn)]).T * LOD
+
+    @eqx.filter_jit
+    def read(made, offsets):
+        def one(x):
+            here = made.counts(wide, x, PERFECT)
+            return here, here.exposure_time_s(FLUX, 7.0)
+
+        return jax.vmap(one)(offsets)
+
+    factors = []
+    for day in (0.0, 100.0):
+        radiance = background(sky, RULE, day * 86400.0 + PLAN.live_time_s / 2)
+        for roll in (ROLL, ROLL + 37.0, ROLL + 160.0):
+            later = around.revisit(roll, radiance)
+            there = collect_background(seen_on(day, roll, sky, cam))
+            offsets = jax.vmap(
+                lambda p, roll=roll: jnp.stack(
+                    SkyOrientation(roll, -1).detector_to_sky(*p)
+                )
+            )(at)
+            (got, time), (want, truth) = read(later, offsets), read(there, offsets)
+            np.testing.assert_array_equal(got.status, want.status)
+            assert not np.any(is_unknown(want.status))
+            np.testing.assert_allclose(got.background, want.background, rtol=2e-3)
+            np.testing.assert_allclose(got.read, want.read, rtol=1e-11)
+            np.testing.assert_allclose(time, truth, rtol=1e-3)
+        factors.append(float(later.local_sky[0] / around.local_sky[0]))
+    assert abs(np.log(factors[1] / factors[0])) > np.log(2)
+
+
+def test_a_survey_maps_the_dates_of_one_image():
+    """Fails if a date needs a program of its own, or if mapping changes a number."""
+    sky = scene(valid=jnp.zeros(2, bool))
+    ready = ready_for(sky=sky)
+    around = collect_background(ready)
+    table = reduce_to_apertures(ready, CIRCLE, lattice())
+    rolls = jnp.array([ROLL, 50.0, 200.0])
+    skies = background(sky, RULE, 0.0) * jnp.array([1.0, 0.5, 3.0])[:, None]
+
+    def one(roll, radiance):
+        later = around.revisit(roll, radiance)
+        here = later.counts(table, to_sky(1.6 * LOD, 0.6 * LOD), PERFECT)
+        return here.exposure_time_s(FLUX, 7.0)
+
+    mapped = jax.jit(jax.vmap(one))(rolls, skies)
+    each = [one(r, s) for r, s in zip(rolls, skies, strict=True)]
+    np.testing.assert_allclose(mapped, each, rtol=1e-12)
+    first = around.counts(table, to_sky(1.6 * LOD, 0.6 * LOD), PERFECT)
+    np.testing.assert_allclose(
+        one(ROLL, skies[0]), first.exposure_time_s(FLUX, 7.0), rtol=1e-12
+    )
+
+
+def tilted_dust():
+    """A sheet of dust that is brighter east of the star than north of it."""
+    grid = PixelGrid.regular((9, 9), LOD, "arcsec", orientation=SkyOrientation(0.0, -1))
+    x, y = grid.coordinates()
+    cube = 1e-10 / (1 + (x / LOD) ** 2 / 9 + (y / LOD) ** 2)
+    return ExovistaDisk(grid, [450.0, 600.0], jnp.stack((cube, cube)))
+
+
+def test_what_one_image_cannot_serve_is_refused():
+    """Fails if tilted dust is turned, or a planet is left where it no longer is."""
+    alone = scene(valid=jnp.zeros(2, bool))
+    none = background(alone, RULE, 0.0)
+    tilted = eqx.tree_at(lambda s: s.disk, alone, tilted_dust())
+    around = collect_background(ready_for(sky=tilted))
+    assert around.revisit(ROLL, none).pointing.roll_deg == ROLL
+    with pytest.raises(RuntimeError, match="image this roll"):
+        around.revisit(ROLL + 1.0, none)
+
+    with pytest.raises(RuntimeError, match="other planets"):
+        collect_background(ready_for(), 0).revisit(ROLL, none)
+
+    dark = collect_background(
+        ready_for(sky=eqx.tree_at(lambda s: s.local_zodi, alone, None))
+    )
+    np.testing.assert_allclose(
+        dark.revisit(ROLL, 0 * none).parts, dark.parts, rtol=1e-12
+    )
+    with pytest.raises(RuntimeError, match="no local sky"):
+        dark.revisit(ROLL, none)
