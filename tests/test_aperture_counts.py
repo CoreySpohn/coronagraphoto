@@ -14,6 +14,7 @@ from chargedup.counting import CountingDetector
 from chargedup.integration import IntegratingDetector
 from hwoutils.constants import arcsec2rad
 from hwoutils.status import (
+    BLUR_LEFT_OUT,
     HEAD_ACCURACY,
     HIDDEN,
     PIXEL_UNKNOWN,
@@ -54,7 +55,6 @@ from coronagraphoto.aperture_counts import (
     Counts,
     Subtraction,
     collect_background,
-    counts,
     reduce_to_apertures,
 )
 from coronagraphoto.exposure import Exposure, prepare
@@ -71,7 +71,12 @@ PIXEL = LOD / 2
 CIRCLE = Circular(0.7)
 ROLL = 20.0
 PLAN = FramePlan(100.0, 36)
-PERFECT = Subtraction(star=0.0, basis="nothing is left, to test the photon noise")
+PERFECT = Subtraction(
+    star_residual=0.0,
+    rolls=1,
+    reference_share=0.0,
+    basis="nothing is left, to test the photon noise",
+)
 FLUX = jnp.array([3e-3, 2e-3])
 
 
@@ -237,7 +242,7 @@ def table():
 def moved(table, offsets):
     """The same light at the places of another lattice."""
     return ApertureTable(
-        offsets, table.nodes_nm, table.source, table.status, table.aperture
+        offsets, table.nodes_nm, table.throughput, table.status, table.aperture
     )
 
 
@@ -246,6 +251,8 @@ def whole_image(ready, place):
     """Sum the camera's image, and that of a planet, under a circle on all pixels.
 
     The detector pulls the weights of the circle back by itself, at all of the charge.
+    A reference has its own charge: a roll of this star shows no planet, and a reference
+    star no dust either.
     """
     instrument, detector, plan = ready.instrument, ready.detector, ready.plan
     center = place if instrument.pose is None else place + instrument.pose.shift_arcsec
@@ -262,11 +269,19 @@ def whole_image(ready, place):
     electrons = instrument.response(ready.telescope, detector) * plan.live_time_s
     charge = jnp.concatenate((charge, detector.dark_charge(plan)[None]))
     terms = detector.read_terms(charge[:-1].sum(0), plan)
+
+    def variance(*seen):
+        photo = sum(charge[i] for i in seen)
+        _, rows, reads = detector.pull_back(weights, photo, plan)
+        read = detector.read_terms(photo, plan)
+        return jnp.sum(rows[1] * (photo + charge[-1])) + jnp.sum(reads[1] * read[1])
+
     return (
         jnp.einsum("ryx,cyx->rc", on_charge, charge),
         gain * electrons * instrument.rule.weights_nm,
         jnp.sum(on_read * terms, axis=(1, 2)),
         jnp.max(jnp.where(on_charge[0] != 0, charge[:-1].sum(0), 0)) / plan.n_frames,
+        jnp.stack((variance(0, 2, 3), variance(0, 3))),
     )
 
 
@@ -288,10 +303,30 @@ def test_the_background_is_the_sum_of_the_image(kind):
         # The table does not reach all of them, and its light is not what is tested.
         reads = moved(table, lattice(x_lod - 0.1, y_lod - 0.1, count=4))
         got = around.counts(reads, to_sky(*place), PERFECT)
-        background, _, read, _ = whole_image(ready, place)
+        background, _, read, _, reference = whole_image(ready, place)
         assert got.status == 0
         np.testing.assert_allclose(got.background, background, rtol=1e-11)
         np.testing.assert_allclose(got.read, read, rtol=1e-11)
+        np.testing.assert_allclose(got.reference, reference, rtol=1e-11)
+
+
+@vv.case("aperture-sums", "code-verification")
+def test_a_circle_at_the_edge_of_a_coupled_array_loses_nothing():
+    """Fails if the charge weights beyond the array dilute the planet's response.
+
+    Even coupling moves no light in or out of a pixel's slope, so a full array with it
+    answers as one without, for a circle that reaches its last pixels.
+    """
+    table = reduce_to_apertures(ready_for(), CIRCLE, lattice(3.3, 0.8, count=4))
+    place = to_sky(3.4 * LOD, 0.9 * LOD)
+    got, want = (
+        collect_background(ready_for(camera(detector=detector))).counts(
+            table, place, PERFECT
+        )
+        for detector in (chip(ipc=LEAK), chip())
+    )
+    assert got.status == want.status == 0
+    np.testing.assert_allclose(got.response, want.response, rtol=1e-12)
 
 
 @vv.case("aperture-sums", "code-verification")
@@ -316,14 +351,14 @@ def test_a_table_gives_the_light_of_a_planet(kind):
     around, fullest = collect_background(ready), []
     for place in places(lattice(), 5):
         got = around.counts(table, to_sky(*place), PERFECT)
-        background, gain, read, most = whole_image(ready, place)
+        background, gain, read, most, _ = whole_image(ready, place)
         fullest.append(most)
         assert got.status == 0
-        np.testing.assert_allclose(got.gain[0], gain[0], rtol=5e-3)
-        np.testing.assert_allclose(got.gain[1], gain[1], rtol=2e-2)
-        exact = replace(got, background=background, gain=gain, read=read)
+        np.testing.assert_allclose(got.response[0], gain[0], rtol=5e-3)
+        np.testing.assert_allclose(got.response[1], gain[1], rtol=2e-2)
+        exact = replace(got, background=background, response=gain, read=read)
         np.testing.assert_allclose(
-            got.exposure_time_s(FLUX, 7.0), exact.exposure_time_s(FLUX, 7.0), rtol=5e-3
+            got.visit_time_s(FLUX, 7.0), exact.visit_time_s(FLUX, 7.0), rtol=5e-3
         )
     if kind == "counting":
         assert 0.1 < max(fullest) < 0.2 and min(fullest) < 0.02
@@ -350,53 +385,93 @@ def vortex():
 
 
 @vv.case("aperture-sums", "code-verification")
-@pytest.mark.medium(reason="20,000 coadds, drawn electron by electron in each pixel")
-@pytest.mark.parametrize("kind", ["plain", "coupled", "counting"])
-def test_the_variance_is_the_scatter_of_drawn_frames(kind):
+@pytest.mark.medium(reason="10,000 visits, drawn electron by electron in each pixel")
+@pytest.mark.parametrize(
+    "kind, rolls, share",
+    [
+        ("plain", 2, 0.0),
+        ("plain", 3, 0.0),
+        ("coupled", 1, 0.25),
+        ("plain", 1, 0.75),
+        ("counting", 2, 0.0),
+        ("counting", 1, 0.25),
+    ],
+)
+def test_the_variance_is_the_scatter_of_drawn_visits(kind, rolls, share):
     """Fails if a noise is missing, counted twice, or has the wrong power of time.
 
-    10,000 visits. Each has a frame with the planet and all the rest, and half that time
-    on a star without the system. The starlight of a visit is off by 15 percent, one
-    standard deviation. The detector draws each frame. The scatter of 10,000 draws is
-    known to 1.4 percent of the variance, one standard deviation, and four are allowed.
+    With rolls, the planet is at one place in each roll, and each other roll is read at
+    that place without it: the estimate sums each roll less the mean of the others.
+    With a reference star, the planet's frames are less the scaled frames of a star
+    without the system. The starlight of a visit is off by 15 percent, one standard
+    deviation. The scatter of 10,000 draws is known to 1.4 percent of the variance, one
+    standard deviation, and four are allowed.
     """
     # A count bends with the light, so its frames are short and all light is faint.
-    count = 3600 if kind == "counting" else 36
-    plan, half = (FramePlan(3600 / count, n) for n in (count, count // 2))
-    left = Subtraction(star=0.15, reference_share=1 / 3, basis="set by this test")
+    total = 3600 if kind == "counting" else 36
+    ours_n = total // rolls if rolls > 1 else round((1 - share) * total)
+    other_n = ours_n if rolls > 1 else total - ours_n
+    plan, ours_plan, other_plan = (
+        FramePlan(3600 / total, n) for n in (total, ours_n, other_n)
+    )
+    left = Subtraction(
+        star_residual=0.15,
+        rolls=rolls,
+        reference_share=share,
+        basis="set by this test",
+    )
     cam = camera(detector=CHIPS[kind]())
     system = scene()
     if kind == "counting":
         system = scene(star=1e5, diameter_lod=0.5)
     ready = ready_for(cam, system, plan=plan)
     detector, table = ready.detector, reduce_to_apertures(ready, CIRCLE, lattice())
-    got, flux = counts({"a": system}, cam, visit(plan=plan), 0, table, left)
-    signal, variance = got.moments(flux, got.live_time_s)
+    around = collect_background(ready, 0)
+    got = around.counts(table, around.offset_arcsec, left)
+    signal, variance = got.moments(around.flux, got.live_time_s)
 
-    at = sources(system, RULE, ready.start_s, ready.stop_s).offset_arcsec[1]
-    x, y = SkyOrientation(ROLL, -1).sky_to_detector(*at)
+    x, y = SkyOrientation(ROLL, -1).sky_to_detector(*around.offset_arcsec)
     grid = replace(detector.grid, frame=FRAME)
     weights = CIRCLE.weights_on(
         grid, jnp.stack(grid.unit_to_pixel(x, y)), wavelength_nm=525.0
     ).weights
+    # Star, planets, dust, sky in the whole visit.
     light = collect(ready).charge.data
+    seen = light[0] + light[3] + (light[2] if rolls > 1 else 0)
 
     def draw(key):
-        keys = jax.random.split(key, 3)
+        keys = jax.random.split(key, 1 + rolls * max(rolls, 2))
         star = light[0] * (1 + 0.15 * jax.random.normal(keys[0]))
-        ours = detector.draw(keys[1], star + light[1:].sum(0), plan)
-        reference = detector.draw(keys[2], (light[0] + light[3]) / 2, half)
-        return jnp.sum(weights * ours), jnp.sum(weights * reference)
+        every = (star + light[1:].sum(0)) * (ours_n / total)
+        frames = iter(keys[1:])
 
-    ours, reference = jax.lax.map(
+        def read(charge, plan):
+            return jnp.sum(weights * detector.draw(next(frames), charge, plan))
+
+        ours, estimate = 0.0, 0.0
+        for _ in range(rolls):
+            here = read(every, ours_plan)
+            others = [
+                read(seen * (other_n / total), other_plan)
+                for _ in range(max(rolls - 1, 1))
+            ]
+            scale = 1.0 if rolls > 1 else (1 - share) / share
+            estimate += here - scale * sum(others) / len(others)
+            ours += here
+        return ours, estimate
+
+    ours, estimate = jax.lax.map(
         draw, jax.random.split(jax.random.key(0), 10_000), batch_size=500
     )
-    scatter = np.var(ours - 2 * reference, ddof=1)
+    scatter = np.var(estimate, ddof=1)
     np.testing.assert_allclose(variance, scatter, rtol=4 * np.sqrt(2 / 1e4))
-    lasting = (0.15 * got.background[0, 0]) ** 2
-    assert 0.05 < lasting / variance < 0.9
+    lasting = (0.15 * (1 - share) * got.background[0, 0]) ** 2
+    assert 0.03 < lasting / variance < 0.9
     error = np.std(ours) / 100
-    expected = signal + got.background[0].sum() + got.read[0]
+    # A counter's false counts grow with the frames. The offset of an integrating
+    # array is in each drawn exposure once, so here once in each roll.
+    once = (1 - share) if kind == "counting" else rolls
+    expected = signal + (1 - share) * got.background[0].sum() + once * got.read[0]
     np.testing.assert_allclose(
         np.mean(ours), expected, rtol=0, atol=4 * error + 5e-3 * signal
     )
@@ -411,14 +486,14 @@ def test_the_planet_of_interest_is_no_background(table):
     sees both.
     """
     sky, others = scene(), scene(valid=jnp.array([False, True]))
-    got, flux = counts({"a": sky}, camera(), visit(), 0, table, PERFECT)
     named = collect_background(ready_for(sky=sky), 0)
-    at = named.offset_arcsec
+    at, flux = named.offset_arcsec, named.flux
+    got = named.counts(table, at, PERFECT)
     alone = collect_background(ready_for(sky=others)).counts(table, at, PERFECT)
     both = collect_background(ready_for(sky=sky)).counts(table, at, PERFECT)
     np.testing.assert_allclose(got.background, alone.background, rtol=1e-12)
     np.testing.assert_allclose(
-        both.background[:, 1] - got.background[:, 1], got.gain @ flux, rtol=5e-3
+        both.background[:, 1] - got.background[:, 1], got.response @ flux, rtol=5e-3
     )
     seen = sources(sky, RULE, 0.0, 3600.0)
     # Read by two compiled programs, which may round their last digits differently.
@@ -438,7 +513,7 @@ def test_a_place_that_cannot_be_counted_is_marked(table):
 
     def read(around, table, place):
         got = around.counts(table, to_sky(*place), PERFECT)
-        gain = jax.grad(lambda x: around.counts(table, x, PERFECT).gain.sum())
+        gain = jax.grad(lambda x: around.counts(table, x, PERFECT).response.sum())
         assert np.isfinite(got.background).all()
         assert np.isfinite(gain(to_sky(*place))).all()
         return got.status
@@ -465,6 +540,32 @@ def test_a_place_that_cannot_be_counted_is_marked(table):
     wide = ready_for(sky=scene((0.36, 20.0)))
     assert read(collect_background(wide), table, here) & SOURCE_UNKNOWN
     assert read(collect_background(wide, 1), table, here) == 0
+    # So full that more light lowers the variance of the counts.
+    full = collect_background(ready_for(counter, plan=FramePlan(1.0, 3600)))
+    assert read(full, table, here) == 0
+    packed = ready_for(counter, scene(star=3e6, dust=50.0), plan=FramePlan(2.0, 1800))
+    around = collect_background(packed)
+    got = around.counts(table, to_sky(*here), PERFECT)
+    # The planet's own light would lower the variance, so it adds none.
+    assert got.status == 0 and np.all(got.response[1] == 0)
+    assert got.visit_time_s(1e3 * FLUX, 7.0) > 0
+
+
+@vv.case("aperture-sums", "code-verification")
+def test_a_planet_that_moves_is_marked():
+    """Fails if a planet that crosses the circle is read as one that holds still.
+
+    In 4e4 s it moves by less than a tenth of lambda/D, in 7e5 s by 1.3.
+    """
+    sky = scene(axes_AU=(0.36,))
+    for frames, word in ((400, 0), (7000, BLUR_LEFT_OUT)):
+        ready = ready_for(sky=sky, plan=FramePlan(100.0, frames))
+        around = collect_background(ready, 0)
+        x, y = SkyOrientation(ROLL, -1).sky_to_detector(*around.offset_arcsec)
+        near = lattice(float(x) / LOD - 0.375, float(y) / LOD - 0.375)
+        table = reduce_to_apertures(ready, CIRCLE, near)
+        got = around.counts(table, around.offset_arcsec, PERFECT)
+        assert got.status == word and np.isfinite(got.visit_time_s(around.flux, 7.0))
 
 
 @vv.case("aperture-sums", "code-verification")
@@ -488,9 +589,11 @@ def by_hand(left=PERFECT, **changes):
     """Sums with round numbers: 100 electrons of planet per unit flux in 100 s."""
     parts = {
         "background": jnp.array([[50.0, 5.0, 200.0, 40.0, 5.0], [40.0, 4, 160, 32, 4]]),
-        "gain": jnp.array([[60.0, 40.0], [48.0, 32.0]]),
+        "response": jnp.array([[60.0, 40.0], [48.0, 32.0]]),
         "read": jnp.array([3.0, 80.0]),
-        "best_gain": jnp.array([[600.0, 400.0], [480.0, 320.0]]),
+        # Without the planets, and for a reference star without the disk too.
+        "reference": jnp.array([316.0, 156.0]),
+        "passed": jnp.array(0.1),
         "live_time_s": jnp.array(100.0),
         "status": jnp.array(0, jnp.int32),
     }
@@ -501,23 +604,40 @@ def by_hand(left=PERFECT, **changes):
 def test_the_time_agrees_with_the_older_calculator_and_solves_its_equation():
     """Fails if a term has another power of time than in ``optixstuff.exposure_time``.
 
-    A reference of half the visit that shows the whole system doubles each background,
-    as the factor of two there. A clean reference star adds no noise of a disk.
+    ``n`` rolls multiply each background by ``n / (n - 1)``. A reference star on a share
+    ``r`` of the visit multiplies it by ``1 / r`` in the time on the star, which is the
+    rest of the visit. Its disk is none, so here there is none.
     """
     flux = jnp.array([0.3, 0.2])
-    for star, disk, share in ((0.0, 0.0, 0.0), (0.02, 0.005, 0.5), (0.03, 0.0, 0.25)):
+    for star, disk, rolls, share in (
+        (0.0, 0.0, 1, 0.0),
+        (0.02, 0.005, 2, 0.0),
+        (0.02, 0.005, 3, 0.0),
+        (0.03, 0.0, 1, 0.25),
+        (0.02, 0.0, 1, 0.75),
+    ):
         left = Subtraction(
-            star=star,
-            disk=disk,
+            star_residual=star,
+            disk_residual=disk,
+            rolls=rolls,
             reference_share=share,
-            reference_system=1,
             basis="test",
         )
-        got = by_hand(left, status=jnp.array(SOURCE_LEFT_OUT, jnp.int32))
+        dust = 0.0 if share else 1.0
+        parts = jnp.array([[50.0, 0, 200, 40, 5], [40.0, 0, 160, 32, 4]])
+        parts = parts.at[:, 2].multiply(dust)
+        variance = jnp.sum(parts[1]) + 80.0
+        got = by_hand(
+            left,
+            background=parts,
+            reference=jnp.array([variance, variance]),
+            status=jnp.array(SOURCE_LEFT_OUT, jnp.int32),
+        )
+        factor = rolls / (rolls - 1) if rolls > 1 else (1 / share if share else 1.0)
 
         def rates(row, variance=None, got=got):
             star, planets, disk, sky, _ = got.background[row, :, None] / 100
-            own = (got.gain[row] @ flux)[None] / 100
+            own = (got.response[row] @ flux)[None] / 100
             return Rates(
                 (BAND,),
                 "electron",
@@ -542,16 +662,14 @@ def test_the_time_agrees_with_the_older_calculator_and_solves_its_equation():
             7.0,
             frame_time_s=50.0,
             post_processing=PostProcessing(
-                star, disk, background_variance_factor=1 / share if share else 1.0
+                star, disk, background_variance_factor=factor
             ),
         )
-        time = got.exposure_time_s(flux, 7.0)
-        np.testing.assert_allclose(time, older.time_s[0], rtol=float(ulps(64, 1.0)))
+        time = got.visit_time_s(flux, 7.0)
+        np.testing.assert_allclose(
+            time * (1 - share), older.time_s[0], rtol=float(ulps(64, 1.0))
+        )
         np.testing.assert_allclose(got.snr(flux, time), 7.0, rtol=float(ulps(64, 1.0)))
-    clean = replace(got, subtraction=replace(left, reference_system=jnp.array(0.0)))
-    _, less = clean.moments(flux, 100.0)
-    _, more = got.moments(flux, 100.0)
-    np.testing.assert_allclose(more - less, 3 * (160.0 + 4), rtol=1e-12)
 
 
 @vv.case("exposure-time", "code-verification")
@@ -559,28 +677,67 @@ def test_a_planet_that_is_not_seen_says_why():
     """Fails if two reasons share an answer, or an unknown place looks like a faint one.
 
     Starlight that stays is 5 electrons in 100 s. The planet gives 30, so its ratio ends
-    at 6. At the best place it gives 300.
+    at 6. Less than half of the best place's light passes, or all of it.
     """
-    left = Subtraction(star=0.1, basis="set by this test")
+    left = Subtraction(
+        star_residual=0.1, rolls=1, reference_share=0, basis="set by this test"
+    )
     got, flux = by_hand(left), jnp.array([0.3, 0.3])
-    reach = float(got.exposure_time_s(flux, 5.0))
+    open_place = by_hand(left, passed=jnp.array(0.9))
+    reach = float(got.visit_time_s(flux, 5.0))
     unknown = by_hand(left, status=jnp.array(SOURCE_UNKNOWN, jnp.int32))
     for sums, faintness, snr, longest_s, time, word in (
         (got, 1.0, 5.0, np.inf, reach, 0),
         (got, 1.0, 5.0, 0.9 * reach, reach, HIDDEN),
         (got, 1.0, 6.0, np.inf, np.inf, HIDDEN),
-        (got, 0.1, 6.0, np.inf, np.inf, TOO_FAINT),
-        (got, 0.0, 6.0, np.inf, np.inf, TOO_FAINT),
+        (open_place, 1.0, 6.0, np.inf, np.inf, TOO_FAINT),
+        (got, 0.0, 6.0, np.inf, np.inf, HIDDEN),
+        (open_place, 0.0, 6.0, np.inf, np.inf, TOO_FAINT),
         (unknown, 1.0, 5.0, np.inf, np.nan, SOURCE_UNKNOWN),
     ):
-        answer = sums.exposure_time_s(flux * faintness, snr)
+        answer = sums.visit_time_s(flux * faintness, snr)
         np.testing.assert_allclose(answer, time, rtol=1e-12)
         assert sums.reason(flux * faintness, snr, longest_s) == word
     assert got.snr(flux, 0.0) == 0 and got.snr(flux, 1e12) < 6
     assert np.isnan(unknown.snr(flux, 10.0))
-    assert np.isnan(got.exposure_time_s(flux * jnp.nan, 5.0))
+    for flux_of, snr in ((flux * jnp.nan, 5.0), (flux, jnp.nan), (flux, -7), (flux, 0)):
+        assert np.isnan(got.visit_time_s(flux_of, snr))
+    none = jnp.zeros((2, 5)), jnp.zeros(2)
+    quiet = by_hand(
+        background=none[0],
+        read=none[1],
+        response=jnp.array([[60.0, 40.0], [0, 0]]),
+    )
+    assert quiet.snr(flux, 100.0) == np.inf and quiet.snr(0 * flux, 100.0) == 0
     with pytest.raises(ValueError, match="basis"):
-        Subtraction(star=0.1, basis=" ")
+        Subtraction(star_residual=0.1, rolls=1, reference_share=0, basis=" ")
+    with pytest.raises(ValueError, match="with rolls"):
+        Subtraction(star_residual=0.1, rolls=2, reference_share=0.5, basis="two")
+    with pytest.raises(ValueError, match="whole number"):
+        Subtraction(star_residual=0.1, rolls=0, reference_share=0, basis="none")
+    with pytest.raises(TypeError, match="reference_share"):
+        Subtraction(star_residual=0.1, rolls=2, basis="which reference?")
+    with pytest.raises(TypeError, match="rolls"):
+        Subtraction(star_residual=0.1, reference_share=0.5, basis="which rolls?")
+
+
+@vv.case("exposure-time", "code-verification")
+@pytest.mark.medium(reason="a wide table of an ideal circle behind a high-order mask")
+def test_a_planet_behind_the_mask_is_hidden():
+    """Fails if a bright star near the mask turns a hidden planet into a faint one."""
+    sky = scene(valid=jnp.zeros(2, bool), diameter_lod=0.1)
+    optics = ToyCoronagraph(BAND, 6.5, 12 * LOD, stop=0.75, order=36)
+    ready = ready_for(camera(optics), sky)
+    wide = PixelGrid.regular((15, 15), 0.5 * LOD, "arcsec", frame=FRAME)
+    table = reduce_to_apertures(ready, IdealCircle(0.7), wide)
+    around = collect_background(ready)
+    left = Subtraction(
+        star_residual=0.02, rolls=1, reference_share=0, basis="set by this test"
+    )
+    for x, word in ((0.3, HIDDEN), (0.8, HIDDEN), (1.5, HIDDEN), (3.0, TOO_FAINT)):
+        got = around.counts(table, to_sky(x * LOD, 0.0), left)
+        assert got.reason(1e-4 * FLUX, 7.0, 1e4) == word
+        assert (got.passed < 0.5) == (word == HIDDEN)
 
 
 @vv.case("exposure-time", "code-verification")
@@ -589,7 +746,9 @@ def test_the_time_has_a_derivative_in_what_a_study_varies(table):
 
     Fails if an input is a fixed number of the program, or its slope is wrong.
     """
-    left = Subtraction(star=0.01, reference_share=0.3, basis="set by this test")
+    left = Subtraction(
+        star_residual=0.01, rolls=1, reference_share=0.3, basis="set by this test"
+    )
     here, base, cam = places(lattice())[0], scene(), camera()
 
     def log_time(p):
@@ -608,7 +767,7 @@ def test_the_time_has_a_derivative_in_what_a_study_varies(table):
         )
         around = collect_background(ready_for(observatory, sky))
         got = around.counts(table, to_sky(*(here * p[:2])), left)
-        return jnp.log(got.exposure_time_s(FLUX * p[8], 5.0))
+        return jnp.log(got.visit_time_s(FLUX * p[8], 5.0))
 
     p = jnp.ones(9)
     assert jnp.all(jnp.abs(jax.jit(jax.grad(log_time))(p)) > 1e-6)
@@ -629,7 +788,7 @@ def test_one_program_serves_a_survey(table):
         around = collect_background(ready)
 
         def one(at):
-            return around.counts(table, at, PERFECT).exposure_time_s(FLUX, 7.0)
+            return around.counts(table, at, PERFECT).visit_time_s(FLUX, 7.0)
 
         return jax.vmap(one)(at)
 
@@ -647,7 +806,7 @@ def test_an_earth_twin_by_hand():
 
     HIP 32439 at 500 nm as three calculators see it (Stark et al. 2025, Figs. 1 to 4,
     the AYO column), in electrons per second under a circle of 0.7 lambda/D without
-    pixels. A second image doubles the background, and a floor of 2.72e-6 electrons/s
+    pixels. A second roll doubles the background, and a floor of 2.72e-6 electrons/s
     stays. The disk is as bright everywhere as at the planet, as calculators take it.
     """
     lod, radius = 0.013105, 0.7 * 0.015867
@@ -690,7 +849,7 @@ def test_an_earth_twin_by_hand():
     sky = {"a": star}
     plan = FramePlan(3.79, 10_000)
     both = Subtraction(
-        star=2.72e-6 / 9.39e-5, reference_share=0.5, reference_system=1.0,
+        star_residual=2.72e-6 / 9.39e-5, rolls=2, reference_share=0,
         basis="noise floor of Stark et al. 2025, Table 2",
     )  # fmt: skip
     ready = prepare(sky, twin, visit(plan=plan))
@@ -705,10 +864,16 @@ def test_an_earth_twin_by_hand():
     np.testing.assert_allclose(rates[2], 1.876e-1, rtol=0.02)
     np.testing.assert_allclose(rates[3], 1.684e-2, rtol=0.02)
     np.testing.assert_allclose(rates[4], 3.376e-3, rtol=0.02)
-    np.testing.assert_allclose(got.exposure_time_s(flux, 7.0), 4.02e4, rtol=0.02)
-    # Another star without dust, for as long: the exozodi counts once.
-    clean = replace(got, subtraction=replace(both, reference_system=jnp.array(0.0)))
-    np.testing.assert_allclose(clean.exposure_time_s(flux, 7.0), 2.30e4, rtol=0.02)
+    np.testing.assert_allclose(got.visit_time_s(flux, 7.0), 4.02e4, rtol=0.02)
+    # A star without dust on half of the visit: 2.30e4 s on each of the two stars.
+    clean = Subtraction(
+        star_residual=both.star_residual,
+        rolls=1,
+        reference_share=0.5,
+        basis=both.basis,
+    )
+    time = replace(got, subtraction=clean).visit_time_s(flux, 7.0)
+    np.testing.assert_allclose(time, 4.60e4, rtol=0.02)
 
 
 def seen_on(day, roll, sky, cam):
@@ -749,7 +914,7 @@ def test_one_image_serves_other_dates_and_rolls(kind):
     def read(made, offsets):
         def one(x):
             here = made.counts(wide, x, PERFECT)
-            return here, here.exposure_time_s(FLUX, 7.0)
+            return here, here.visit_time_s(FLUX, 7.0)
 
         return jax.vmap(one)(offsets)
 
@@ -786,14 +951,14 @@ def test_a_survey_maps_the_dates_of_one_image():
     def one(roll, radiance):
         later = around.revisit(roll, radiance)
         here = later.counts(table, to_sky(1.6 * LOD, 0.6 * LOD), PERFECT)
-        return here.exposure_time_s(FLUX, 7.0)
+        return here.visit_time_s(FLUX, 7.0)
 
     mapped = jax.jit(jax.vmap(one))(rolls, skies)
     each = [one(r, s) for r, s in zip(rolls, skies, strict=True)]
     np.testing.assert_allclose(mapped, each, rtol=1e-12)
     first = around.counts(table, to_sky(1.6 * LOD, 0.6 * LOD), PERFECT)
     np.testing.assert_allclose(
-        one(ROLL, skies[0]), first.exposure_time_s(FLUX, 7.0), rtol=1e-12
+        one(ROLL, skies[0]), first.visit_time_s(FLUX, 7.0), rtol=1e-12
     )
 
 
