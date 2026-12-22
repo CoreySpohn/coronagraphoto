@@ -1,6 +1,5 @@
 """What a caller does with the law of a visit, and frames from the camera."""
 
-from collections.abc import Callable
 from dataclasses import replace
 
 import equinox as eqx
@@ -10,51 +9,76 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from chargedup.counting import CountingDetector
+from chargedup.readout import RampReadout
 from hwoutils.epoch import Epoch
 from hwoutils.status import NONFINITE, REJECTED
-from optixstuff import FramePlan, Pointing
 from optixstuff.light import Wavefront
-from priorities import GridNoise
+from priorities import Gaussian, GridNoise
 
 import coronagraphoto.visit as visit_module
-from coronagraphoto.exposure import Exposure, Frame, prepare
+from coronagraphoto.exposure import Frame, check_exposures, prepare
+from coronagraphoto.frames import simulate
 from coronagraphoto.observation import collect, read
-from coronagraphoto.visit import Shared, StarImage, law, settled, simulate
+from coronagraphoto.visit import Shared, StarImage, law, settled
 from tests.test_visit import FOUR, MODES, SHARED, SKY, frames_of, telescope, visit
 
 pytestmark = pytest.mark.float64_only(reason="log densities of thousands of electrons")
 
 
 @vv.case("joint-likelihood", "solution-verification")
-@pytest.mark.medium(reason="four laws of three exposures and of one")
+@pytest.mark.medium(reason="five laws of two exposures, and the peak of a posterior")
 def test_a_drift_found_far_away_is_expanded_again():
-    """Fails if a second expansion about what was found is no better, or adds data.
+    """Fails if the expansion about a found drift adds a slew twice, or lets it fade.
 
-    Two modes stand at 10.6 nm, together three standard deviations of the drift, in
-    frames without noise. The next frame is then predicted from what the first two have
-    found. Its error, over the noise of the pixels, falls to a quarter.
+    Noiseless frames after a gap of 5000 s, with memories of 1500 and 3000 s. Together
+    the two modes stand at three standard deviations of the drift, and a slew that is
+    known to add 10 nm comes between the exposures. The law is expanded about what it
+    found until that stays. This has to be the peak of the posterior with the camera
+    itself in place of the line: the slope there, over the width of the posterior, falls
+    from more than ten to less than one. The rest is light that the law averages over.
     """
     observatory = telescope(MODES, n=9, sigma_nm=5.0, order=28)
-    slow = eqx.tree_at(lambda o: o.telescope.drift.tau_s, observatory, jnp.full(2, 1e6))
-    calm = [replace(FOUR[0], identity=str(i), start_s=2e3 * i) for i in range(3)]
+    slew = Gaussian(("astigmatism",), [10.0], [[0.5]])
+    exposures = (
+        visit("one", 5000.0, 70),
+        visit("two", 6100.0, 110, slew_kick_nm=slew),
+    )
+    memory_s = np.array([1500.0, 3000.0])
+    after_s = np.array([[0.0], [1100.0]]) + np.linspace(0, 1000, 1001)
+    path = 10.6 * np.exp(-after_s[..., None] / memory_s)
+    path[1, :, 1] += 10 * np.exp(-(after_s[1] - 1100) / 3000)
 
-    def camera(exposure):
-        ready = prepare(SKY, slow, exposure)
-        charge = collect(ready, Wavefront(MODES, [10.6, 10.6])).charge
-        record = read(ready, charge.weigh("component", jnp.ones(4)))
-        return Frame(exposure.identity, record.data, 0)
+    def camera(exposure, nm):
+        ready = prepare(SKY, observatory, exposure)
+        return read(ready, collect(ready, Wavefront(MODES, nm)).charge).data
 
-    frames = [camera(exposure) for exposure in calm]
-    start = again = settled(SKY, slow)
-    misses = []
-    for _ in range(3):
-        _, found = law(SKY, slow, calm[:2], again).given(frames[:2])
-        ahead = law(SKY, slow, calm[2:], found).pixels
-        miss = (frames[2].data - ahead.center[0]) / jnp.sqrt(ahead.noise.variance[0])
-        misses.append(float(jnp.sqrt(jnp.sum(miss**2))))
-        again = start.expanded_about(found)
-        np.testing.assert_array_equal(again.belief.root, start.belief.root)
-    assert misses[0] > 0.5 and misses[2] < 0.3 * misses[0]
+    frames = [
+        Frame(e.identity, camera(e, nm), 0)
+        for e, nm in zip(exposures, path.mean(axis=1), strict=True)
+    ]
+    start, about = settled(SKY, observatory, clock_s=0.0), None
+    found, slopes = [], []
+    for _ in range(5):
+        joint = law(SKY, observatory, exposures, start, about=about)
+        about = joint.given(frames)[0].belief
+        prior = joint.belief.root[2:] @ joint.belief.root[2:].T
+        noise = joint.pixels.noise.variance
+
+        def misfit(nm, joint=joint, prior=prior, noise=noise):
+            total = 0.0
+            for i, exposure in enumerate(exposures):
+                miss = frames[i].data - camera(exposure, nm[2 * i : 2 * i + 2])
+                total += jnp.sum(miss**2 / noise[i])
+            away = nm - joint.belief.mean[2:]
+            return (total + away @ jnp.linalg.solve(prior, away)) / 2
+
+        found.append(np.asarray(about.mean[2:]))
+        slopes.append(jnp.linalg.norm(about.root[2:].T @ jax.grad(misfit)(found[-1])))
+    np.testing.assert_allclose(
+        joint.belief.mean[2:], [0, 0, 0, 30 * (1 - np.exp(-1 / 3))]
+    )
+    assert abs(found[4] - found[3]).max() < 1e-3
+    assert slopes[0] > 10 and slopes[4] < 1
 
 
 @vv.case("joint-likelihood", "code-verification")
@@ -94,17 +118,6 @@ def test_a_refused_score_changes_nothing():
     assert passed.belief.mean[4] > state.belief.mean[4]
 
 
-class OwnNoise(Exposure):
-    """An exposure whose ramps were cut in a way of their own."""
-
-    noise: Callable | None = None
-
-    def __init__(self, *names, noise=None, **parts):
-        """Add a noise to an exposure."""
-        super().__init__(*names, **parts)
-        self.noise = noise
-
-
 @vv.case("joint-likelihood", "code-verification")
 @pytest.mark.medium(reason="three laws, and 400 frames through the camera")
 def test_an_exposure_can_have_its_own_noise():
@@ -120,11 +133,7 @@ def test_an_exposure_can_have_its_own_noise():
         light = 2 * detector.charge_variance(charge, plan)
         return GridNoise(light[None], last[None])
 
-    second = dict(target="a", instrument="band", start_s=1100.0, plan=FramePlan(1e3, 1))
-    exposures = [
-        FOUR[0],
-        OwnNoise("own", pointing=Pointing(110.0), noise=cut, **second),
-    ]
+    exposures = [FOUR[0], visit("own", 1100.0, 110, noise=cut)]
     charge = jnp.arange(18.0).reshape(2, 3, 3) * 100
     noise = law(SKY, observatory, exposures, noise_charge=charge).pixels.noise
     wanted = (charge + 10) * jnp.array([1, 2])[:, None, None]
@@ -144,6 +153,55 @@ def test_an_exposure_can_have_its_own_noise():
     np.testing.assert_allclose(spread.mean(), 1, atol=4 * (2 / 400 / 9) ** 0.5)
 
 
+@vv.case("joint-likelihood", "code-verification")
+def test_a_star_image_is_in_the_units_of_the_record():
+    """Fails if an image adds more to a law than its charge adds to a record.
+
+    Two ramps of four groups report three quarters of what they collect.
+    """
+    observatory = telescope(n=3, readout=RampReadout(4))
+    chip = observatory.detectors["array"]
+    exposures = (FOUR[0], visit("two", 1100.0, 110, seconds=300.0))
+    joint = law(SKY, observatory, exposures, image=StarImage(("one", "two"), 4e-8))
+    for i, exposure in enumerate(exposures):
+        ready = prepare(SKY, observatory, exposure)
+        light = collect(ready).starlight_e * 4e-8
+        empty = jnp.zeros((3, 3))
+        adds = chip.read_out(empty + light, ready.plan) - chip.read_out(
+            empty, ready.plan
+        )
+        np.testing.assert_allclose(adds, 0.75 * light, rtol=1e-9)
+        np.testing.assert_allclose(joint.pixels.image[i], adds, rtol=1e-9)
+
+
+@vv.case("joint-likelihood", "code-verification")
+def test_one_rule_says_when_exposures_overlap():
+    """Fails if a law, a simulation and the check of a program disagree.
+
+    Starts that were rounded to 1 s may overlap by half of that, and nobody has to say
+    that the first exposure comes before the epoch.
+    """
+    observatory = telescope(n=3)
+    first = visit("a", -100.0, 70, start_rounded_to_s=1.0)
+
+    def accepted(second, call):
+        try:
+            call((first, second))
+        except (ValueError, RuntimeError) as error:
+            assert "'a'" in str(error)
+            return False
+        return True
+
+    for start_s, fine in ((899.7, True), (899.3, False)):
+        calls = (
+            lambda pair: check_exposures(SKY, observatory, pair),
+            lambda pair: law(SKY, observatory, pair, settled(SKY, observatory)),
+            lambda pair: simulate(SKY, observatory, pair, jax.random.key(0), windows=1),
+        )
+        second = visit("b", start_s, 110)
+        assert [accepted(second, call) for call in calls] == [fine] * 3
+
+
 def test_calls_that_make_no_sense_are_refused():
     """Fails if a wrong call gives a number."""
     observatory = telescope()
@@ -157,12 +215,18 @@ def test_calls_that_make_no_sense_are_refused():
     refused("replaces", state=settled(SKY, observatory, [pointing]))
     twice = [SHARED[1], replace(SHARED[1], name="again")]
     refused("shared twice", state=settled(SKY, observatory, twice))
+    flux = SHARED[0].where(SKY, observatory)
+    alias = eqx.tree_at(lambda s: s["reference"].planets[0].flux_scale, SKY, flux)
+    with pytest.raises(ValueError, match="two places"):
+        law(alias, observatory, FOUR, start)
+    star = Shared("star", lambda sky, _: sky["a"].star.flux_scale, 1.0)
+    imaginary = eqx.tree_at(lambda s: s["a"].star.flux_scale, SKY, jnp.array(1j))
+    with pytest.raises(TypeError, match="real numbers"):
+        settled(imaginary, observatory, [star])
     width = Shared("width", lambda _, o: o.telescope.drift.sigma, 1.0)
     refused("free value", state=settled(SKY, observatory, [width]))
-    refused("before the light", exposures=FOUR[::-1])
+    refused("starts before", exposures=FOUR[::-1])
     refused("different identities", exposures=(FOUR[0], FOUR[0]))
-    two = [StarImage(("one", "two"), 1e-9), StarImage(("three",), 1e-9)]
-    refused("one star image", images=two)
     chip = observatory.detectors["array"].hardware
     chip = eqx.tree_at(lambda h: h.read_noise_e_rms, chip, jnp.array(60.0))
     counter = CountingDetector(chip, em_gain=1000.0, threshold_e=300.0)
@@ -172,7 +236,7 @@ def test_calls_that_make_no_sense_are_refused():
     refused("counts time from", FOUR[:1], replace(start, epoch=other))
     joint = law(SKY, observatory, FOUR[:2], start)
     with pytest.raises(ValueError, match="one frame of each"):
-        joint.given(frames_of(joint.pixels.mean[:1], FOUR[:1]))
+        joint.given(frames_of(joint.pixels.center[:1], FOUR[:1]))
 
 
 @pytest.mark.medium(reason="two programs, and the check of twelve calls")
@@ -198,7 +262,7 @@ def test_a_new_visit_compiles_nothing(monkeypatch):
         target = ("a", "reference")[i % 2]
         one = visit(f"visit {i}", 5000.0 * i, 7 * i, target, seconds=100.0 + i)
         joint = law(SKY, observatory, [one], state)
-        _, state = joint.given([Frame(one.identity, joint.pixels.mean[0], 0)])
+        _, state = joint.given([Frame(one.identity, joint.pixels.center[0], 0)])
         counts.append(len(traces))
     assert counts == [1] + [2] * 11
     assert state.clock_s == 5000.0 * 11 + 111
@@ -233,17 +297,17 @@ def test_quoted_errors_are_the_scatter_of_real_frames():
     def read_flux(observatory, chosen, sd):
         """The weights of the best estimate of the flux, its error and the law."""
         some = [exposures[i] for i in chosen]
-        images = [StarImage([e.identity for e in some], sd)]
+        image = StarImage([e.identity for e in some], sd)
 
         def build(flux):
             one = eqx.tree_at(
                 lambda s: s.planets[0].flux_scale, SKY["a"], flux * jnp.ones(1)
             )
-            return law({**SKY, "a": one}, observatory, some, images=images)
+            return law({**SKY, "a": one}, observatory, some, image=image)
 
         joint = build(1.0)
-        _, planet = jax.jvp(lambda flux: build(flux).pixels.mean, (1.0,), (1.0,))
-        scored, _ = joint.given(frames_of(joint.pixels.mean, some))
+        _, planet = jax.jvp(lambda flux: build(flux).pixels.center, (1.0,), (1.0,))
+        scored, _ = joint.given(frames_of(joint.pixels.center, some))
         back = scored.solve(planet[..., None])[..., 0]
         information = jnp.vdot(planet, back)
         weights = jnp.zeros((3, 11, 11)).at[jnp.array(chosen)].set(back / information)
@@ -252,10 +316,8 @@ def test_quoted_errors_are_the_scatter_of_real_frames():
     @eqx.filter_jit
     def misses(observatory, sd, weights, mean, keys):
         def one(key):
-            images = [StarImage([e.identity for e in exposures], sd)]
-            frames = simulate(
-                SKY, observatory, exposures, key, images=images, windows=4
-            )
+            image = StarImage([e.identity for e in exposures], sd)
+            frames = simulate(SKY, observatory, exposures, key, image=image, windows=4)
             data = jnp.stack([frame.data for frame in frames])
             return jnp.einsum("ceyx,eyx->c", weights, data - mean)
 
@@ -266,7 +328,7 @@ def test_quoted_errors_are_the_scatter_of_real_frames():
     found = {name: read_flux(calm, places, sd) for name, places in chosen.items()}
     weights = jnp.stack([one[0] for one in found.values()])
     quoted = np.array([one[1] for one in found.values()])
-    mean = found["three"][2].mean
+    mean = found["three"][2].center
     drawn = np.asarray(misses(calm, jnp.array(sd), weights, mean, keys[:1000]))
     np.testing.assert_allclose(drawn.std(axis=0) / quoted, 1, atol=3 * 0.022)
     np.testing.assert_allclose(drawn.mean(axis=0) / quoted, 0, atol=4 / 1000**0.5)
@@ -281,5 +343,5 @@ def test_quoted_errors_are_the_scatter_of_real_frames():
 
     wild = telescope(MODES, n=11, sigma_nm=20.0, order=28)
     weights, error, pixels, _ = read_flux(wild, chosen["three"], 0.0)
-    drawn = misses(wild, jnp.zeros(()), weights[None], pixels.mean, keys[1000:])
+    drawn = misses(wild, jnp.zeros(()), weights[None], pixels.center, keys[1000:])
     assert drawn.std() > 1.5 * error

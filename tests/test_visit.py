@@ -66,14 +66,20 @@ class CoupledDetector(IntegratingDetector):
 
 
 def telescope(
-    modes=MODES[1:], n=5, sigma_nm=2.0, coupled=False, order=24, dark_e_per_s=0.01
+    modes=MODES[1:],
+    n=5,
+    sigma_nm=2.0,
+    coupled=False,
+    order=24,
+    dark_e_per_s=0.01,
+    **pixels,
 ):
     """A drifting telescope with 36 nm of static error behind a toy coronagraph."""
     optic = ToyCoronagraph(
         BAND, 6.5, 1.4, stop=0.6, order=order, wavefront_nm=[0.0, 20.0, 30.0]
     )
     noise = dict(dark_current_e_per_pixel_s=dark_e_per_s, read_noise_e_rms=2.0)
-    pixels = dict(pixel_scale_arcsec=0.05, qe=0.8, **noise)
+    pixels = dict(pixel_scale_arcsec=0.05, qe=0.8, **noise, **pixels)
     if coupled:
         ipc = InterpixelCapacitance([[0.0, 0.01, 0.0], [0.02, 0, 0.01], [0, 0.01, 0]])
         hardware = Hardware(shape=(n + 4, n + 4), ipc=ipc, **pixels)
@@ -183,7 +189,7 @@ def drift_by_hand(process, exposures):
     return parts
 
 
-def dense(observatory, exposures, images):
+def dense(observatory, exposures, image):
     """The joint normal law of all pixels, state and data, from the public camera."""
     process = observatory.telescope.drift
     parts = drift_by_hand(process, exposures)
@@ -238,7 +244,7 @@ def dense(observatory, exposures, images):
         )[0]
         electrons = np.asarray(charge).ravel() + 0.01 * float(exposure.plan.live_time_s)
         noise.append(coupling @ np.diag(electrons) @ coupling.T + 4 * np.eye(pixels))
-        sd = sum(float(i.sd) for i in images if exposure.identity in i.exposures)
+        sd = float(image.sd) if exposure.identity in image.exposures else 0.0
         light.append(float(star) * sd * coupling)
     covariance = rows @ unknown @ rows.T
     for e, one in enumerate(noise):
@@ -267,11 +273,9 @@ def test_the_law_is_a_dense_normal_law(coupled):
     With coupled pixels the law itself approximates, and states its error.
     """
     observatory = telescope(MODES, n=4 if coupled else 5, coupled=coupled)
-    images = (StarImage(("one", "two", "three"), 3e-9),)
-    mean, covariance, state, prior, cross = dense(observatory, FOUR, images)
-    joint = law(
-        SKY, observatory, FOUR, settled(SKY, observatory, SHARED), images=images
-    )
+    image = StarImage(("one", "two", "three"), 3e-9)
+    mean, covariance, state, prior, cross = dense(observatory, FOUR, image)
+    joint = law(SKY, observatory, FOUR, settled(SKY, observatory, SHARED), image=image)
     assert joint.pixels.belief.names[:6] == (*NAMES, *MODES)
     shape = joint.pixels.mean.shape
     np.testing.assert_allclose(joint.pixels.center.ravel(), mean, rtol=1e-9)
@@ -315,7 +319,7 @@ def test_parts_give_what_the_whole_gives():
     All eight ways to cut four exposures, and one more where three share a star image,
     which may only be cut before the last. Data drawn far from the prediction, with
     the drift known to have moved by three widths, would show an expansion that follows
-    the data.
+    the data. An expansion about what one score found is the same in every part too.
     """
     observatory = telescope()
     start = settled(SKY, observatory, SHARED)
@@ -323,13 +327,13 @@ def test_parts_give_what_the_whole_gives():
     moved = replace(start, belief=truth)
     drawn, _ = law(SKY, observatory, FOUR, moved).sample(jax.random.key(0))
     drawn = {frame.exposure: frame for frame in drawn}
-    images = (StarImage(("one", "two", "three"), 3e-9),)
+    image = StarImage(("one", "two", "three"), 3e-9)
 
-    def score(cuts, images=()):
+    def score(cuts, image=None, about=None):
         total, state, means = 0.0, start, []
         for i, j in itertools.pairwise((0, *cuts, 4)):
-            mine = images if i == 0 else ()
-            joint = law(SKY, observatory, FOUR[i:j], state, images=mine)
+            mine = image if i == 0 else None
+            joint = law(SKY, observatory, FOUR[i:j], state, image=mine, about=about)
             scored, state = joint.given([drawn[e.identity] for e in FOUR[i:j]])
             total += scored.log_prob
             means.append(joint.pixels.mean)
@@ -338,7 +342,7 @@ def test_parts_give_what_the_whole_gives():
 
     def compare(one, other):
         np.testing.assert_allclose(one[0], other[0], atol=1e-8, rtol=0)
-        np.testing.assert_allclose(one[1], other[1], rtol=1e-12)
+        np.testing.assert_allclose(one[1], other[1], atol=1e-10, rtol=0)
         assert one[2].clock_s == other[2].clock_s
         for a, b in ((one[2].belief.mean, other[2].belief.mean), (one[3], other[3])):
             np.testing.assert_allclose(a, b, atol=1e-9 * float(abs(b).max()), rtol=1e-8)
@@ -348,9 +352,14 @@ def test_parts_give_what_the_whole_gives():
     for count in (1, 2, 3):
         for cuts in itertools.combinations((1, 2, 3), count):
             compare(score(cuts), whole)
-    compare(score((3,), images), score((), images))
+    found, _ = law(SKY, observatory, FOUR, start).given(drawn.values())
+    again = score((), about=found.belief)
+    assert abs(again[1] - whole[1]).max() > 1
+    for cuts in ((2,), (1, 3)):
+        compare(score(cuts, about=found.belief), again)
+    compare(score((3,), image), score((), image))
     with pytest.raises(ValueError, match="scored together"):
-        score((2,), images)
+        score((2,), image)
 
 
 @vv.case("joint-likelihood", "code-verification")
@@ -364,7 +373,7 @@ def test_scores_of_the_law_follow_its_information():
     """
     exposures, observatory = FOUR[:2], telescope(n=3)
     start = np.array([1.0, 20.0, 2.0, 3000.0])
-    images = (StarImage(("one", "two"), 3e-9),)
+    image = StarImage(("one", "two"), 3e-9)
 
     def build(theta):
         planet, static, sigma, tau = theta
@@ -381,7 +390,7 @@ def test_scores_of_the_law_follow_its_information():
             observatory,
             (jnp.stack((0.0, static, 30.0)), sigma[None], tau[None]),
         )
-        return law(sky, o, exposures, settled(sky, o, SHARED[1:2]), images=images)
+        return law(sky, o, exposures, settled(sky, o, SHARED[1:2]), image=image)
 
     def draw(key):
         return jnp.stack(
@@ -399,7 +408,7 @@ def test_scores_of_the_law_follow_its_information():
         light = (pixels.image[:, None] * jnp.eye(9).reshape(9, 3, 3)).reshape(18, 9)
         noise = jnp.diag(pixels.noise.variance.ravel())
         covariance = noise + shared @ shared.T + light @ light.T
-        return (pixels.mean.ravel(), covariance), covariance
+        return (pixels.center.ravel(), covariance), covariance
 
     one = jnp.ones(4)
     (mean, change), covariance = jax.jacfwd(moments, has_aux=True)(one)
