@@ -4,6 +4,7 @@ The offset is a displacement of the finished image in detector pixels, so it
 does not turn with the roll and one value serves every product and node.
 """
 
+import chargedup as cu
 import equinox as eqx
 import ineedvalidation as vv
 import jax
@@ -338,7 +339,6 @@ def test_diffusion_broadens_the_integrated_planet_once(gaussian_observation):
     broadens both axes. The second moment grows by 0.16 pixel squared per axis
     up to finite stamp loss, so compare the entire truncated Gaussian instead.
     """
-    cu = pytest.importorskip("chargedup")
     coro = _ShiftableGaussian(Band(480, 720), True)
     scene, obs, event, _ = gaussian_observation(coro=coro)
     detector = cu.IntegratingDetector(
