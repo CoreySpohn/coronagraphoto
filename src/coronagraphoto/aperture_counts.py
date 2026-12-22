@@ -269,7 +269,8 @@ class Background(eqx.Module):
         from the table. A detector that counts photons takes it along the mean tangent
         of the pixels under the circle. At the edge of two masks that was right to 0.5
         percent up to 0.3 electrons in the fullest pixel and frame, and to 3 percent up
-        to 3 electrons.
+        to 3 electrons. The light of the planet itself is taken as faint: with ``x``
+        electrons in a pixel and frame its counts are about ``x / 3`` too many.
 
         Args:
             table: The light of a planet, from :func:`reduce_to_apertures` for the same

@@ -14,6 +14,7 @@ from chargedup.counting import CountingDetector
 from chargedup.integration import IntegratingDetector
 from hwoutils.constants import arcsec2rad
 from hwoutils.status import (
+    HEAD_ACCURACY,
     HIDDEN,
     PIXEL_UNKNOWN,
     SOURCE_LEFT_OUT,
@@ -71,7 +72,8 @@ class Spot(AbstractOptics):
     """A Gaussian spot that grows with wavelength, behind a mask with a closed form.
 
     A point at a distance r keeps a share ``1 - exp(-(r / hole)**4)`` of ``top``. The
-    star leaves a wide halo that grows with its area.
+    star leaves a wide halo that grows with its area. A source beyond 20 lambda/D has no
+    place, and nobody knows where its light goes.
     """
 
     support: None = None
@@ -99,10 +101,10 @@ class Spot(AbstractOptics):
             sigma = 4 * sigma
         distance = (x - at[0]) ** 2 + (y - at[1]) ** 2
         data = jnp.exp(-distance / (2 * sigma**2)) / (2 * jnp.pi * sigma**2 * LOD**2)
-        words = jnp.zeros(grid.shape, jnp.int32)
-        return Image(
-            self.top * passed * data, words, grid, ("node",), "density", 1.7 / LOD
-        )
+        placed = at @ at < 20**2
+        data = jnp.where(placed, self.top * passed * data, 0.0)
+        words = self.mark_source(placed, offset_arcsec, diameter_arcsec, grid, pose)
+        return Image(data, words, grid, ("node",), "density", 1.7 / LOD)
 
 
 def scene(axes_AU=(0.36, 0.55), diameter_lod=0.13, valid=None, dust=3.0, star=3e6):
@@ -408,6 +410,8 @@ def test_the_planet_of_interest_is_no_background(table):
     )
     seen = sources(sky, RULE, 0.0, 3600.0)
     np.testing.assert_array_equal(flux, seen.flux[1])
+    np.testing.assert_array_equal(at, seen.offset_arcsec[1])
+    assert got.status == both.status == 0
     for wrong in (2, -1):
         with pytest.raises(ValueError, match="no planet"):
             collect_background(ready_for(sky=sky), wrong)
@@ -430,13 +434,23 @@ def test_a_place_that_cannot_be_counted_is_marked(table):
     assert read(around, table, here * jnp.nan) & SOURCE_UNKNOWN
     # The array ends at 4.25 lambda/D, so a circle around 3.55 just fits.
     edge = moved(table, lattice(3.2, 0.6))
+    # A pixel beyond that feeds its neighbors is not recorded either.
+    leaky = collect_background(ready_for(camera(detector=CHIPS["coupled"]())))
     for x_lod, word in ((3.54, 0), (3.56, PIXEL_UNKNOWN)):
-        assert read(around, edge, jnp.array([x_lod, 0.9]) * LOD) == word
+        for one in (around, leaky):
+            assert read(one, edge, jnp.array([x_lod, 0.9]) * LOD) == word
     # A pixel that the detector does not know, under the circle and beside it.
     for column, word in ((12, PIXEL_UNKNOWN), (15, 0)):
         bad = around.words.at[10, column].set(PIXEL_UNKNOWN)
         spoiled = eqx.tree_at(lambda a: a.words, around, bad)
         assert read(spoiled, table, here) == word
+    counter = camera(detector=CHIPS["counting"]())
+    flooded = collect_background(ready_for(counter, scene(star=3e10)))
+    assert read(flooded, table, here) == HEAD_ACCURACY
+    # A giant without a place spoils every sum but its own.
+    wide = ready_for(sky=scene((0.36, 20.0)))
+    assert read(collect_background(wide), table, here) & SOURCE_UNKNOWN
+    assert read(collect_background(wide, 1), table, here) == 0
 
 
 @vv.case("aperture-sums", "code-verification")
