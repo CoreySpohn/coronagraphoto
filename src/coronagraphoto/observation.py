@@ -47,9 +47,9 @@ class Collected(eqx.Module):
             light pass. It is the size of a star image that exposures share.
         missing_e: The same for the sources of each component that the optics could not
             place, shape (4,). Their light is not in ``charge``, and near them a pixel
-            is unknown. The disk and the local sky have no sources, so theirs is 0. A
-            disk that goes on beyond the cells of the optics lacks light that nothing
-            here reports.
+            is unknown. The disk and the local sky have no sources, so theirs is 0.
+            Pixels that look beyond the cells of the optics get no light of a disk, and
+            carry ``SOURCE_LEFT_OUT``.
     """
 
     charge: Image
@@ -70,11 +70,15 @@ def _sum(function, inputs):
     return jax.lax.scan(step, zero, inputs)[0]
 
 
-def _mark_blur(image: Image, path_arcsec) -> Image:
-    """Mark light that moves too far within a time bin, in all pixels or one by one."""
-    far = path_arcsec * image.cutoff > LONGEST_PATH
-    words = image.status | jnp.where(far, BLUR_LEFT_OUT, 0).astype(jnp.int32)
+def _mark(image: Image, where, word) -> Image:
+    """Add a mark to an image, in all pixels or one by one."""
+    words = image.status | jnp.where(where, word, 0).astype(jnp.int32)
     return eqx.tree_at(lambda x: x.status, image, words)
+
+
+def _mark_blur(image: Image, path_arcsec) -> Image:
+    """Mark light that moves too far within a time bin."""
+    return _mark(image, path_arcsec * image.cutoff > LONGEST_PATH, BLUR_LEFT_OUT)
 
 
 @eqx.filter_jit
@@ -149,7 +153,8 @@ def collect(
         def at_node(node):
             nm, value = node
             image = optics.columns(offset, diameter, nm[None], *rest)
-            lost = jnp.any(image.status & SOURCE_LEFT_OUT)
+            # An image that ends inside the grid has a place, and marks its own end.
+            lost = jnp.all(image.status & SOURCE_LEFT_OUT)
             return image.weigh("node", value[None]), jnp.where(lost, value, 0)
 
         image, lost = _sum(at_node, (nodes_nm, values))
@@ -182,7 +187,8 @@ def collect(
             both = jax.tree.map(lambda *x: jnp.concatenate([y[1:] for y in x]), *slots)
             planets = _sum(draw, both)
         if scene.disk is not None:
-            wide = optics.cells(grid).padded(1)
+            cells = optics.cells(grid)
+            wide = cells.padded(1)
             seen = views if turns else views[:1]
             flux = [cell_flux(scene, rule, middle, wide, view) for view in seen]
             flux = sum(flux) / len(flux)
@@ -195,7 +201,16 @@ def collect(
             image = optics.apply(here - (beside - 4 * here) / 24, nodes_nm, *rest)
             x, y = grid.coordinates()
             arc = jnp.hypot(x - center[0], y - center[1]) * turn_rad
-            disk = _mark_blur(image, arc), dark[1]
+            if instrument.pose is not None:
+                x, y = (
+                    at - by
+                    for at, by in zip((x, y), instrument.pose.shift_arcsec, strict=True)
+                )
+            i, j = cells.unit_to_pixel(x, y)
+            beyond = (jnp.abs(i - (cells.shape[1] - 1) / 2) > cells.shape[1] / 2) | (
+                jnp.abs(j - (cells.shape[0] - 1) / 2) > cells.shape[0] / 2
+            )
+            disk = _mark(_mark_blur(image, arc), beyond, SOURCE_LEFT_OUT), dark[1]
         if scene.local_zodi is not None:
             light = electrons(background(scene, rule, middle))
             local_sky = optics.uniform(light, nodes_nm, *rest), dark[1]

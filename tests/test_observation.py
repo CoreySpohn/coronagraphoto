@@ -165,8 +165,9 @@ def test_hand_count():
         np.testing.assert_allclose(light.charge.data, wanted, rtol=rtol)
         np.testing.assert_allclose(record.data, truth.sum() + 3.26, rtol=rtol)
         np.testing.assert_allclose(light.starlight_e, 203200.0, rtol=rtol)
-        np.testing.assert_array_equal(light.charge.status, 0)
-        np.testing.assert_array_equal(record.status, 0)
+        # The one cell of this optic ends where the recorded pixels do.
+        assert not np.any(is_unknown(light.charge.status))
+        assert not np.any(is_unknown(record.status))
         np.testing.assert_array_equal(light.missing_e, 0)
     detector = obs.detectors["array"]
     variance = detector.variance(light.charge.data.sum(0), PLAN)
@@ -245,6 +246,36 @@ def test_missing_and_padded():
     assert is_unknown(rotated[0, 1, 15, 25])
     assert not is_unknown(rotated[0, 1, 25, 15])
     assert words[1, 1, 0, 0] == SOURCE_LEFT_OUT
+
+
+class Ending(Relay):
+    """An optic whose images of sources end within the field."""
+
+    def columns(self, *args, **options):
+        """Mark the samples far to the right, which no image reaches."""
+        image = super().columns(*args, **options)
+        x, _ = image.grid.coordinates()
+        words = image.status | jnp.where(x > 0.4, SOURCE_LEFT_OUT, 0)
+        return eqx.tree_at(lambda i: i.status, image, words)
+
+
+@vv.case("image-geometry", "code-verification")
+def test_light_beyond_the_reach_of_the_optics_is_marked():
+    """Fails if a planet counts as lost because its image ends, or dust ends in silence.
+
+    The field reaches 0.66 arcsec from the axis, the images of sources 0.4 to the right,
+    and the one cell of this optic 0.1. The detector spreads a mark over six neighbors.
+    """
+    optic = Ending(Support(0.03, 0.01, "uniform exterior test density"))
+    scene = {"a": system(dust=True)}
+    collected = expected(scene, camera(optic, shape=(21, 21)), visit())[1]
+    np.testing.assert_array_equal(collected.missing_e, 0)
+    planet, dust = np.asarray(collected.charge.status)[1:3]
+    assert planet[10, 2] == 0 and planet[10, 20] == SOURCE_LEFT_OUT
+    np.testing.assert_array_equal(dust[[0, 0, 20, 20], [0, 20, 0, 20]], SOURCE_LEFT_OUT)
+    whole = camera(ToyCoronagraph(BAND, 6.5, 1.4, stop=0.6, order=24), (9, 9), 0.04)
+    status = expected(scene, whole, visit(), nodes=1)[1].charge.status
+    np.testing.assert_array_equal(status[2], 0)
 
 
 @vv.case("image-readout", "code-verification")
@@ -457,8 +488,8 @@ def test_a_path_above_the_resolution_is_marked():
     turning = visit(Pointing(0.0, roll_stop_deg=np.degrees(2.0)))
     sky, obs = {"a": system(dust=True)}, camera(shape=(17, 17))
     status = expected(sky, obs, turning)[1].charge.status
-    assert status[2, 0, 0] == status[2, -1, -1] == BLUR_LEFT_OUT
-    assert status[2, 8, 8] == 0
+    assert status[2, 0, 0] & status[2, -1, -1] & BLUR_LEFT_OUT
+    assert not status[2, 8, 8] & BLUR_LEFT_OUT
     np.testing.assert_array_equal(status[np.array([0, 1, 3])], 0)
 
 
