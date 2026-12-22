@@ -77,6 +77,36 @@ def _mark_blur(image: Image, path_arcsec) -> Image:
     return eqx.tree_at(lambda x: x.status, image, words)
 
 
+def _two_places(pointing, sky, i=0, time_bins=1):
+    """Return two views within a time bin, where each source lands, and its path.
+
+    Light that is even along a path has the mean and the spread of two places: the
+    middle, plus and minus the path over the root of twelve.
+    """
+    moved = sky.ends_arcsec[:, 1] - sky.ends_arcsec[:, 0]
+    sides = -(12**-0.5), 12**-0.5
+    views = [pointing.at((i + 0.5 + side) / time_bins) for side in sides]
+
+    def land(view, side):
+        xy = sky.offset_arcsec + side * moved
+        return jnp.stack(view.detector_offsets_arcsec(*xy.T, parity=-1), axis=-1)
+
+    places = [land(view, side) for view, side in zip(views, sides, strict=True)]
+    return views, places, jnp.hypot(*moved.T)
+
+
+def _at_centers(dust):
+    """Turn light in cells, shape (Q, y, x), into light at their centers, less a rim.
+
+    A sum over points needs the light at their places. Its mean over a cell of width p
+    differs from it by p**2 / 24 times the curvature.
+    """
+    here = dust[:, 1:-1, 1:-1]
+    beside = dust[:, 1:-1, 2:] + dust[:, 1:-1, :-2]
+    beside = beside + dust[:, 2:, 1:-1] + dust[:, :-2, 1:-1]
+    return here - (beside - 4 * here) / 24
+
+
 @eqx.filter_jit
 def collect(
     ready: PreparedExposure,
@@ -162,18 +192,8 @@ def collect(
             for part in (0, 0.5, 1)
         )
         sky = sources(scene, rule, start, stop)
-        moved = sky.ends_arcsec[:, 1] - sky.ends_arcsec[:, 0]
-        path = jnp.hypot(*moved.T) + jnp.hypot(*sky.offset_arcsec.T) * turn_rad
-        # Light that is even along a path has the mean and the spread of two places: the
-        # middle, plus and minus the path over the root of twelve.
-        sides = -(12**-0.5), 12**-0.5
-        views = [ready.pointing.at((i + 0.5 + side) / time_bins) for side in sides]
-
-        def land(view, side):
-            xy = sky.offset_arcsec + side * moved
-            return jnp.stack(view.detector_offsets_arcsec(*xy.T, parity=-1), axis=-1)
-
-        places = [land(view, side) for view, side in zip(views, sides, strict=True)]
+        views, places, path = _two_places(ready.pointing, sky, i, time_bins)
+        path = path + jnp.hypot(*sky.offset_arcsec.T) * turn_rad
         counts, center = electrons(sky.flux), places[0][0]
         star = draw((True, center, sky.diameter_arcsec[0], counts[0], path[0]))
         planets = disk = local_sky = dark = jax.tree.map(jnp.zeros_like, star)
@@ -187,12 +207,7 @@ def collect(
             flux = [cell_flux(scene, rule, middle, wide, view) for view in seen]
             flux = sum(flux) / len(flux)
             dust = jnp.moveaxis(electrons(jnp.moveaxis(flux, 0, -1)), -1, 0)
-            # A sum over points needs the light at their places. Its mean over a cell
-            # of width p differs from it by p**2 / 24 times the curvature.
-            here = dust[:, 1:-1, 1:-1]
-            beside = dust[:, 1:-1, 2:] + dust[:, 1:-1, :-2]
-            beside = beside + dust[:, 2:, 1:-1] + dust[:, :-2, 1:-1]
-            image = optics.apply(here - (beside - 4 * here) / 24, nodes_nm, *rest)
+            image = optics.apply(_at_centers(dust), nodes_nm, *rest)
             x, y = grid.coordinates()
             arc = jnp.hypot(x - center[0], y - center[1]) * turn_rad
             disk = _mark_blur(image, arc), dark[1]
