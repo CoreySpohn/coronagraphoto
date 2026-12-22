@@ -17,6 +17,7 @@ each pin is deleted once its release is published.
 | Build | hatchling | 1.26.3 |
 | Build | hatch-fancy-pypi-readme | 24.1.0 |
 | Build | hatch-vcs | 0.4.0 |
+| Runtime | chargedup | 0.1.0 |
 | Runtime | equinox | 0.13.2 |
 | Runtime | jax | 0.8.1 |
 | Runtime | jaxtyping | 0.3.3 |
@@ -24,6 +25,7 @@ each pin is deleted once its release is published.
 | Runtime | hwoutils | 4.0.0 |
 | Runtime | optixstuff | 8.0.0 |
 | Runtime | orbix | 7.0.0 |
+| Runtime | priorities | 0.3.0 |
 | Runtime | skyscapes | 7.0.0 |
 | Dev | pre-commit | 3.5.0 |
 | Docs | sphinx | 7.2.6 |

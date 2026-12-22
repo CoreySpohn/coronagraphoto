@@ -17,6 +17,7 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Astronomy",
 ]
 dependencies = [
+  "chargedup>=0.1.0",
   "equinox>=0.13.3",
   "hwoutils[jax]>=4.0.0",
   "jax>=0.12.1",
@@ -24,6 +25,7 @@ dependencies = [
   "numpy>=2.2",
   "optixstuff>=8.0.0",
   "orbix>=7.0.0",
+  "priorities>=0.3.0",
   "skyscapes>=7.0.0",
 ]
 [project.optional-dependencies]
@@ -40,7 +42,6 @@ docs = [
   "hwostyle>=1.4.0",
 ]
 test = [
-  "chargedup>=0.1.0",
   "astropy>=6.0.0",
   "jaxedith>=5.0.0",
   "ineedvalidation>=1.1.0",
