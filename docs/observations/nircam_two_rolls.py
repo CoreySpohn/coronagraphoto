@@ -66,10 +66,12 @@ for placement in ("calibration", "roll 1", "roll 2"):
 
 epoch = Epoch(2460252.5, scale="tdb")  # 2023-11-04
 sky = {
-    "calibration star": lone_star(4e4, dist_pc=30.0, epoch=epoch),
+    "bright star": lone_star(4e4, dist_pc=30.0, epoch=epoch),
     "science star": lone_star(3e4, dist_pc=100.0, epoch=epoch),
 }
 
+# Moving to a star shakes the telescope by an amount that nobody knows.
+kick_nm = Gaussian(names=["tip"], mean=[0.0], root=[[3.0]])
 exposures = [
     Exposure(
         f"{visit}, {name}",
@@ -79,36 +81,12 @@ exposures = [
         pointing=Pointing(roll_deg=roll_deg, offset_mas=[0.0, 0.0]),
         plan=FramePlan(frame_time_s=120.0, n_frames=20),  # 20 ramps
         settings=[f"placement for {visit}"],
-        # Moving to a star shakes the telescope by an amount that nobody knows.
-        slew_kick_nm=Gaussian(names=["tip"], mean=[0.0], root=[[3.0]])
-        if moved
-        else None,
+        slew_kick_nm=kick_nm if just_moved else None,
     )
-    for visit, target, roll_deg, name, start, moved in [
-        (
-            "calibration",
-            "calibration star",
-            71.0,
-            "F210M",
-            "2023-11-04T03:12:00Z",
-            True,
-        ),
-        (
-            "calibration",
-            "calibration star",
-            71.0,
-            "F335M",
-            "2023-11-04T03:12:00Z",
-            True,
-        ),
-        (
-            "calibration",
-            "calibration star",
-            71.0,
-            "F444W",
-            "2023-11-04T03:55:00Z",
-            False,
-        ),
+    for visit, target, roll_deg, name, start, just_moved in [
+        ("calibration", "bright star", 71.0, "F210M", "2023-11-04T03:12:00Z", True),
+        ("calibration", "bright star", 71.0, "F335M", "2023-11-04T03:12:00Z", True),
+        ("calibration", "bright star", 71.0, "F444W", "2023-11-04T03:55:00Z", False),
         ("roll 1", "science star", 71.0, "F210M", "2023-11-04T05:40:00Z", True),
         ("roll 1", "science star", 71.0, "F335M", "2023-11-04T05:40:00Z", True),
         ("roll 1", "science star", 71.0, "F444W", "2023-11-04T06:22:00Z", False),
