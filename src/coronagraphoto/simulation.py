@@ -685,10 +685,8 @@ def expected(
     such a pixel from a supported neighbour. ``static_supported`` is the same
     flag without the speckle field.
 
-    The electrons leave through ``SelectedInstrument.detector_frame``: an
-    installed pixel response and pixel records act on them, and the record is
-    tagged as the detector frame. ``Rates.status`` merges the speckle word as
-    in :func:`photon_rates`, the detector's yield and the frame's words.
+    ``SelectedInstrument.detector_frame`` tags the electron rates.
+    ``Rates.status`` combines the photon status with the detector yield status.
 
     Field sources and galaxies are placed as seen from ``observatory.observer``
     (see :func:`photon_rates`). The coverage check of the observer's trajectory

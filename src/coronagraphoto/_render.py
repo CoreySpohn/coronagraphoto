@@ -957,8 +957,7 @@ def _run(
     (the two are equal without a field). Its status word merges the speckle
     realization's words, a node outside every declared band (NONFINITE), and
     for electrons the detector's yield. Electron rates leave through
-    ``sel.detector_frame``, which applies any installed pixel records and pixel
-    response, merges their words and tags the record as the detector frame.
+    ``sel.detector_frame``, which tags the record as the detector frame.
     """
     pedestal = exposure.pedestal_e_per_s
     if is_concrete(pedestal) and np.any(np.asarray(pedestal) != 0):
