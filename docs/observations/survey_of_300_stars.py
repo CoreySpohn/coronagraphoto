@@ -10,7 +10,7 @@ from optixstuff.spectral import Transmission
 from optixstuff.toy_optics import ToyCoronagraph
 from stars import lone_star
 
-from coronagraphoto.exposure import Exposure, check_exposures, for_each_exposure
+from coronagraphoto.exposure import Exposure, check_exposures, prepare
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
 
 VISIBLE = Band(500.0, 550.0)
@@ -63,7 +63,9 @@ def starlight_e(visit):
     return rule.weights_nm @ (response * flux) * visit.plan.live_time_s
 
 
-electrons = for_each_exposure(starlight_e, sky, observatory, visits)
+electrons = {
+    visit.identity: starlight_e(prepare(sky, observatory, visit)) for visit in visits
+}
 
 print(observatory)
 print(visits[0], visits[299], sep="\n")

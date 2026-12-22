@@ -124,8 +124,8 @@ def test_rate_camera():
     sampling = cp.build_sampling(old, exp, scene=scene, order=2, field_lod=0.0)
     rates = cp.expected(scene, old, exp, sampling=sampling)
     assert jnp.all(rates.supported)
-    result = expected({"a": scene}, obs, visit(53.0))
-    light = result.collected.charge.data
+    image, collected = expected({"a": scene}, obs, visit(53.0))
+    light = collected.charge.data
     for i, name in enumerate(("star_leakage", "planet", "exozodi", "local_zodi")):
         truth = getattr(rates, name)[0] * 20
         assert truth.max() > 0
@@ -133,7 +133,7 @@ def test_rate_camera():
             light[i], truth, rtol=0, atol=2e-10 * float(truth.max())
         )
     mean, _ = detector.hardware.mean_and_variance(rates, PLAN)
-    np.testing.assert_allclose(result.image.data, mean[0] + 3, rtol=2e-10)
+    np.testing.assert_allclose(image.data, mean[0] + 3, rtol=2e-10)
 
 
 @vv.case("image-geometry", "code-verification")
@@ -155,7 +155,7 @@ def test_live_and_settings():
     sky = {"a": system(dust=True)}
 
     def render(name, roll):
-        return expected(sky, obs, visit(roll, settings=(name,))).collected.charge
+        return expected(sky, obs, visit(roll, settings=(name,)))[1].charge
 
     full, half = render("full", 30.0), render("half", 30.0)
     assert jnp.all(full.data.sum((1, 2)) > 0)
