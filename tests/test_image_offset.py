@@ -28,6 +28,7 @@ from optixstuff import AbstractSpeckleField, FramePlan, SpeckleRealization
 from optixstuff.grids import Image, Measure
 from optixstuff.spectral import Band, Quadrature
 from skyscapes import PrecomputedZodi
+from skyscapes.disk import AYOExozodi
 
 import coronagraphoto as cp
 from coronagraphoto import simulation
@@ -338,6 +339,8 @@ def test_diffusion_broadens_the_integrated_planet_once(gaussian_observation):
     At 540 nm the PSF width is 0.35 lambda/D. A diffusion sigma of 0.4 pixels
     broadens both axes. The second moment grows by 0.16 pixel squared per axis
     up to finite stamp loss, so compare the entire truncated Gaussian instead.
+    A disk is refused with and without a registration, compiled too, because its
+    scene render returns light already integrated over pixels.
     """
     coro = _ShiftableGaussian(Band(480, 720), True)
     scene, obs, event, _ = gaussian_observation(coro=coro)
@@ -362,3 +365,13 @@ def test_diffusion_broadens_the_integrated_planet_once(gaussian_observation):
     np.testing.assert_allclose(
         actual / actual.sum(), expected / expected.sum(), rtol=0, atol=1e-8
     )
+
+    dusty = make_system(smooth_planet=True, disk=AYOExozodi(level_zodis=3.0))
+    path = with_instrument(make_path(n=N, step=STEP_LOD, cube=True), detector=detector)
+    for hardware in (path, with_registration(path, [4.0, 0.0])):
+        event, sampling = exposure_for(
+            dusty, Quadrature.monochromatic(550.0), observatory=hardware
+        )
+        for read in (cp.expected, eqx.filter_jit(cp.photon_rates)):
+            with pytest.raises(NotImplementedError, match=r"diffusion.*disk"):
+                read(dusty, hardware, event, sampling=sampling)

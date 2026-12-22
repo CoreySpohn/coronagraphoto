@@ -25,7 +25,6 @@ from optixstuff.coronagraph import (
     AbstractImagingCoronagraph,
     AbstractSceneCoronagraph,
     MultiBandCoronagraph,
-    on_grid,
 )
 from optixstuff.grids import (
     SkyOrientation,
@@ -286,10 +285,6 @@ def _node_rates(
             if defer_scenes:
                 deferred[name] = replace(cells, data=gain * cells.data)
                 return zero
-            if getattr(sel.detector, "response", None) is not None:
-                # Scene operators may implement only an unshifted native read.
-                image = coro.render_scene(cells, wavelength_nm, grid=native).image
-                return gain * on_grid(image, pixels, **shift).data
             rendered = coro.render_scene(cells, wavelength_nm, grid=pixels, **shift)
             return gain * rendered.image.data
 
@@ -682,6 +677,14 @@ def _render(scene, sel, *args, **kwargs):
     response = getattr(sel.detector, "response", None)
     if response is None:
         return render()
+    if scene.disk is not None or scene.field_galaxies is not None:
+        # The scene render returns light already integrated over pixels. Reading
+        # that image at displaced pixels would integrate it a second time.
+        raise NotImplementedError(
+            "charge diffusion cannot be applied to a disk or resolved field "
+            "galaxies yet: the scene render takes no image shift; remove them "
+            "from the scene or use a detector with response=None"
+        )
     offsets, weights = response.displacements(sel.detector.pixel_pitch_um)
     # Diffusion commutes with pixel integration. Query the optics for each
     # displaced box, including light beyond the edge of the detector.
@@ -775,7 +778,6 @@ def _render_at_shift(
     fold = (
         kind == "electrons"
         and coro.band_averaged
-        and diffusion_xy is None
         and (scene.disk is not None or galaxy_centres is not None)
         and all(models[owner].scene_operator_achromatic for owner in set(owners))
     )

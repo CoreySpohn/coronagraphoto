@@ -600,7 +600,8 @@ def photon_rates(
 
     With charge diffusion installed, the detector averages the displaced
     optical pixel integrals with a ten-point Gaussian rule per axis. Every
-    displacement must be covered for a pixel to be supported.
+    displacement must be covered for a pixel to be supported. A disk or
+    resolved field galaxies with charge diffusion raise NotImplementedError.
 
     A hardware image offset shifts the star, planets, field point sources,
     speckle and local zodi together. The extended renders do not take a shift
