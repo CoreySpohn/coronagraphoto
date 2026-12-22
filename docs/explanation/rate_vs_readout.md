@@ -213,9 +213,8 @@ scale, following the count-rate recipe of Stark and Krist (2019), "Standardized 
 Input into Yield Calculations".
 
 The speckle field is hardware with its own epoch. The render states the exposure time on the field's own epoch
-and converts it with the field's `elapsed_s(time_d)`; under x32 a float32 time that must be moved between
-epochs, or a field with a nonzero `epoch_d`, is refused, and the ways out are to enable x64, to build the
-exposure on the field's epoch, or to anchor the field at zero.
+and converts it with the field's `elapsed_s(time_d)`. Use float64 times for epoch changes.
+For a float32 time, restate the original host date on the field's epoch before rendering.
 
 ### Spectral and spatial sampling
 
@@ -257,7 +256,7 @@ and discretization must be included in an image's numerical error budget.
 ### Precision
 
 For an AB magnitude 5 star and a planet at 0.05 arcsec on a 48 × 48 detector
-at zero roll (1600 nodes over 500-600 nm), the float32 `expected` image agreed
+at zero roll (1600 nodes over 500-600 nm), the `expected` image for float32 inputs agreed
 with float64 to 1.46 × 10⁻⁶ of the float64 image peak at the worst pixel
 and the detector-summed planet electron rate agreed to 5.11 × 10⁻⁷ of its
-float64 value, so use float64 when you need finer agreement.
+float64 value.

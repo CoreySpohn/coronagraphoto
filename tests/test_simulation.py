@@ -184,11 +184,10 @@ def test_streaming_jit_and_gradient(precision):
         )
         return render(varied).planet.sum()
 
-    if precision == np.float64:
-        h = 1e-4
-        np.testing.assert_allclose(
-            jax.grad(total)(1.0), (total(1 + h) - total(1 - h)) / (2 * h), rtol=1e-9
-        )
+    h = 1e-4
+    np.testing.assert_allclose(
+        jax.grad(total)(1.0), (total(1 + h) - total(1 - h)) / (2 * h), rtol=1e-9
+    )
 
 
 def _position_grad_setup(knots):
@@ -1615,7 +1614,6 @@ def test_aperture_record_requires_one_start_time(planned_observation):
         pytest.param(
             EMCCDDetector,
             "counted frame",
-            marks=pytest.mark.float64_only(reason="EMCCD probabilities and binding"),
         ),
     ],
 )

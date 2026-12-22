@@ -352,7 +352,6 @@ def _mean_draw(self, key, rates, plan):
     return self.mean_and_variance(rates, plan)[0]
 
 
-@pytest.mark.float64_only(reason="float32 traces and float64 reference in one process")
 @pytest.mark.medium(reason="paired scene and detector compilation across entry points")
 @pytest.mark.parametrize(
     "entry",
@@ -407,7 +406,6 @@ def test_render_precision_closed(render_problem, entry, monkeypatch, request):
     assert_precision_closed(eqx.filter_jit(read), *canonical(args, precision="float32"))
 
 
-@pytest.mark.float64_only(reason="wide scene and narrow render in one process")
 @pytest.mark.parametrize(
     "entry",
     [
@@ -479,7 +477,6 @@ def test_wide_scene_narrow_render(render_problem, entry):
         assert mixed.exozodi.max() > 0
 
 
-@pytest.mark.float64_only(reason="trace the instrument side of a wide scene read")
 def test_wide_scene_node_precision_closed(closed_render_problem, monkeypatch):
     """Trace the node kernel with the positions and spectra from a wide scene.
 
@@ -506,7 +503,6 @@ def test_wide_scene_node_precision_closed(closed_render_problem, monkeypatch):
     assert rates.planet.dtype == np.float32
 
 
-@pytest.mark.float64_only(reason="mixed owner requires x64")
 @pytest.mark.parametrize("owner", ["instrument", "exposure"])
 def test_render_refuses_mixed_owner(render_problem, owner):
     """A single off-precision leaf in either owner names the repair at entry."""
@@ -533,7 +529,6 @@ def test_render_refuses_mixed_owner(render_problem, owner):
     basis="spike",
     srq="total electron-rate image and detector-summed planet electron rate",
 )
-@pytest.mark.float64_only(reason="the reference image needs x64")
 @pytest.mark.medium(reason="render the 1600-node worked spectrum at both precisions")
 def test_worked_expected_precision():
     """Measure the float32 error for the AB=5 star and planet at 0.05 arcsec.
@@ -572,7 +567,6 @@ def test_worked_expected_precision():
     np.testing.assert_allclose(planet32, planet64, rtol=1.6e-6, atol=0)
 
 
-@pytest.mark.float64_only(reason="float32 traces and float64 reference in one process")
 def test_aperture_response_precision_closed(render_problem):
     """The host build casts its tables and its ring reads use the same dtype.
 
@@ -638,7 +632,6 @@ def test_aperture_response_precision_closed(render_problem):
     )
 
 
-@pytest.mark.float64_only(reason="float32 and float64 host reads in one process")
 def test_planet_source_support_precision(render_problem):
     """Planets on either side of the source domain are classified exactly.
 
@@ -674,7 +667,6 @@ def test_planet_source_support_precision(render_problem):
         np.testing.assert_array_equal(support(*support_args), [[supported]])
 
 
-@pytest.mark.float64_only(reason="integer nodes with float32 model under x64")
 def test_integer_node_precision(closed_render_problem):
     """Integer nodes leave a half-integer band center and nonzero sky read.
 
@@ -706,7 +698,6 @@ def test_integer_node_precision(closed_render_problem):
     assert render._band_center_dtype(rule, instrument32) == np.float64
 
 
-@pytest.mark.float64_only(reason="check the float32 edge decision with x64 available")
 def test_aperture_lattice_edge_precision_closed():
     """The edge and its binary64 neighbor share one float32 admission bin.
 
@@ -727,7 +718,6 @@ def test_aperture_lattice_edge_precision_closed():
         np.testing.assert_array_equal(read(*args), [True, True, False])
 
 
-@pytest.mark.float64_only(reason="float64 maps with float32 aperture weights")
 def test_wide_background_keeps_narrow_pixel_sums(render_problem):
     """Fails if wide backgrounds promote the aperture counts or lose precision."""
     _, instrument, _, sampling = render_problem
@@ -752,7 +742,6 @@ def test_wide_background_keeps_narrow_pixel_sums(render_problem):
     np.testing.assert_array_equal(bad, narrow_bad)
 
 
-@pytest.mark.float64_only(reason="float32 interpolation traces inside x64")
 def test_aperture_interpolation_precision_closed():
     """Bilinear reads and edge continuation are exact at binary offsets.
 
@@ -765,9 +754,6 @@ def test_aperture_interpolation_precision_closed():
     np.testing.assert_array_equal(_bilinear(table, row, column), (2.25, True))
 
 
-@pytest.mark.float64_only(
-    reason="cold float32 render and float64 default in one process"
-)
 def test_cold_thermal_precision(render_problem):
     """Absent thermal light has the same dtype as present stellar light.
 
@@ -810,7 +796,7 @@ def _aperture_problem():
 
 
 @pytest.mark.parametrize("compiled", [False, True])
-def test_sampled_aperture_host_dates(precision, compiled):
+def test_sampled_aperture_host_dates(compiled):
     """Binary64 host dates that alias in float32 give distinct aperture reads.
 
     Fails if dates are rounded to their shared float32 value before subtraction.
@@ -839,16 +825,11 @@ def test_sampled_aperture_host_dates(precision, compiled):
         for host_dates in (dates, tuple(dates)):
             actual = read(record, sampled, host_dates).star_leakage
             np.testing.assert_array_equal(actual, expected)
-        if not compiled or precision == np.dtype("float64"):
-            # A concrete array is host data eagerly and a binary64 input to JIT.
-            actual = read(record, sampled, np.asarray(dates)).star_leakage
-            np.testing.assert_array_equal(actual, expected)
-        if precision == np.dtype("float64"):
-            actual = read(record, sampled, jnp.asarray(dates)).star_leakage
+        for array in (np.asarray(dates), jnp.asarray(dates)):
+            actual = read(record, sampled, array).star_leakage
             np.testing.assert_array_equal(actual, expected)
 
 
-@pytest.mark.float64_only(reason="float32 traces and float64 reference in one process")
 @pytest.mark.parametrize(
     "position_input", ["offsets", "prepared", "host-contrast", "host-time"]
 )

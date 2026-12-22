@@ -5,8 +5,8 @@ local zodi and an exozodi disk, read through a band-averaged product whose
 extended sources go through the scene operator. The stored images were made by
 the per-node renderer, which applies the operator once per spectral node.
 
-Regenerate one lane's images by running ``test_expected_images_match_stored``
-under that lane with ``CORONAGRAPHOTO_REGEN_GOLDEN=1``.
+Regenerate the stored images by running ``test_expected_images_match_stored``
+with ``CORONAGRAPHOTO_REGEN_GOLDEN=1``.
 """
 
 import warnings
@@ -50,13 +50,13 @@ BAND = Band(522.5, 577.5)
 
 # Fraction of a component's peak for two renders made on one machine. Basis: the
 # observed maximum difference of the folded render from the per-node render was
-# 9.7e-16 (float64) and 4.5e-7 (float32), round-off of a reordered sum of
+# 9.7e-16, round-off of a reordered sum of
 # twelve nodes; the bound is ten times that.
-TOLERANCE = {"float64": 1e-14, "float32": 5e-6}
+TOLERANCE = 1e-14
 
 # Rounding operations allowed against the stored images, as a multiple of the
-# component's peak times machine epsilon: 64 epsilon is 1.4e-14 (float64) and
-# 7.6e-6 (float32), 15 and 17 times the macOS maxima of 9.67e-16 and 4.45e-7.
+# component's peak times machine epsilon: 64 epsilon is 1.4e-14,
+# 15 times the macOS maximum of 9.67e-16.
 STORED_ULPS = 64
 
 # Native table: 128 pixels of 0.25 lambda/D; detector: 256 pixels of 0.125.
@@ -233,10 +233,8 @@ def test_expected_images_match_stored(tmp_path, precision):
     (``hwoutils.testing.stored_reference``). Basis:
     the per-node and the folded render apply one linear operator to the same
     weighted sum, so only round-off of a reordered sum remains, plus the
-    platform's own round-off in the stored images. The macOS maxima are 9.67e-16
-    (float64) and 4.45e-7 (float32) of peak. Linux CI run 46718314399 passed at
-    the earlier bounds of 1e-14 and 5e-6, so the Linux difference is below
-    those.
+    platform's own round-off in the stored images. The macOS maximum was
+    9.67e-16 of peak. Linux CI passed at the earlier bound of 1e-14.
     """
     images = expected_images(tmp_path)
     ratios = stored_reference(
@@ -278,9 +276,7 @@ def operator_calls(monkeypatch):
 
 
 @pytest.mark.medium(reason="two 256 by 256 renders of twelve nodes")
-def test_wavelength_independent_operator_folds_the_band(
-    tmp_path, precision, operator_calls
-):
+def test_wavelength_independent_operator_folds_the_band(tmp_path, operator_calls):
     """Fails if the band fold differs from rendering every node.
 
     The scene operator of a band-averaged product is one fixed linear map, so
@@ -291,7 +287,7 @@ def test_wavelength_independent_operator_folds_the_band(
     images = expected_images(tmp_path)
     assert len(operator_calls) == 1
     reference = _per_node_electrons(tmp_path)
-    tolerance = TOLERANCE[np.dtype(precision).name]
+    tolerance = TOLERANCE
     for name in COMPONENTS:
         peak = np.max(np.abs(reference[name]))
         error = np.max(np.abs(images[name] - reference[name]))
@@ -324,9 +320,7 @@ def test_folded_disk_keeps_the_detector_word(tmp_path, monkeypatch, operator_cal
 
 
 @pytest.mark.medium(reason="three 256 by 256 renders of twelve nodes")
-def test_wavelength_dependent_operator_renders_every_node(
-    tmp_path, precision, operator_calls
-):
+def test_wavelength_dependent_operator_renders_every_node(tmp_path, operator_calls):
     """Fails if an operator that reads the wavelength is folded over the band.
 
     The response doubles from the center of the band to its edges, so a fold at
@@ -340,7 +334,7 @@ def test_wavelength_dependent_operator_renders_every_node(
     images = expected_images(tmp_path, tilted)
     assert operator_calls == []
     reference = _per_node_electrons(tmp_path, tilted)
-    tolerance = TOLERANCE[np.dtype(precision).name]
+    tolerance = TOLERANCE
     peak = np.max(np.abs(reference["exozodi"]))
     error = np.max(np.abs(images["exozodi"] - reference["exozodi"]))
     print(f"tilted exozodi max |difference| / peak = {error / peak:.3e}")
@@ -358,7 +352,7 @@ class UndeclaredSceneCoronagraph(SceneCoronagraph):
 
 
 @pytest.mark.medium(reason="two 256 by 256 renders of twelve nodes")
-def test_undeclared_operator_renders_every_node(tmp_path, precision, operator_calls):
+def test_undeclared_operator_renders_every_node(tmp_path, operator_calls):
     """Fails if an operator that does not declare itself achromatic is folded.
 
     The operator here is the flat one, so the per-node render and the fold
@@ -373,7 +367,7 @@ def test_undeclared_operator_renders_every_node(tmp_path, precision, operator_ca
     for name in COMPONENTS:
         peak = np.max(np.abs(reference[name]))
         error = np.max(np.abs(images[name] - reference[name]))
-        assert error <= TOLERANCE[np.dtype(precision).name] * peak, name
+        assert error <= TOLERANCE * peak, name
 
 
 def operator_ignores_wavelength(model, dtype):
@@ -457,8 +451,7 @@ BANDS = (Band(505.0, 545.0), Band(555.0, 595.0))
 # Rounding operations allowed between two renders on one machine in the
 # multi-band and field-source comparisons, which add a second band's nodes and
 # the galaxy cells. Basis: the largest observed difference was 5.4e-15
-# (float64) and 1.22e-6 (float32) of peak; 256 epsilon is 5.7e-14 and 3.1e-5,
-# 10 and 25 times those.
+# of peak. The bound of 256 epsilon is 5.7e-14, ten times that.
 BAND_FOLD_ULPS = 256
 
 
@@ -472,9 +465,7 @@ def _assert_matches_per_node(images, reference, names=COMPONENTS):
 
 
 @pytest.mark.medium(reason="two 256 by 256 renders of two bands")
-def test_multiband_product_folds_each_band_under_jit(
-    tmp_path, precision, operator_calls
-):
+def test_multiband_product_folds_each_band_under_jit(tmp_path, operator_calls):
     """Fails if a multi-band product with a disk cannot fold each band.
 
     Two band-averaged children, one per observed band, both lit by the star,
@@ -495,7 +486,7 @@ def test_multiband_product_folds_each_band_under_jit(
 
 @pytest.mark.medium(reason="two 256 by 256 renders of twelve nodes")
 def test_galaxies_and_field_sources_fold_with_the_disk(
-    tmp_path, precision, operator_calls, monkeypatch
+    tmp_path, operator_calls, monkeypatch
 ):
     """Fails if the disk or galaxies bypass grid refinement or fold incorrectly.
 
@@ -530,7 +521,7 @@ def test_galaxies_and_field_sources_fold_with_the_disk(
 
 
 @pytest.mark.medium(reason="three operator calls on the 128 by 128 table")
-def test_scene_operator_is_additive_in_flux(tmp_path, precision):
+def test_scene_operator_is_additive_in_flux(tmp_path):
     """Fails if the operator is not linear in the scene flux.
 
     The fold sums fluxes in front of the operator, so it needs

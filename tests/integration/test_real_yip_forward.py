@@ -134,7 +134,6 @@ def test_planet_beyond_the_hull_leaves_the_inner_planet_untouched(tmp_path):
 @pytest.mark.slow(
     reason="YIP load and two-mode derivative checks, ~18 s projected in CI"
 )
-@pytest.mark.float64_only(reason="check_grads finite differences at eps=1e-5")
 def test_planet_position_gradient_is_exact_inside_and_zero_beyond_the_hull(tmp_path):
     """Fails if the planet image has a wrong or NaN gradient in its position.
 

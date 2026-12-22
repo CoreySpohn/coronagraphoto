@@ -65,7 +65,6 @@ pytestmark = [
     pytest.mark.medium(
         reason="shared synthetic YIPs and image aperture records at three pitches"
     ),
-    pytest.mark.float64_only(reason="V&V reference values for analytic image closure"),
 ]
 
 SOURCES = ("planet", "star_leakage", "local_zodi", "exozodi", "thermal")

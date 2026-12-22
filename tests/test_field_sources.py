@@ -221,7 +221,6 @@ def test_field_values_do_not_retrace():
     assert float(first) > 0 and float(second) > 0 and float(first) != float(second)
 
 
-@pytest.mark.float64_only(reason="central difference needs float64 round-off")
 @vv.case("field-sources", "code-verification", srq="image gradient")
 def test_image_gradient_in_field_offset_and_flux():
     """Fails if the offset or the flux of a field source has no live gradient.
