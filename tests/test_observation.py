@@ -744,6 +744,15 @@ def test_the_response_to_a_source_is_the_planet_in_the_frame(through, moves):
     assert response.axes == ("node",) and planet.grid == ready.detector.grid
     np.testing.assert_allclose(planet.data, due, atol=1e-12 * jnp.max(due))
     np.testing.assert_array_equal(planet.status, charge.status[1])
+    # The dust and the sky come as levels, each with the record of all of it.
+    dusty = {"a": system(dust=True)}
+    levels = source_response(dusty, obs, exposure, planet=0).levels
+    assert list(levels) == ["a.disk", "a.local_sky"] and found.levels == {}
+    charge = collect(prepare(dusty, obs, exposure)).charge
+    for level, one in zip(levels.values(), charge.data[2:], strict=True):
+        due = ready.detector.hardware.ipc.couple(one)
+        assert jnp.max(due) > 0
+        np.testing.assert_allclose(level, due, atol=1e-12 * jnp.max(due))
 
 
 def test_a_spectrograph_is_refused_where_it_would_mislead():

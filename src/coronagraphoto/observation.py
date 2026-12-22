@@ -373,7 +373,7 @@ def source_response(
     offset_arcsec=None,
     wavefront: Wavefront | None = None,
 ) -> SourceResponse:
-    """Return what one exposure holds of a point source.
+    """Return what one exposure holds of a point source and of the levels beside it.
 
     With the frames and their law it is all that a measurement of the source's spectrum
     needs. ``measure_spectrum`` of ``coronachrome`` takes one per exposure, in the order
@@ -383,7 +383,9 @@ def source_response(
 
     The source is drawn as :func:`collect` draws a planet in one time bin, at two places
     if it moves or if the roll turns, and with the same marks. The images are the slope
-    of the record in the light, so an offset or a dark charge costs them no digits.
+    of the record in the light, so an offset or a dark charge costs them no digits. The
+    exozodiacal and the local zodiacal light of the scene come as two levels, named
+    ``target.disk`` and ``target.local_sky``.
 
     Args:
         sky: The scene of each target, by name, as the law has it.
@@ -413,7 +415,10 @@ def source_response(
             raise ValueError(f"the scene has no planet {planet}")
         offset, held = seen.offset_arcsec[1 + planet], seen.flux[1 + planet]
         moved = seen.ends_arcsec[1 + planet, 1] - seen.ends_arcsec[1 + planet, 0]
-    image = _response(ready, offset, moved, wavefront)
+    present = {"disk": scene.disk, "local_sky": scene.local_zodi}
+    at = tuple(COMPONENTS.index(name) for name in present if present[name] is not None)
+    image, levels = _response(ready, offset, moved, wavefront, at)
+    names = [f"{exposure.target}.{COMPONENTS[i]}" for i in at]
     return SourceResponse(
         image,
         rule,
@@ -421,13 +426,13 @@ def source_response(
         exposure.identity,
         seen.flux[0],
         held,
-        {},
+        dict(zip(names, levels, strict=True)),
     )
 
 
 @eqx.filter_jit
-def _response(ready, offset, moved_arcsec, wavefront):
-    """Return the record of one unit of light at each node."""
+def _response(ready, offset, moved_arcsec, wavefront, components):
+    """Return the record of one unit of light at each node, and of some components."""
     instrument, detector, plan = ready.instrument, ready.detector, ready.plan
     rule, camera = instrument.rule, instrument.camera
     grid = detector.cells() if camera is None else camera.cells()
@@ -457,4 +462,9 @@ def _response(ready, offset, moved_arcsec, wavefront):
         return eqx.tree_at(lambda x: x.data, record, slope(charge.data))
 
     nodes = jnp.asarray(rule.nodes_nm), each * plan.live_time_s
-    return replace(jax.lax.map(at_node, nodes), axes=("node",))
+    image = replace(jax.lax.map(at_node, nodes), axes=("node",))
+    levels = ()
+    if components:
+        charge = collect(ready, wavefront).charge.data
+        levels = tuple(slope(charge[i]) for i in components)
+    return image, levels
