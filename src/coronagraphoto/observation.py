@@ -34,7 +34,7 @@ from skyscapes.scene import Scene
 from coronagraphoto.exposure import Exposure, PreparedExposure, prepare
 from coronagraphoto.observatory import Observatory
 
-__all__ = ["COMPONENTS", "Collected", "Prediction", "collect", "expected"]
+__all__ = ["COMPONENTS", "Collected", "Prediction", "collect", "expected", "read"]
 
 COMPONENTS = ("star", "planets", "disk", "local_sky")
 """The order of the components on the axis of that name."""
@@ -449,20 +449,34 @@ def _predict(ready, wavefront, nodes, time_bins, cell_divisions) -> Prediction:
         time_bins=time_bins,
         cell_divisions=cell_divisions,
     )
-    detector, plan = ready.detector, ready.plan
     # The record is made from all the charge: a count of a sum is not a sum of counts.
     total = collected.charge.weigh("component", jnp.ones(len(COMPONENTS)))
-    (ny, nx), (wide_y, wide_x) = detector.grid.shape, total.grid.shape
+    return Prediction(read(ready, total), collected)
+
+
+def read(ready: PreparedExposure, charge: Image) -> Image:
+    """Return the mean record of all the charge of an exposure.
+
+    Args:
+        ready: The exposure as numbers.
+        charge: Charge in the pixels of ``detector.charge_grid``, summed over the
+            components and without the dark charge.
+
+    Returns:
+        The mean of the recorded pixels, dark charge and offset included. Its status
+        combines that of the charge with that of the detector.
+    """
+    detector, plan = ready.detector, ready.plan
+    (ny, nx), (wide_y, wide_x) = detector.grid.shape, charge.grid.shape
     top, left = (wide_y - ny) // 2, (wide_x - nx) // 2
-    words = total.status[top : top + ny, left : left + nx]
-    record = Image(
-        detector.read_out(total.data, plan),
-        words | detector.status(total.data, plan),
+    words = charge.status[top : top + ny, left : left + nx]
+    return Image(
+        detector.read_out(charge.data, plan),
+        words | detector.status(charge.data, plan),
         detector.grid,
         (),
         "total",
     )
-    return Prediction(record, collected)
 
 
 def expected(
