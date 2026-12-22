@@ -14,7 +14,6 @@ from hwoutils.constants import arcsec2rad, d2s
 from hwoutils.conversions import lambda_d_to_arcsec
 from hwoutils.status import (
     BLUR_LEFT_OUT,
-    DISK_LEFT_OUT,
     HEAD_ACCURACY,
     SOURCE_LEFT_OUT,
     is_unknown,
@@ -32,7 +31,7 @@ from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import FlatStar, Planet, PrecomputedZodi, Scene
 
 from coronagraphoto.exposure import Exposure, prepare
-from coronagraphoto.observation import collect, expected
+from coronagraphoto.observation import collect, expected, read
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
 
 pytestmark = pytest.mark.float64_only(reason="coadded light and window derivatives")
@@ -144,7 +143,7 @@ def visit(roll=0.0, start=-10.0, plan=PLAN, **parts):
 
 def charges(*args, **options):
     """The charge of each component in the pixels."""
-    return expected(*args, **options).collected.charge.data
+    return expected(*args, **options)[1].charge.data
 
 
 @vv.case("image-radiometry", "code-verification")
@@ -152,8 +151,7 @@ def test_hand_count():
     """Known photon budget with a 256 ULP allowance for quadrature and FFT.
 
     The star gives 100 photons/s/m^2/nm on 25.4 m^2 for 20 s in 10 nm, of which 0.4 are
-    counted. The ring around the one cell holds 8 times its 4064 electrons, whose wings
-    have a density of 0.01 per square arcsec.
+    counted. The dust that goes on beyond the one cell of the optic is no mark.
     """
     scene = system(dust=True)
     obs, exposure = camera(), visit()
@@ -161,20 +159,15 @@ def test_hand_count():
     truth = np.array([0.08065008, 0.2016252, 4.032504, 0.4032504])
     rtol = float(ulps(256, 1.0))
     for nodes in (None, 1):
-        result = expected(*args, nodes=nodes)
-        record, light = result.image, result.collected
+        record, light = expected(*args, nodes=nodes)
         assert light.charge.axes == ("component",) and record.measure == "total"
         wanted = np.broadcast_to(truth[:, None, None], (4, 3, 3))
         np.testing.assert_allclose(light.charge.data, wanted, rtol=rtol)
         np.testing.assert_allclose(record.data, truth.sum() + 3.26, rtol=rtol)
         np.testing.assert_allclose(light.starlight_e, 203200.0, rtol=rtol)
-        np.testing.assert_array_equal(light.charge.status[2], DISK_LEFT_OUT)
-        np.testing.assert_array_equal(light.charge.status[np.array([0, 1, 3])], 0)
-        np.testing.assert_array_equal(record.status, DISK_LEFT_OUT)
-        missing = 8 * 4064 * 0.01 * 0.063**2
-        np.testing.assert_allclose(light.missing_e[2], missing, rtol=rtol)
-        np.testing.assert_array_equal(light.missing_e[np.array([0, 1, 3])], 0)
-        assert np.max(light.error_e) < 1e-9
+        np.testing.assert_array_equal(light.charge.status, 0)
+        np.testing.assert_array_equal(record.status, 0)
+        np.testing.assert_array_equal(light.missing_e, 0)
     detector = obs.detectors["array"]
     variance = detector.variance(light.charge.data.sum(0), PLAN)
     np.testing.assert_allclose(variance, truth.sum() + 0.26 + 8, rtol=rtol)
@@ -227,7 +220,7 @@ def test_missing_and_padded():
 
     def render(model, valid, exposure):
         scene = eqx.tree_at(lambda s: s.valid, present, valid)
-        return expected({"a": scene}, model, exposure).collected
+        return expected({"a": scene}, model, exposure)[1]
 
     masks = jnp.array([[True, False, False], [True, True, True]])
     exposures = jax.tree.map(lambda *a: jnp.stack(a), visit(90.0), visit())
@@ -242,16 +235,16 @@ def test_missing_and_padded():
     np.testing.assert_array_equal(again.charge.status, words[::-1])
     np.testing.assert_array_equal(words[0], 0)
     np.testing.assert_array_equal(batch.charge.data[0], batch.charge.data[1])
+    # Each planet has a thousandth of the light of the star.
     np.testing.assert_array_equal(missing[0], 0)
+    np.testing.assert_allclose(
+        missing[1], [0, 2 * 203.2, 0, 0], rtol=float(ulps(128, 1.0))
+    )
     assert is_unknown(words[1, 1, 25, 15])
     rotated = mapped(obs, masks[::-1], exposures).charge.status
     assert is_unknown(rotated[0, 1, 15, 25])
     assert not is_unknown(rotated[0, 1, 25, 15])
-    assert jnp.isinf(missing[1, 1, 25, 15])
     assert words[1, 1, 0, 0] == SOURCE_LEFT_OUT
-    np.testing.assert_allclose(
-        missing[1, 1, 0, 0], 2 * 203.2 * 0.01 * 0.02**2, rtol=float(ulps(128, 1.0))
-    )
 
 
 @vv.case("image-readout", "code-verification")
@@ -263,12 +256,12 @@ def test_coupled_window():
         obs.detectors["array"].hardware, origin_yx=(2, 2), shape=(3, 3), offset_e=7.0
     )
     obs = eqx.tree_at(lambda o: o.detectors["array"], obs, chip)
-    result = expected({"a": system()}, obs, visit())
-    charge = result.collected.charge
-    assert charge.data.shape == (4, 5, 5) and result.image.data.shape == (3, 3)
+    image, collected = expected({"a": system()}, obs, visit())
+    charge = collected.charge
+    assert charge.data.shape == (4, 5, 5) and image.data.shape == (3, 3)
     total = 0.08065008 + 0.2016252 + 0.26
     np.testing.assert_allclose(charge.data[1], 0.2016252, rtol=float(ulps(128, 1.0)))
-    np.testing.assert_allclose(result.image.data, total + 7, rtol=float(ulps(128, 1.0)))
+    np.testing.assert_allclose(image.data, total + 7, rtol=float(ulps(128, 1.0)))
     variance = total * (0.02**2 + 0.97**2 + 0.01**2) + 8
     actual = chip.variance(charge.data.sum(0), PLAN)
     np.testing.assert_allclose(actual, variance, rtol=float(ulps(128, 1.0)))
@@ -357,14 +350,14 @@ def test_a_counting_detector_counts_the_sum_of_the_light():
     )
     counter = CountingDetector(hardware, em_gain=1000.0, threshold_e=300.0)
     obs = Observatory(obs.telescope, {"array": counter}, obs.instruments)
-    result = expected({"a": system(dust=True)}, obs, visit())
-    charge = result.collected.charge.data
+    image, collected = expected({"a": system(dust=True)}, obs, visit())
+    charge = collected.charge.data
     own = counter.read_out(charge.sum(0), PLAN)
-    np.testing.assert_array_equal(result.image.data, own)
+    np.testing.assert_array_equal(image.data, own)
     alone = jax.vmap(counter.read_out, (0, None))(charge, PLAN).sum(0)
     assert np.all(own < 2) and np.all(alone > 1.05 * own)
     bright = eqx.tree_at(lambda o: o.telescope.area_m2, obs, jnp.array(25400.0))
-    lost = expected({"a": system(dust=True)}, bright, visit()).image
+    lost, _ = expected({"a": system(dust=True)}, bright, visit())
     assert np.all(lost.status & HEAD_ACCURACY) and np.all(np.isnan(lost.data))
 
 
@@ -384,19 +377,15 @@ def test_a_law_reads_the_charge_of_mapped_exposures():
 
     def moments(ready, drift_nm):
         drift = Wavefront(("defocus", "tip"), drift_nm)
-        total = collect(ready, drift).charge.data.sum(0)
-        return jnp.stack(
-            (
-                ready.detector.read_out(total, ready.plan),
-                ready.detector.variance(total, ready.plan),
-            )
-        )
+        total = collect(ready, drift).charge.weigh("component", jnp.ones(4))
+        variance = ready.detector.variance(total.data, ready.plan)
+        return jnp.stack((read(ready, total).data, variance))
 
     mapped = eqx.filter_jit(jax.vmap(moments))(stacked, drift_nm)
     slopes = eqx.filter_jit(jax.vmap(jax.jacfwd(moments, argnums=1)))(stacked, drift_nm)
     for i, one in enumerate(visits):
         drift = Wavefront(("defocus", "tip"), drift_nm[i])
-        image = expected(sky, obs, one, drift).image.data
+        image = expected(sky, obs, one, drift)[0].data
         peak = float(image.max())
         np.testing.assert_allclose(mapped[i, 0], image, atol=ulps(64, peak), rtol=0)
         step = jnp.array([0.0, 1e-2])
@@ -411,61 +400,66 @@ def test_a_law_reads_the_charge_of_mapped_exposures():
 
 
 @vv.case("image-geometry", "code-verification")
-def test_motion_and_roll():
-    """Each gate has its own orbital centroid and midpoint roll."""
+def test_time_bins_split_the_exposure_evenly():
+    """Fails if a bin has another part of the orbit, of the roll or of the light.
+
+    Two frames of 5 days with 2 days of read between them span 12 days. Two bins equal
+    two exposures of 6 days, each with 5 of 6 parts of its light.
+    """
     toy = ToyCoronagraph(BAND, 6.5, 1.4, stop=0.6, order=24)
     obs = camera(toy, pitch=0.022, read_time_s=2 * d2s, overlaps_read=False)
     sky = {"a": system()}
-    plan = FramePlan(5 * d2s, 2)
-    whole = visit(Pointing(10.0, roll_stop_deg=58.0), 0.0, plan)
+    turning = Pointing(10.0, roll_stop_deg=58.0)
+    whole = visit(turning, 0.0, FramePlan(5 * d2s, 2))
     image = charges(sky, obs, whole, time_bins=2)
-    first = charges(sky, obs, visit(20.0, 0.0, FramePlan(5 * d2s, 1)))
-    last = charges(sky, obs, visit(48.0, 7 * d2s, FramePlan(5 * d2s, 1)))
-    np.testing.assert_allclose(image, first + last, rtol=float(ulps(1024, 1.0)))
-    one = charges(sky, obs, visit(34.0, 0.0, plan))[1]
+    halves = [
+        charges(sky, obs, visit(pointing, start_s, FramePlan(6 * d2s, 1)))
+        for pointing, start_s in (
+            (Pointing(10.0, roll_stop_deg=34.0), 0.0),
+            (Pointing(34.0, roll_stop_deg=58.0), 6 * d2s),
+        )
+    ]
+    np.testing.assert_allclose(image, 5 / 6 * sum(halves), rtol=float(ulps(1024, 1.0)))
+    one = charges(sky, obs, whole)[1]
     assert jnp.max(abs(image[1] - one)) > 0.01 * jnp.max(image[1])
     with pytest.raises(ValueError, match="time_bins"):
         expected(sky, obs, whole, time_bins=0)
 
 
 @vv.case("image-geometry", "code-verification")
-@pytest.mark.parametrize(
-    ("axis_AU", "period_arcsec", "days", "turn_deg", "size"),
-    [(1.0, 1.4, 20.0, 0.0, 0.3), (3.0, 0.52, 0.01, 16.0, 0.05)],
-    ids=["orbit beside the dark line", "roll in the clear"],
-)
-def test_motion_says_how_large_its_error_is(
-    axis_AU, period_arcsec, days, turn_deg, size
-):
-    """Fails if a blurred planet has no mark, or an error of another size.
+def test_a_path_above_the_resolution_is_marked():
+    """Fails if a long path has no mark, a short one has, or what holds still has one.
 
-    An orbit, and then a roll, move a planet by 0.3 and by 0.8 lambda/D in one time bin.
-    The error is about 30 and 5 percent of the peak, and the stated size has to follow
-    it within a third. It falls as the square of the number of bins, which also gives
-    the truth from 12 and 24 of them. The first planet passes close to the null of the
-    mask, where the blur of its image alone would explain half a percent.
+    A circular orbit of 0.1 arcsec moves by lambda/D (0.105 arcsec) in 64 days, and a
+    turn by 20 degrees moves a planet at 0.3 arcsec as far. In the disk each pixel has
+    an arc of its own: the test optic resolves 1 arcsec, which a turn of two radians
+    draws at 0.5 arcsec.
     """
-    toy = ToyCoronagraph(BAND, 6.5, period_arcsec, stop=0.55, order=24)
-    sky, obs = {"a": system((axis_AU,))}, camera(toy, shape=(25, 25), pitch=0.022)
-    plan = FramePlan(days * d2s, 1)
-    pointing = Pointing(20.0)
-    if turn_deg:
-        pointing = Pointing(60 - turn_deg / 2, roll_stop_deg=60 + turn_deg / 2)
-    exposure = visit(pointing, -days / 2 * d2s, plan)
-    few, many = (charges(sky, obs, exposure, time_bins=n)[1] for n in (12, 24))
-    truth = many + (many - few) / 3
-    errors = []
-    for bins, marked in ((1, True), (12, False)):
-        light = expected(sky, obs, exposure, time_bins=bins).collected
-        error = abs(light.charge.data[1] - truth).max() / truth.max()
-        said = light.error_e[1].max() / truth.max()
-        np.testing.assert_allclose(said, error, rtol=0.34)
-        assert np.all((light.charge.status[1] == BLUR_LEFT_OUT) == marked)
-        np.testing.assert_array_equal(light.charge.status[0], 0)
-        np.testing.assert_array_equal(light.error_e[0], 0)
-        errors.append(error)
-    assert 0.5 * size < errors[0] < 1.5 * size
-    assert 130 < errors[0] / errors[1] < 160
+    toy = ToyCoronagraph(BAND, 6.5, 1.4, stop=0.55, order=24)
+    obs = camera(toy, pitch=0.022)
+
+    def words(axis_AU, days, turn_deg, **options):
+        pointing = Pointing(60.0 - turn_deg / 2, roll_stop_deg=60.0 + turn_deg / 2)
+        exposure = visit(pointing, -days / 2 * d2s, FramePlan(days * d2s, 1))
+        sky = {"a": system((axis_AU,))}
+        return expected(sky, obs, exposure, nodes=1, **options)[1].charge.status
+
+    for axis_AU, short, long in (
+        (1.0, (60, 0), (68, 0)),
+        (3.0, (0.01, 19), (0.01, 21)),
+    ):
+        np.testing.assert_array_equal(words(axis_AU, *short), 0)
+        marked = words(axis_AU, *long)
+        np.testing.assert_array_equal(marked[1], BLUR_LEFT_OUT)
+        np.testing.assert_array_equal(marked[0], 0)
+        np.testing.assert_array_equal(words(axis_AU, *long, time_bins=2), 0)
+
+    turning = visit(Pointing(0.0, roll_stop_deg=np.degrees(2.0)))
+    sky, obs = {"a": system(dust=True)}, camera(shape=(17, 17))
+    status = expected(sky, obs, turning)[1].charge.status
+    assert status[2, 0, 0] == status[2, -1, -1] == BLUR_LEFT_OUT
+    assert status[2, 8, 8] == 0
+    np.testing.assert_array_equal(status[np.array([0, 1, 3])], 0)
 
 
 class Spot(AbstractDisk):
@@ -482,65 +476,37 @@ class Spot(AbstractDisk):
         return jnp.ones(jnp.shape(wavelength_nm) + (1,) * value.ndim) * value
 
 
+class Narrow(ToyCoronagraph):
+    """A toy that wants light in narrower cells."""
+
+    split: int = eqx.field(static=True, kw_only=True)
+
+    def cells(self, grid):
+        """Divide each cell of the toy along both axes."""
+        return super().cells(grid).refined(self.split)
+
+
 @vv.case("image-radiometry", "code-verification")
 @pytest.mark.medium(reason="a disk on several thousand cells, one propagation each")
 def test_detail_of_a_disk():
-    """Fails if light in a cell counts as a point, or the cells cannot be divided.
+    """Fails if light in a cell counts as a point at its center.
 
     A spot with an rms width of 1.05 cells, against cells a fifth as wide. Without the
-    second difference the error is about 3 percent of the peak. The stated error has to
-    lie above the true one, and the light far from the spot must not mark the image.
+    second difference the error is about 3 percent of the peak.
     """
-    toy = ToyCoronagraph(BAND, 6.5, 1.4, stop=0.6, order=40)
     cell = 0.8 * float(lambda_d_to_arcsec(1.0, BAND.low_nm, 6.5))
     scene = eqx.tree_at(
         lambda s: s.disk, system(dust=True), Spot(jnp.array(1e3), 1.05 * cell)
     )
-    chip = camera(toy, shape=(9, 9), pitch=0.04)
-    exposure = visit()
 
-    def disk(n):
-        light = expected({"a": scene}, chip, exposure, nodes=1, cell_divisions=n)
-        assert np.all(light.collected.charge.status[2] == 0)
-        return light.collected.charge.data[2], light.collected.error_e[2].max()
+    def disk(split):
+        toy = Narrow(BAND, 6.5, 1.4, stop=0.6, order=40, split=split)
+        chip = camera(toy, shape=(9, 9), pitch=0.04)
+        return charges({"a": scene}, chip, visit(), nodes=1)[2]
 
-    truth, _ = disk(5)
-    peak = truth.max()
-    for divisions, most, least_said in ((1, 1e-2, 1e-2), (3, 1.5e-4, 1e-3)):
-        values, said = disk(divisions)
-        error = abs(values - truth).max() / peak
-        assert error < most and least_said < said / peak < 0.05
-        assert error < said / peak
-    with pytest.raises(ValueError, match="cell_divisions"):
-        disk(0)
-
-
-@vv.case("image-geometry", "code-verification")
-def test_missing_light_falls_with_distance():
-    """Fails if a far giant looks as bright as a near one, or dust hides it.
-
-    An optic that reaches 0.35 arcsec cannot place a giant at 3.5 arcsec, 33 lambda/D
-    away. One that does shows what its light really adds. The estimate has to lie above
-    that, by less than 30 times. A density that does not fall is 500 times larger still.
-    """
-    scene = system((1.0, 35.0), dust=True)
-    near, far = (
-        camera(ToyCoronagraph(BAND, 6.5, 1.4, stop=0.6, order=order), pitch=0.022)
-        for order in (24, 140)
-    )
-    lone = eqx.tree_at(lambda s: s.valid, scene, jnp.array([False, True]))
-    light = expected({"a": lone}, near, visit(30.0)).collected
-    adds = charges({"a": lone}, far, visit(30.0))[1]
-    assert np.all(light.charge.status[1] == SOURCE_LEFT_OUT)
-    assert adds.max() > 0
-    ratio = light.missing_e[1] / adds.max()
-    assert np.all((ratio > 1) & (ratio < 30))
-    support = near.instruments["band"].optics.support
-    assert support.leak_estimate_per_arcsec2 > 500 * support.density(3.5)
-    # Dust has a mark of its own, so the word of the record tells the two apart.
-    alone = eqx.tree_at(lambda s: s.valid, scene, jnp.array([True, False]))
-    words = [expected({"a": s}, near, visit()).image.status for s in (scene, alone)]
-    assert np.all(words[0] & SOURCE_LEFT_OUT) and not np.any(words[1] & SOURCE_LEFT_OUT)
+    truth = disk(5)
+    for split, most in ((1, 1e-2), (3, 1.5e-4)):
+        assert abs(disk(split) - truth).max() < most * truth.max()
 
 
 def test_one_program_serves_a_survey():
