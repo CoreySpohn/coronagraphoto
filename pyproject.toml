@@ -40,6 +40,7 @@ docs = [
   "hwostyle>=1.4.0",
 ]
 test = [
+  "chargedup>=0.1.0",
   "astropy>=6.0.0",
   "jaxedith>=5.0.0",
   "ineedvalidation>=1.1.0",
@@ -85,7 +86,7 @@ ignore-words-list = "lod"
 [tool.pytest.ini_options]
 addopts = "-p hwoutils.testing.precision"
 strict = true
-default_precision = "float32"
+default_precision = "float64"
 precision_guard_enforce = true
 filterwarnings = [
   "error",
