@@ -25,13 +25,13 @@ from optixstuff.grids import PixelGrid
 from optixstuff.light import BandRule, Image, Pose, Wavefront
 from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, Transmission
-from optixstuff.toy_optics import ToyCoronagraph
+from optixstuff.toy_optics import ToyCoronagraph, ToySpectrograph
 from skyscapes.disk import AbstractDisk
 from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import FlatStar, Planet, PrecomputedZodi, Scene
 
 from coronagraphoto.exposure import Exposure, prepare
-from coronagraphoto.observation import collect, expected, read
+from coronagraphoto.observation import collect, expected, read, source_response
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
 
 pytestmark = pytest.mark.float64_only(reason="coadded light and window derivatives")
@@ -589,3 +589,93 @@ def test_one_program_serves_a_survey():
         for i in range(100)
     ]
     assert len(traces) == 1 and len(set(map(float, values))) == 100
+
+
+SPECTROGRAPH = ToySpectrograph(BAND, 5, 0.05, 1.6, 120.0, 0.03)
+"""Five by five lenslets, whose spots move by 0.36 arcsec along the band."""
+FINE = SPECTROGRAPH.rule(BAND)
+
+
+def dispersed(optic=None, **parts):
+    """The camera with a spectrograph in it, and a detector that holds every spot."""
+    obs = camera(optic, shape=(60, 80), pitch=0.02, **parts)
+    band = obs.instruments["band"]
+    band = Instrument(band.optics, "array", FINE, band.gain, camera=SPECTROGRAPH)
+    return Observatory(obs.telescope, obs.detectors, {"band": band})
+
+
+@vv.case("dispersed-radiometry", "code-verification")
+def test_a_dispersed_frame_holds_the_light_of_its_image():
+    """The four components of the hand count, now on 25 lenslets of 0.05 arcsec.
+
+    Every image of the test optic is even, so the array takes the light of its area.
+    Fails if a wavelength is lost or counts twice, or if the components mix.
+    """
+    record, light = expected({"a": system(dust=True)}, dispersed(), visit())
+    per_pixel = np.array([0.08065008, 0.2016252, 4.032504, 0.4032504])
+    due = per_pixel * 25 * 0.05**2 / 0.063**2
+    found = light.charge.data.sum((1, 2))
+    np.testing.assert_allclose(found, due, rtol=1e-5)
+    np.testing.assert_allclose(record.data.sum(), due.sum() + 3.26 * 4800, rtol=1e-5)
+    np.testing.assert_array_equal(record.status, 0)
+    # The light is where the wavelengths put it, not where the image was.
+    x, _ = light.charge.grid.regular_axes()
+    column = np.asarray(light.charge.data[1].sum(0))
+    moves = 120 * np.log(FINE.nodes_nm / BAND.center_nm)
+    share = FINE.weights_nm / BAND.width_nm
+    np.testing.assert_allclose(column @ x / column.sum(), share @ moves, atol=1e-4)
+    spread = column @ (np.asarray(x) - share @ moves) ** 2 / column.sum()
+    # The lenslets, the wavelengths, the spot and the pixel.
+    due = 2 * 0.08**2 + share @ (moves - share @ moves) ** 2 + 0.03**2 + 0.02**2 / 12
+    np.testing.assert_allclose(spread, due, rtol=1e-3)
+
+
+@vv.case("image-geometry", "code-verification")
+def test_marks_go_through_a_spectrograph():
+    """A planet without a place spoils the spectra of its own lenslets.
+
+    Fails if the marks stay behind, if they cover the detector, or if a path is compared
+    with the width of a spot and not with the resolution of the optics: a planet that
+    moves by 0.1 arcsec behind optics that resolve 1 arcsec is no blur.
+    """
+    relay = Relay(Support(0.03, 0.01, "uniform test wings"), inner_arcsec=0.12)
+    light = expected({"a": system()}, dispersed(relay), visit())[1]
+    np.testing.assert_allclose(light.missing_e[1], 203.2, rtol=1e-12)
+    # The planet would be at y = 0.1 arcsec, and its lenslet's spectrum is at 0.16.
+    planet = light.charge.status[1]
+    assert is_unknown(planet[37, 40]) and planet[0, 0] == 0
+    assert planet[21, 40] == SOURCE_LEFT_OUT
+    np.testing.assert_array_equal(light.charge.status[0], 0)
+    long = visit(start=-30 * d2s, plan=FramePlan(60 * d2s, 1))
+    status = expected({"a": system()}, dispersed(), long)[1].charge.status
+    np.testing.assert_array_equal(status, 0)
+
+
+@vv.case("image-radiometry", "code-verification")
+def test_the_response_to_a_source_is_the_planet_in_the_frame():
+    """Fails if a weight, a loss, the coupling or the spectrograph is left out."""
+    ipc = InterpixelCapacitance([[0.02, 0, 0.01]])
+    sky = {"a": system()}
+    for obs in (dispersed(ipc=ipc), camera(shape=(9, 9), ipc=ipc)):
+        ready = prepare(sky, obs, visit())
+        response = source_response(ready, jnp.array([0.0, 0.1]))
+        planet = response.weigh("node", jnp.full(len(response.data), 0.1))
+        light = collect(ready).charge.data[1]
+        dark = ready.detector.read_out(0 * light, PLAN)
+        due = ready.detector.read_out(light, PLAN) - dark
+        assert response.axes == ("node",) and planet.grid == ready.detector.grid
+        np.testing.assert_allclose(planet.data, due, atol=1e-12 * jnp.max(due))
+
+
+def test_a_spectrograph_is_refused_where_it_would_mislead():
+    """Fails if few nodes, a rule with gaps or a counting detector go through."""
+    obs, sky = dispersed(), {"a": system()}
+    with pytest.raises(ValueError, match="all nodes"):
+        expected(sky, obs, visit(), nodes=1)
+    band = obs.instruments["band"]
+    one = BandRule.from_band(BAND, order=1)
+    with pytest.raises(ValueError, match="string of beads"):
+        Instrument(band.optics, "array", one, band.gain, camera=SPECTROGRAPH)
+    with pytest.raises(TypeError, match="camera"):
+        Instrument(band.optics, "array", RULE, band.gain, camera=band.optics)
+    assert "through ToySpectrograph" in str(obs)
