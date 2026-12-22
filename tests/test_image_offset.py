@@ -4,6 +4,8 @@ The offset is a displacement of the finished image in detector pixels, so it
 does not turn with the roll and one value serves every product and node.
 """
 
+from functools import partial
+
 import chargedup as cu
 import equinox as eqx
 import ineedvalidation as vv
@@ -24,7 +26,7 @@ from conftest import (
 )
 from hwoutils.epoch import Epoch
 from hwoutils.numerics import roundoff
-from optixstuff import AbstractSpeckleField, FramePlan, SpeckleRealization
+from optixstuff import AbstractSpeckleField, FramePlan, Rates, SpeckleRealization
 from optixstuff.grids import Image, Measure
 from optixstuff.spectral import Band, Quadrature
 from skyscapes import PrecomputedZodi
@@ -340,7 +342,9 @@ def test_diffusion_broadens_the_integrated_planet_once(gaussian_observation):
     broadens both axes. The second moment grows by 0.16 pixel squared per axis
     up to finite stamp loss, so compare the entire truncated Gaussian instead.
     A disk is refused with and without a registration, compiled too, because its
-    scene render returns light already integrated over pixels.
+    scene render returns light already integrated over pixels. The displaced
+    renders are summed, not stored: the program needs under a fifth of the memory
+    that holding all of them takes (measured 0.02, and 1.0 when stored).
     """
     coro = _ShiftableGaussian(Band(480, 720), True)
     scene, obs, event, _ = gaussian_observation(coro=coro)
@@ -365,6 +369,28 @@ def test_diffusion_broadens_the_integrated_planet_once(gaussian_observation):
     np.testing.assert_allclose(
         actual / actual.sum(), expected / expected.sum(), rtol=0, atol=1e-8
     )
+
+    # Storing the displaced renders would need one image per component and node.
+    arrays, static = eqx.partition(scene, eqx.is_array)
+
+    def total(hardware, leaves):
+        sky = eqx.combine(leaves, static)
+        return cp.expected(sky, hardware, event, sampling=sampling).total()
+
+    sharp = with_instrument(
+        obs, detector=eqx.tree_at(lambda d: d.response, detector, None)
+    )
+    blurred_bytes, sharp_bytes = (
+        jax.jit(partial(total, hardware))
+        .lower(arrays)
+        .compile()
+        .memory_analysis()
+        .temp_size_in_bytes
+        for hardware in (obs, sharp)
+    )
+    extra = blurred_bytes - sharp_bytes
+    stored = 100 * len(Rates.component_names()) * actual.nbytes
+    assert extra < 0.2 * stored, extra / stored
 
     dusty = make_system(smooth_planet=True, disk=AYOExozodi(level_zodis=3.0))
     path = with_instrument(make_path(n=N, step=STEP_LOD, cube=True), detector=detector)
