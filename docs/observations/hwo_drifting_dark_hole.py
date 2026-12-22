@@ -38,7 +38,10 @@ observatory = Observatory(
     },
     instruments={
         "imager": Instrument(
-            optics=ToyCoronagraph(VISIBLE, diameter_m=7.2, period_arcsec=0.3),
+            # An order of 128 reaches the edges of the array.
+            optics=ToyCoronagraph(
+                VISIBLE, diameter_m=7.2, period_arcsec=0.3, order=128
+            ),
             detector="visible",
             rule=BandRule.from_band(VISIBLE),
             gain=Transmission([500.0, 550.0], [0.42, 0.45]),  # mirrors and filter

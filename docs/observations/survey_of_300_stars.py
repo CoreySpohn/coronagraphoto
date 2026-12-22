@@ -24,7 +24,10 @@ observatory = Observatory(
     },
     instruments={
         "imager": Instrument(
-            optics=ToyCoronagraph(VISIBLE, diameter_m=7.2, period_arcsec=0.3),
+            # An order of 128 reaches the edges of the array.
+            optics=ToyCoronagraph(
+                VISIBLE, diameter_m=7.2, period_arcsec=0.3, order=128
+            ),
             detector="visible",
             rule=BandRule.from_band(VISIBLE),
             gain=Transmission([500.0, 550.0], [0.42, 0.45]),  # mirrors and filter
@@ -52,11 +55,12 @@ check_exposures(sky, observatory, visits)
 @eqx.filter_jit
 def starlight_e(visit):
     """Electrons from the star in one visit, if the coronagraph let all of it pass."""
+    rule = visit.instrument.rule
     flux = visit.scene.star.photon_flux_density(
-        visit.instrument.rule.nodes_nm, 0.0, dist_pc=visit.scene.dist_pc
+        rule.nodes_nm, 0.0, dist_pc=visit.scene.dist_pc
     )
-    per_second = visit.instrument.response(visit.telescope, visit.detector) @ flux
-    return per_second * visit.plan.live_time_s
+    response = visit.instrument.response(visit.telescope, visit.detector)
+    return rule.weights_nm @ (response * flux) * visit.plan.live_time_s
 
 
 electrons = for_each_exposure(starlight_e, sky, observatory, visits)

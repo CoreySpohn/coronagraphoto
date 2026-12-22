@@ -157,10 +157,18 @@ def exposure(identity="a", **changes):
     ],
 )
 def test_example_runs_and_prints_its_records(name, line, monkeypatch, capsys):
-    """Fails if a constructor changes and an example of its use does not follow."""
+    """Fails if a constructor changes and an example of its use does not follow.
+
+    The optics have to know every sample that the detector asks for, with their wings.
+    """
     monkeypatch.syspath_prepend(str(EXAMPLES))
-    runpy.run_path(str(EXAMPLES / f"{name}.py"))
+    made = runpy.run_path(str(EXAMPLES / f"{name}.py"))["observatory"]
     assert line in capsys.readouterr().out
+    for part in made.instruments.values():
+        light = made.detectors[part.detector].cells()
+        edge, wings = np.abs(light.corners()).max(), part.optics.support.radius_arcsec
+        assert edge <= part.optics.reach_arcsec
+        assert edge + wings <= np.abs(part.optics.cells(light).corners()).max()
 
 
 def test_light_is_lost_once_in_each_place(observatory):
@@ -175,7 +183,7 @@ def test_light_is_lost_once_in_each_place(observatory):
     image = instrument.optics.columns(
         [0.05, -0.11], None, RULE.nodes_nm, detector.cells(), pose=instrument.pose
     )
-    per_second = 1e3 * jnp.sum(instrument.response(telescope, detector))
+    per_second = 1e3 * RULE.weights_nm @ instrument.response(telescope, detector)
     charge = detector.gather(image).data.sum()
     np.testing.assert_allclose(per_second * PLAN.live_time_s * charge, by_hand, 1e-10)
 
@@ -217,7 +225,8 @@ def test_a_rule_reproduces_the_calibrated_rate():
         camera(gain=measured)
     fine = camera(gain=measured, rule=BandRule.from_band(BAND, bent))
     reference = jy_to_photons_per_nm_per_m2(1.0, fine.rule.nodes_nm)
-    rate = fine.response(Telescope(1.0), sensor()) @ reference
+    photons = fine.rule.weights_nm * reference
+    rate = fine.response(Telescope(1.0), sensor()) @ photons
     np.testing.assert_allclose(rate, 3.0, rtol=1e-7)
 
     part = Band(500.0, 510.0)
@@ -228,7 +237,7 @@ def test_a_rule_reproduces_the_calibrated_rate():
         camera(gain=whole, rule=rule)
     half = camera(gain=whole.for_part_of_band(part), rule=rule)
     reference = jy_to_photons_per_nm_per_m2(1.0, rule.nodes_nm)
-    rate = half.response(Telescope(1.0), sensor()) @ reference
+    rate = half.response(Telescope(1.0), sensor()) @ (rule.weights_nm * reference)
     share = np.log(510.0 / 500.0) / np.log(520.0 / 500.0)
     np.testing.assert_allclose(rate, 3.0 * share, rtol=1e-9)
 
@@ -339,7 +348,7 @@ def test_a_setting_passes_the_checks_of_what_it_changes(observatory):
             lambda o: o.settings["start"].telescope.area_m2, small, area_m2
         )
         telescope, detector, part = trial.configured(exposure(settings=["start"]))
-        return jnp.sum(part.response(telescope, detector))
+        return RULE.weights_nm @ part.response(telescope, detector)
 
     np.testing.assert_allclose(slope(20.0), 20.0 * 0.5 * 0.72, rtol=1e-12)
 
@@ -389,7 +398,7 @@ def test_a_setting_changes_values_and_not_hardware(observatory):
         (lambda o: o.instruments["blue"].pose.shift_arcsec, [0, 1], "does not have"),
         (lambda o: o.instruments["none"].pose, [0, 1], "does not have"),
         (lambda o: o.instruments["blue"].rule.band, BAND, "another instrument"),
-        (lambda o: o.instruments["blue"].rule.weights_nm, 0.0, "another band"),
+        (lambda o: o.instruments["blue"].rule.weights_nm, 0.0, "static property"),
         (area, [1.0, 2.0], "'new', telescope.area_m2: got a value of shape"),
         (lambda o: (area(o),), 3.0, "tuple of 1"),
     ):
@@ -458,6 +467,8 @@ def test_an_exposure_says_when_where_and_how_long():
         ({"start_s": np.nan}, "start_s of the exposure 'a'"),
         ({"start_s": [1.0, 2.0]}, "one number"),
         ({"pointing": Pointing(np.inf)}, "pointing of the exposure 'a'"),
+        ({"pointing": Pointing(1.0, roll_stop_deg=np.nan)}, "pointing of the"),
+        ({"pointing": Pointing(1.0, roll_stop_deg=[1.0, 2.0])}, "a roll of the"),
         ({"plan": FramePlan(10.0, 0)}, "'a' takes no frames"),
         ({"command": Wavefront(["tip"], [1.0], [[1.0]])}, "no spread"),
     ):
@@ -586,6 +597,17 @@ def test_the_star_lands_where_pointing_and_its_error_put_it(observatory):
     where, slope = star(jnp.array([1.5, 0.5])), jax.jacobian(star)(jnp.zeros(2))
     np.testing.assert_allclose(where, [0.0215, -0.0025], rtol=1e-12)
     np.testing.assert_allclose(slope, 1e-3 * np.eye(2), rtol=1e-12)
+
+
+def test_what_was_commanded_survives_and_names_do_not(observatory):
+    """Fails if a roll that turns is lost on the way to the camera, or a name is not."""
+    turning = exposure(pointing=Pointing(10.0, [1.0, 2.0], roll_stop_deg=58.0))
+    assert "roll 10 to 58 deg" in str(turning)
+    ready = prepare(SKY, observatory, turning)
+    assert (ready.pointing.roll_deg, ready.pointing.roll_stop_deg) == (10.0, 58.0)
+    side = prepare(SKY, observatory, exposure(instrument="side"))
+    blue = prepare(SKY, observatory, exposure())
+    assert jax.tree.structure(side) == jax.tree.structure(blue)
 
 
 def test_a_file_and_a_simulation_give_one_kind_of_frame():

@@ -324,26 +324,23 @@ class Instrument(eqx.Module):
         return isinstance(self.optics, AbstractOptics)
 
     def response(self, telescope: Telescope, detector: AbstractDetector) -> Array:
-        """Return the electrons per second that a photon flux gives at each node.
+        """Return the electrons that a photon on each m^2 of the pupil gives.
 
-        The product with a flux in photons/s/m^2/nm, summed over the nodes, is the
-        rate that all pixels together count if the optics pass everything. The weights
-        of the rule are in it. The optics' own loss and the detector's flat are not.
+        Times a flux in photons/s/m^2/nm, summed over the nodes with the weights of the
+        rule, it is the rate that all pixels together count if the optics pass
+        everything. The optics' own loss and the detector's flat are not in it.
 
         Args:
             telescope: The telescope that feeds this instrument.
             detector: The detector that this instrument names.
 
         Returns:
-            Electrons per photon/m^2/nm, shape (Q,).
+            Electrons per photon/m^2 at each node of the rule, shape (Q,).
         """
         nodes = self.rule.nodes_nm
         if isinstance(self.gain, ZeroPoint):
-            counted = self.gain.electrons_per_photon_m2(nodes)
-        else:
-            counted = telescope.area_m2 * self.gain(nodes)
-            counted = counted * detector.quantum_yield(nodes)
-        return self.rule.weights_nm * counted
+            return self.gain.electrons_per_photon_m2(nodes)
+        return telescope.area_m2 * self.gain(nodes) * detector.quantum_yield(nodes)
 
 
 class Configuration(NamedTuple):
@@ -481,8 +478,6 @@ class Observatory(eqx.Module):
                 )
             path, old = pairs[slot.index]
             field = jax.tree_util.keystr(path)[1:]
-            if "].rule." in field:
-                raise ValueError(f"{what} picks {field}; another band is another rule")
             if news[slot.index] is not None:
                 raise ValueError(f"{what} picks {field} twice")
             news[slot.index] = _fit(f"{what}, {field}", old, new)

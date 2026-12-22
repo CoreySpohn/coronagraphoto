@@ -24,7 +24,7 @@ from hwoutils.epoch import Epoch
 from hwoutils.leaves import as_float_leaf, as_leaf, is_concrete, require_range
 from hwoutils.numerics import roundoff
 from hwoutils.precision import float_dtype, require_float64
-from hwoutils.status import NONFINITE, is_left_out, is_unknown
+from hwoutils.status import NONFINITE, REJECTED, as_status, is_left_out, is_unknown
 from jaxtyping import Array, ArrayLike
 from optixstuff import FramePlan, Pointing
 from optixstuff.light import Wavefront
@@ -47,9 +47,6 @@ __all__ = [
     "prepare",
     "read_date",
 ]
-
-REJECTED = 1 << 11
-"""The record itself says that this pixel is bad. This bit is of the kind unknown."""
 
 
 @contextmanager
@@ -138,12 +135,14 @@ class Exposure(eqx.Module):
         start_s: Start in seconds from the epoch of the target's scene, or None.
         start_rounded_to_s: Step to which the start was rounded when it was written
             down, such as 0.001 for a file header with milliseconds.
-        pointing: Roll, and where the telescope puts the target relative to the mask.
-            It moves the star on the mask. An instrument's pose moves the image only.
+        pointing: Roll, at the start and the stop if it changes, and where the
+            telescope puts the target relative to the mask. It moves the star on the
+            mask. An instrument's pose moves the image only.
         plan: Frames taken, one after the other. A ramp is one frame.
         settings: Names of the settings of the observatory that hold.
         command: Known wavefront that a mirror adds during this exposure, by mode, or
             None. It is the whole of it: it does not add to that of earlier exposures.
+            It adds to the optics' own wavefront and to a drift, mode by mode.
         slew_kick_nm: What a slew just before this exposure did to the drifting modes,
             as a belief, or None without a slew. Exposures that start together with
             the same belief share one kick.
@@ -217,8 +216,9 @@ class Exposure(eqx.Module):
             require_range(f"start_s of {what}", self.start_s)
             require_float64(what, self.start_s)
         require_range(f"start_rounded_to_s of {what}", self.start_rounded_to_s, 0.0)
-        if self.pointing.roll_deg.shape != ():
-            raise ValueError(f"roll_deg of {what} must be one number")
+        for roll in (self.pointing.roll_deg, self.pointing.roll_stop_deg):
+            if roll is not None and roll.shape != ():
+                raise ValueError(f"a roll of {what} must be one number")
         for value in jax.tree.leaves(self.pointing):
             require_range(f"pointing of {what}", value)
         if self.plan.live_time_s.shape != ():
@@ -237,11 +237,14 @@ class Exposure(eqx.Module):
         else:
             start = f"from {_as_time(self.start).isot} {self.start.scale.upper()}"
         frames, offset = self.plan, self.pointing.offset_mas
+        roll = f"roll {float(self.pointing.roll_deg):g}"
+        if self.pointing.roll_stop_deg is not None:
+            roll += f" to {float(self.pointing.roll_stop_deg):g}"
         parts = [
             f"{self.identity!r}: {self.target!r} with {self.instrument!r}",
             start,
             f"{float(frames.n_frames):g} frames of {float(frames.frame_time_s):g} s",
-            f"roll {float(self.pointing.roll_deg):g} deg",
+            f"{roll} deg",
         ]
         if offset is not None and np.any(offset):
             parts.append(f"star at ({float(offset[0]):g}, {float(offset[1]):g}) mas")
@@ -264,7 +267,8 @@ class PreparedExposure(eqx.Module):
         scene: Scene of the target.
         telescope: The telescope, with the settings of the exposure.
         detector: The detector, with the settings of the exposure.
-        instrument: The instrument, with the settings of the exposure.
+        instrument: The instrument, with the settings of the exposure. It has lost the
+            name of its detector, which is the one above.
         start_s: Start of the first frame, in seconds from ``scene.epoch``.
         stop_s: End of the light of the last frame.
         pointing: Roll, and where the star lands behind the mask: the commanded offset
@@ -336,10 +340,10 @@ def prepare(
         scene,
         telescope,
         detector,
-        instrument,
+        replace(instrument, detector=""),
         start,
         start + span,
-        Pointing(exposure.pointing.roll_deg, offset_mas),
+        replace(exposure.pointing, offset_mas=offset_mas),
         exposure.plan,
         exposure.command,
         kick,
@@ -411,7 +415,8 @@ def check_exposures(
         epochs[exposure.target] = ready.scene.epoch
         start = float(ready.start_s)
         stop = start + float(exposure.plan.occupied_time_s(ready.detector.hardware))
-        busy.append((ready.instrument.detector, start, stop, name, exposure))
+        detector = observatory.instruments[exposure.instrument].detector
+        busy.append((detector, start, stop, name, exposure))
     if len(set(epochs.values())) > 1:
         raise ValueError(f"the targets count time from different epochs: {epochs}")
     busy.sort(key=lambda entry: entry[:3])
@@ -468,8 +473,8 @@ class Frame(eqx.Module):
         self.exposure = exposure
         self.data = as_float_leaf(data).astype(float_dtype())
         unusable = jnp.where(jnp.isfinite(self.data), 0, NONFINITE)
-        words = jnp.broadcast_to(words.astype(jnp.int32), self.data.shape)
-        self.status = (words | unusable).astype(jnp.int32)
+        words = jnp.broadcast_to(as_status(words), self.data.shape)
+        self.status = words | unusable.astype(jnp.int32)
 
     def __check_init__(self):
         """Refuse data that are not one image."""

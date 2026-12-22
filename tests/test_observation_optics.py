@@ -125,20 +125,21 @@ def test_rate_camera():
     rates = cp.expected(scene, old, exp, sampling=sampling)
     assert jnp.all(rates.supported)
     result = expected({"a": scene}, obs, visit(53.0))
+    light = result.collected.charge.data
     for i, name in enumerate(("star_leakage", "planet", "exozodi", "local_zodi")):
         truth = getattr(rates, name)[0] * 20
         assert truth.max() > 0
         np.testing.assert_allclose(
-            result.data[i], truth, rtol=0, atol=2e-10 * float(truth.max())
+            light[i], truth, rtol=0, atol=2e-10 * float(truth.max())
         )
     mean, _ = detector.hardware.mean_and_variance(rates, PLAN)
-    np.testing.assert_allclose(result.data.sum(0), mean[0] + 3, rtol=2e-10)
+    np.testing.assert_allclose(result.image.data, mean[0] + 3, rtol=2e-10)
 
 
 @vv.case("image-geometry", "code-verification")
 @pytest.mark.medium(reason="propagate a pupil through four sky components")
 def test_live_and_settings():
-    """Halving field amplitude quarters every light term, with the bias fixed."""
+    """Halving field amplitude quarters every light term."""
     grid = PixelGrid.pupil(16)
     x, y = grid.coordinates()
     pupil = po.Field((x * x + y * y < 0.25) * 1.0, grid, po.PlaneKind.PUPIL)
@@ -154,14 +155,11 @@ def test_live_and_settings():
     sky = {"a": system(dust=True)}
 
     def render(name, roll):
-        return expected(sky, obs, visit(roll, settings=(name,)))
+        return expected(sky, obs, visit(roll, settings=(name,))).collected.charge
 
     full, half = render("full", 30.0), render("half", 30.0)
-    assert jnp.all(full.data[:4].sum((1, 2)) > 0)
-    np.testing.assert_allclose(
-        half.data[:4], 0.25 * full.data[:4], rtol=float(ulps(64, 1.0))
-    )
-    np.testing.assert_array_equal(full.data[4], half.data[4])
+    assert jnp.all(full.data.sum((1, 2)) > 0)
+    np.testing.assert_allclose(half.data, 0.25 * full.data, rtol=float(ulps(64, 1.0)))
     # Due north at 0.10 arcsec, rolled 30 degrees toward the east.
     assert np.unravel_index(full.data[1].argmax(), (11, 11)) == (8, 7)
     assert np.unravel_index(render("full", -30.0).data[1].argmax(), (11, 11)) == (8, 3)
