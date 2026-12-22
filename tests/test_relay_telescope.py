@@ -138,12 +138,13 @@ def test_a_missing_telescope_root_fails_loudly_and_the_record_builder_binds_it()
     Truth: exact. The relay's cached reads are owner-qualified onto the
     ``telescope`` owner; binding them with the coronagraph root alone must raise a
     ValueError naming the unknown owner and the known ones (no silent drop or
-    wrong path). The record builder, which binds the telescope root, completes
-    and lists the surface and the pupil among its reads.
+    wrong path). The record builder binds the telescope root. Its sky map is a live
+    read of the relay, so the pupil is not among the frozen reads for its sake.
     """
     observatory = toy_observatory()
     sel = observatory.select("f1")
-    reads = sel.coronagraph.frozen_reads("uniform_sky_map")
+    assert sel.coronagraph.frozen_reads("uniform_sky_map") == ()
+    reads = sel.coronagraph.frozen_reads("uniform_sky_profile")
     assert any(read.startswith("telescope.") for read in reads)
     with pytest.raises(
         ValueError, match=r"unknown read owner 'telescope'.*coronagraph"
@@ -160,7 +161,7 @@ def test_a_missing_telescope_root_fails_loudly_and_the_record_builder_binds_it()
             _units(
                 sel, sel.coronagraph, Quadrature.build((FILTERS["f1"][0],), order=2)
             ),
-            ("uniform_sky_map",),
+            ("uniform_sky_profile",),
             None,
         )
     scene = with_zodi(toy_scene(), LeinertZodi())

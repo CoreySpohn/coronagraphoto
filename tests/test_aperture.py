@@ -2608,12 +2608,11 @@ def test_a_traced_finite_star_on_a_path_keeps_the_documented_nan():
 
 @pytest.mark.medium(reason="a path coronagraph calibration and one response")
 def test_a_path_coronagraph_response_carries_calibration_and_refuses_when_stale():
-    """Fails if a stale calibration is read through a cached reader.
+    """Fails if a response built for another stop is accepted.
 
-    Basis: exact. The response carries the calibration stamps of the path model.
-    After the stop is edited without ``recalibrated()`` (by a factor that leaves
-    the live probe equal), a record builder that reads the cached sky map
-    raises, and the response built from the live readers alone still runs.
+    Basis: exact. The response carries the calibration stamps of the path model. The
+    record reads the sky map live, so a stop changed within the tolerance of the probe
+    needs no recalibration. A stop at half its transmission does not match the response.
     """
     observatory, scale = _path_world()
     scene = make_system(separation_arcsec=0.5 * scale, smooth_planet=True)
@@ -2627,14 +2626,18 @@ def test_a_path_coronagraph_response_carries_calibration_and_refuses_when_stale(
     )
     assert any(label.startswith("coronagraph.") for label, _ in response.built_at)
     cp.aperture_record(scene, observatory, exposure, response, sampling=sampling)
-    edited = eqx.tree_at(
-        lambda o: o.instruments[0].coronagraph.core_path.stages[-1].op.transmission,
-        observatory,
-        replace_fn=lambda t: (1.0 + 1e-6) * t,
-    )
-    # The stale cached read is refused after the response check has reported.
-    with pytest.raises(StampMismatchError, match="recalibrated"):
-        cp.aperture_record(scene, edited, exposure, response, sampling=sampling)
+
+    def with_stop(factor):
+        return eqx.tree_at(
+            lambda o: o.instruments[0].coronagraph.core_path.stages[-1].op.transmission,
+            observatory,
+            replace_fn=lambda t: factor * t,
+        )
+
+    edited = with_stop(1.0 + 1e-6)
+    cp.aperture_record(scene, edited, exposure, response, sampling=sampling)
+    with pytest.raises(ValueError, match="built for another coronagraph"):
+        cp.aperture_record(scene, with_stop(0.5), exposure, response, sampling=sampling)
     live = cp.aperture_response(
         _sel(edited),
         sampling.quadrature,
