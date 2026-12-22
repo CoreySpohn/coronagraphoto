@@ -748,7 +748,8 @@ def observe(
     image grid. The variance and flags are absent, and every pixel is marked
     valid when the status word is admitted (below). ``built_at`` records the
     producer, its version, the detector class and the sampling's ``layout``
-    stamp, so two observations built from one sampling stack.
+    stamp. A readout that measures only part of the live time also records
+    its ``effective_time_fraction`` for conversion back to a rate.
 
     An image drops the status word of the expected rates, so the policy is
     applied here (``optixstuff.status_ok``). Where the word is not admitted,
@@ -839,6 +840,8 @@ def observe(
         quantity,
     )
     policy = {"unverified": "allow"} if unverified == "allow" else {}
+    if detector.effective_time_fraction != 1.0:
+        policy["effective_time_fraction"] = detector.effective_time_fraction
     built_at = merge_stamps(
         build_stamps(
             producer="coronagraphoto.observe",
