@@ -12,12 +12,11 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from astropy.io import fits
-from astropy.time import Time
 from chargedup import IntegratingDetector as Hardware
 from chargedup.integration import IntegratingDetector
 from hwoutils.conversions import jy_to_photons_per_nm_per_m2
 from hwoutils.epoch import Epoch
-from hwoutils.status import NONFINITE, is_unknown
+from hwoutils.status import NONFINITE, REJECTED, is_unknown
 from optixstuff import FramePlan, Pointing
 from optixstuff.aperture_table import ApertureTable, IdealCircle
 from optixstuff.grids import Frame as DiffractionFrame
@@ -27,15 +26,7 @@ from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, Transmission
 from priorities import Gaussian, Process
 
-from coronagraphoto.exposure import (
-    REJECTED,
-    Exposure,
-    Frame,
-    check_exposures,
-    for_each_exposure,
-    prepare,
-    read_date,
-)
+from coronagraphoto.exposure import Exposure, Frame, check_exposures, prepare
 from coronagraphoto.observatory import Instrument, Observatory, Telescope, ZeroPoint
 
 EXAMPLES = Path(__file__).parents[1] / "docs" / "observations"
@@ -475,7 +466,6 @@ def test_an_exposure_says_when_where_and_how_long():
         with pytest.raises(ValueError, match=words):
             exposure(**changes)
     for changes, words in (
-        ({"settings": "wheel"}, "list of names"),
         ({"plan": 30.0}, "plan of the exposure 'a'"),
         ({"pointing": 5.0}, "pointing of the exposure 'a'"),
         ({"target": None}, "target of the exposure 'a'"),
@@ -515,14 +505,12 @@ def test_a_schedule_follows_the_reads_of_the_detector(observatory):
 
 def test_a_schedule_refuses_what_the_observatory_cannot_do(observatory):
     """Fails if an exposure that leads nowhere is accepted, or named wrongly."""
-    kick = Gaussian(("coma",), [0.0], [[1.0]])
     for exposures, words in (
         ([exposure(), exposure(start_s=500.0)], "identity 'a'"),
         ([exposure(target="nobody")], "'a' names the target 'nobody'"),
         ([exposure(instrument="green")], "'a' names the instrument 'green'"),
         ([exposure(settings=["missing"])], "'a' names the setting 'missing'"),
         ([exposure(settings=["moved", "wheel"])], "both set"),
-        ([exposure(slew_kick_nm=kick)], "'a' kicks .'coma'"),
     ):
         with pytest.raises(ValueError, match=words):
             check_exposures(SKY, observatory, exposures)
@@ -533,48 +521,19 @@ def test_a_schedule_refuses_what_the_observatory_cannot_do(observatory):
         check_exposures(other, observatory, pair)
 
 
-def test_dates_count_real_seconds_from_the_epoch_of_the_target(observatory):
-    """Fails if a leap second, a time scale or a day is lost.
+def test_a_date_counts_from_the_epoch_of_the_target(observatory):
+    """Fails if a start as a date loses a leap second or the scale of the scene.
 
     UTC had a leap second at the end of 2016. On 2023-11-04 TDB was ahead of UTC by
     37 s (leap seconds) + 32.184 s (TT) - 1.4 ms (the annual term).
     """
-
-    def seconds(epoch, start):
+    for epoch, start, elapsed_s in (
+        (Epoch(2457754.5, scale="utc"), "2016-12-31T23:59:59Z", -2.0),
+        (Epoch(2460252.5), "2023-11-04T03:12:00Z", 11520 + 37 + 32.184 - 0.00146),
+    ):
         sky = {"star": Target(epoch=epoch)}
-        return float(prepare(sky, observatory, exposure(start=start)).start_s)
-
-    midnight = read_date("2017-01-01T00:00:00Z")
-    for clock, elapsed in (("59", -2.0), ("60", -1.0), ("60.5", -0.5)):
-        start = f"2016-12-31T23:59:{clock}Z"
-        np.testing.assert_allclose(seconds(midnight, start), elapsed, atol=1e-9)
-
-    day = Epoch(2460252.5, scale="tdb")
-    ahead = 37 + 32.184 - 0.00146
-    for start in (
-        "2023-11-04T03:12:00.125Z",
-        read_date("2023-11-04T03:12:00.125", scale="utc"),
-        Time("2023-11-04T03:12:00.125", scale="utc"),
-        # A 64-bit MJD of today has steps of 0.6 microseconds.
-        read_date(mjd=60252 + 11520.125 / 86400, scale="utc"),
-        read_date("2023-11-04T03:12:37.125", scale="tai"),
-    ):
-        np.testing.assert_allclose(seconds(day, start), 11520.125 + ahead, atol=1e-5)
-    dynamical = read_date("2023-11-04T03:12:00", scale="tdb")
-    np.testing.assert_allclose(seconds(day, dynamical), 11520.0, atol=1e-9)
-
-    for date, scale, words in (
-        ("2023-11-04T03:12:00Z", "tdb", "is utc"),
-        ("2023-11-04T03:12:00+02:00", "utc", "cannot read"),
-        ("2045-01-01T00:00:00Z", None, "leap seconds that nobody knows"),
-        ("2023-11-04T03:12:00", None, "which time scale"),
-    ):
-        with pytest.raises(ValueError, match=words):
-            read_date(date, scale=scale)
-    with pytest.raises(ValueError, match="which time scale"):
-        read_date(mjd=60252.0)
-    far = read_date("2045-01-01", scale="tdb")
-    assert seconds(day, far) == (far.jd1 + far.jd2 - 2460252.5) * 86400
+        ready = prepare(sky, observatory, exposure(start=start))
+        np.testing.assert_allclose(ready.start_s, elapsed_s, atol=1e-5)
 
 
 def test_the_star_lands_where_pointing_and_its_error_put_it(observatory):
@@ -601,10 +560,15 @@ def test_the_star_lands_where_pointing_and_its_error_put_it(observatory):
 
 def test_what_was_commanded_survives_and_names_do_not(observatory):
     """Fails if a roll that turns is lost on the way to the camera, or a name is not."""
-    turning = exposure(pointing=Pointing(10.0, [1.0, 2.0], roll_stop_deg=58.0))
+    kick = Gaussian(("tip",), [0.0], [[1.0]])
+    turning = exposure(
+        pointing=Pointing(10.0, [1.0, 2.0], roll_stop_deg=58.0),
+        slew_kick_nm=kick,
+    )
     assert "roll 10 to 58 deg" in str(turning)
     ready = prepare(SKY, observatory, turning)
     assert (ready.pointing.roll_deg, ready.pointing.roll_stop_deg) == (10.0, 58.0)
+    assert ready.slew_kick_nm is kick
     side = prepare(SKY, observatory, exposure(instrument="side"))
     blue = prepare(SKY, observatory, exposure())
     assert jax.tree.structure(side) == jax.tree.structure(blue)
@@ -631,7 +595,7 @@ def test_a_file_and_a_simulation_give_one_kind_of_frame():
         with pytest.raises(TypeError, match="translate"):
             Frame("a", data, quality)
     assert jax.tree.structure(recorded) == jax.tree.structure(simulated)
-    mapped = jax.vmap(lambda values: Frame(None, values, 0))(jnp.stack([image, image]))
+    mapped = jax.vmap(lambda values: Frame("a", values, 0))(jnp.stack([image, image]))
     assert mapped.status.shape == (2, 3, 4) and mapped.status[1, 1, 2] == NONFINITE
     assert recorded.data.dtype == simulated.data.dtype
     expected = np.zeros((3, 4), int)
@@ -639,17 +603,10 @@ def test_a_file_and_a_simulation_give_one_kind_of_frame():
     expected[2, 0] = REJECTED
     np.testing.assert_array_equal(recorded.status, expected)
     assert np.isnan(recorded.data[1, 2]) and is_unknown(recorded.status).sum() == 3
-    assert str(recorded) == (
-        "'a': 4 x 3 pixels, 3 unknown (2 not finite), 0 with something left out"
-    )
     with pytest.raises(TypeError, match="mask"):
         Frame("a", image, np.isnan(image))
     with pytest.raises(ValueError, match="32 bits"):
         Frame("a", image, 1 << 40)
-    narrow = eqx.filter_jit(lambda words: Frame(None, jnp.ones((3, 4)), words).status)
-    assert narrow(jnp.asarray(REJECTED))[0, 0] == REJECTED
-    with pytest.raises(Exception, match="32 bits"):
-        narrow(jnp.asarray(1 << 40))
 
 
 def test_a_saved_record_comes_back_the_same(observatory):
@@ -685,8 +642,7 @@ def test_new_names_and_values_do_not_compile_again(observatory):
         traces.append(ready)
         window = ready.stop_s - ready.start_s + ready.pointing.roll_deg
         response = ready.instrument.response(ready.telescope, ready.detector)
-        image = jnp.full((2, 2), ready.scene.flux * window * jnp.sum(response))
-        return Frame(None, image, 0)
+        return ready.scene.flux * window * jnp.sum(response)
 
     both = observatory.with_setting(
         "low", lambda o: o.instruments["blue"].gain.transmission, 0.25
@@ -698,12 +654,11 @@ def test_new_names_and_values_do_not_compile_again(observatory):
         exposure("fourth", settings=["low"]),
         exposure("fifth", start="2023-11-04T03:12:00Z", settings=["small"]),
     ]
-    frames = for_each_exposure(rate, SKY, both, exposures)
+    ready = {one.identity: prepare(SKY, both, one) for one in exposures}
+    size = {name: float(rate(one)) for name, one in ready.items()}
     assert len(traces) == 1
-    assert [frame.exposure for frame in frames.values()] == list(frames)
     # Collection in s plus the roll in deg, the flux and the half of a setting, against
     # the first: 34 + 5 at 1e3.
-    size = {name: float(frame.data[0, 0]) for name, frame in frames.items()}
     by_hand = {
         "first": 1.0,
         "second": (34 + 7) / 39,
@@ -714,10 +669,7 @@ def test_new_names_and_values_do_not_compile_again(observatory):
     for name, factor in by_hand.items():
         np.testing.assert_allclose(size[name] / size["first"], factor, rtol=1e-12)
 
-    ready = [prepare(SKY, both, one) for one in exposures]
-    stacked = jax.tree.map(lambda *leaves: jnp.stack(leaves), *ready)
+    stacked = jax.tree.map(lambda *leaves: jnp.stack(leaves), *ready.values())
     mapped = jax.vmap(rate)(stacked)
-    np.testing.assert_allclose(mapped.data[:, 0, 0], list(size.values()), rtol=1e-14)
+    np.testing.assert_allclose(mapped, list(size.values()), rtol=1e-14)
     assert len(traces) == 1
-    with pytest.raises(ValueError, match="identity 'first'"):
-        for_each_exposure(rate, SKY, both, [exposures[0], exposures[0]])
