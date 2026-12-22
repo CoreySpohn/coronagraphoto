@@ -53,6 +53,7 @@ from coronagraphoto.aperture_counts import (
 from coronagraphoto.exposure import Exposure, prepare
 from coronagraphoto.observation import collect
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
+from tests.test_observation import Spot as GaussianDust
 
 pytestmark = pytest.mark.float64_only(reason="light over ten decades in one sum")
 BAND = Band(500.0, 550.0)
@@ -183,6 +184,20 @@ def survey():
     return reduce_to_apertures(camera(), "cam", CIRCLE, lattice(), DIAMETERS)
 
 
+@pytest.fixture(scope="module")
+def coupled():
+    """A camera whose pixels leak into each other, and its sums.
+
+    The recorded pixels are a window in the array, so neighbors outside feed them.
+    """
+    leak = InterpixelCapacitance([[0.02, 0.0, 0.03]])
+    detector = IntegratingDetector(
+        chip(21, ipc=leak).hardware, 2, origin_yx=(2, 2), shape=(17, 17), offset_e=3.0
+    )
+    cam = camera(detector=detector)
+    return cam, reduce_to_apertures(cam, "cam", CIRCLE, lattice(), DIAMETERS)
+
+
 def compare(table, cam, at, planet_atol):
     """Compare all sums of a table with those of the image, in light and in noise."""
 
@@ -218,6 +233,31 @@ def test_a_table_gives_the_sums_of_the_image(survey):
     their largest light.
     """
     compare(survey, camera(), places(lattice()), planet_atol=3e-2)
+
+
+@vv.case("aperture-sums", "code-verification")
+def test_a_table_is_exact_at_the_points_of_its_lattice(coupled):
+    """Fails if a window around an aperture cuts off a weight, with coupled pixels.
+
+    Nothing is interpolated in place, and the diameter is one of the table. Another
+    planet still is, between cells. The cells hold no light below a millionth of the
+    largest.
+    """
+    cam, table = coupled
+    sky, points = {"a": scene(diameter_lod=0.1)}, lattice()
+    for column, row in ((3, 8), (6, 6), (9, 2)):
+        x, y = points.pixel_to_unit(column, row)
+        at = jnp.stack(SkyOrientation(ROLL, -1).detector_to_sky(x, y))
+        ours = counts(sky, table, visit(), at, PERFECT)
+        image = counts(sky, cam, visit(), at, PERFECT, aperture=CIRCLE, frame=FRAME)
+        for name in ("gain", "read"):
+            np.testing.assert_allclose(
+                getattr(ours, name), getattr(image, name), rtol=1e-9, err_msg=name
+            )
+        parts = np.array([BACKGROUND.index(n) for n in BACKGROUND if n != "planets"])
+        np.testing.assert_allclose(
+            ours.background[:, parts], image.background[:, parts], rtol=1e-6
+        )
 
 
 @vv.case("aperture-sums", "code-verification")
@@ -261,7 +301,7 @@ def vortex():
 
 @vv.case("aperture-sums", "code-verification")
 @pytest.mark.parametrize("kind", ["plain", "coupled"])
-def test_the_variance_is_the_scatter_of_drawn_frames(survey, kind):
+def test_the_variance_is_the_scatter_of_drawn_frames(kind, request):
     """Fails if a noise is missing, counted twice, or has the wrong power of time.
 
     10,000 visits. Each has a frame of a planet and all the rest, and half that time on
@@ -270,23 +310,11 @@ def test_the_variance_is_the_scatter_of_drawn_frames(survey, kind):
     coupled. The scatter of 10,000 draws is known to 1.4 percent of the variance, one
     standard deviation, and four are allowed.
     """
-    detector = chip()
-    if kind == "coupled":
-        coupling = InterpixelCapacitance([[0.02, 0.0, 0.03]])
-        # An interior window: its neighbors feed it.
-        detector = IntegratingDetector(
-            chip(21, ipc=coupling).hardware,
-            2,
-            origin_yx=(2, 2),
-            shape=(17, 17),
-            offset_e=3.0,
-        )
-    cam = camera(detector=detector)
-    table = (
-        reduce_to_apertures(cam, "cam", CIRCLE, lattice(), DIAMETERS)
-        if kind == "coupled"
-        else survey
-    )
+    if kind == "plain":
+        cam, table = camera(), request.getfixturevalue("survey")
+    else:
+        cam, table = request.getfixturevalue("coupled")
+    detector = cam.detectors["chip"]
     left = Subtraction(star=0.15, reference_share=1 / 3, basis="set by this test")
     lone = scene()
     others = eqx.tree_at(lambda s: s.valid, lone, jnp.array([False, True]))
@@ -507,7 +535,10 @@ def test_a_larger_telescope_and_a_narrower_band(survey):
     is built as such for the image, and the table only gets a number. The half of the
     band has a rule of its own for the image.
     """
-    wide, sky = 1.25, {"a": scene(diameter_lod=0.1)}
+    # The dust has a size of its own: one that falls as 1/r^2 looks the same enlarged.
+    dust = GaussianDust(jnp.array(1.0), 0.06)
+    system = eqx.tree_at(lambda s: s.disk, scene(diameter_lod=0.1), dust)
+    wide, sky = 1.25, {"a": system}
     lod = LOD / wide
 
     class Smaller(Spot):
