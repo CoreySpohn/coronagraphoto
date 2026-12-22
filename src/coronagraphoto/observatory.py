@@ -181,7 +181,9 @@ class Instrument(eqx.Module):
             With a camera it moves the image on the entrance of the camera.
         camera: A spectrograph between the optics and the detector, or None if the
             optics put their light on the detector. Its ``rule(band)`` has nodes that
-            are close enough for a smooth spectrum, and a wider rule is refused.
+            are close enough for a smooth spectrum, and a wider rule is refused. The
+            observatory refuses a detector whose pixels have another size than the
+            spectrograph wants, or that ends before the spectra do.
     """
 
     optics: AbstractOptics | ApertureTable
@@ -297,6 +299,11 @@ class Observatory(eqx.Module):
                     f"{instrument.detector!r}, and there are only "
                     f"{list(self.detectors)}"
                 )
+            if instrument.camera is not None and is_concrete(instrument.camera):
+                # A window may cut spectra. It is the array that has to hold them.
+                array = self.detectors[instrument.detector].hardware.grid
+                with jax.ensure_compile_time_eval():
+                    instrument.camera.check_detector(array)
         for name, changed in self.settings.items():
             self._check_setting(name, changed)
 
@@ -486,9 +493,10 @@ def _check_owners(parts, path) -> None:
     """Run the constructor checks of every module that holds a changed leaf.
 
     Replacing a leaf does not construct anything, so nothing else runs them. The
-    innermost owner comes first, because its message is the closest to the value.
+    innermost owner comes first, because its message is the closest to the value. The
+    observatory comes last: it compares a spectrograph with the detector behind it.
     """
-    owners, node = [], parts
+    owners, node = [parts], parts
     for key in path:
         if isinstance(key, jax.tree_util.GetAttrKey):
             node = getattr(node, key.name)
