@@ -598,6 +598,10 @@ def photon_rates(
     every other source as it would be alone; :func:`planet_source_support` and
     :func:`field_source_support` report which.
 
+    With charge diffusion installed, the detector averages the displaced
+    optical pixel integrals with a ten-point Gaussian rule per axis. Every
+    displacement must be covered for a pixel to be supported.
+
     A hardware image offset shifts the star, planets, field point sources,
     speckle and local zodi together. The extended renders do not take a shift
     yet: a disk read through a coronagraph whose scene render refuses it, and

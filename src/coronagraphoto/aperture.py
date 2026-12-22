@@ -399,6 +399,14 @@ def _sample_ring(
     return jax.lax.map(node, wavelengths_nm)
 
 
+def _require_no_diffusion(detector):
+    """Aperture tables have no pixel image to redistribute."""
+    if getattr(detector, "response", None) is not None:
+        raise NotImplementedError(
+            "aperture tables cannot apply charge diffusion; use expected images"
+        )
+
+
 def _band_models(detector, coro, quadrature, rule):
     """Per band: coronagraph model, lambda/D frame and aperture radius in pixels."""
     scale = float(detector.pixel_scale_arcsec)
@@ -774,6 +782,7 @@ def aperture_response(
     """
     require_selected(selected)
     selected.require_imager()
+    _require_no_diffusion(selected.detector)
     precision_of(selected)
     precision_of(quadrature)
     if not isinstance(rule, Circular) or rule.centre != "source":
@@ -1073,6 +1082,7 @@ def aperture_record(
             or ``exposure.time_d`` does not contain exactly one element.
     """
     _refuse_field_light(scene, "aperture_record")
+    _require_no_diffusion(observatory.select(exposure.instrument).detector)
     sel, coro, time_d, speckle_time_d = _host_stage(
         scene, observatory, exposure, sampling
     )

@@ -14,6 +14,7 @@ from conftest import (
     GaussianCoronagraph,
     IntegratedGaussianCoronagraph,
     exposure_for,
+    gaussian_pixels,
     make_path,
     make_system,
     with_instrument,
@@ -323,3 +324,36 @@ def test_band_product_shift_lands_at_the_commanded_pixel_at_every_node(
             after[inner], rolled[inner], rtol=0, atol=atol, err_msg=name
         )
         assert np.abs(after - before).max() > 0.1 * before.max(), name
+
+
+def test_diffusion_broadens_the_integrated_planet_once(gaussian_observation):
+    """Independent Gaussian widths add in quadrature before the pixel integral.
+
+    At 540 nm the PSF width is 0.35 lambda/D. A diffusion sigma of 0.4 pixels
+    broadens both axes. The second moment grows by 0.16 pixel squared per axis
+    up to finite stamp loss, so compare the entire truncated Gaussian instead.
+    """
+    cu = pytest.importorskip("chargedup")
+    coro = _ShiftableGaussian(Band(480, 720), True)
+    scene, obs, event, _ = gaussian_observation(coro=coro)
+    detector = cu.IntegratingDetector(
+        pixel_scale_arcsec=0.008,
+        shape=(12, 12),
+        response=cu.ChargeResponse(4.0),
+        pixel_pitch_um=(10.0, 10.0),
+    )
+    obs = with_instrument(obs, detector=detector)
+    sampling = cp.build_sampling(obs, event, scene=scene, order=1, field_lod=0.0)
+    with pytest.raises(NotImplementedError, match="diffusion"):
+        cp.aperture_response(obs.select("imager"), sampling.quadrature)
+    actual = cp.expected(scene, obs, event, sampling=sampling).planet[0]
+    grid = detector.grid.to_lod(540.0, coro.frame)
+    east, north = scene.positions(jnp.zeros(1))[:, 0, 0]
+    x, y = event.pointing.detector_offsets_arcsec(east, north, -1)
+    scale = coro.frame.lod_to_arcsec(540.0)
+    sigma = jnp.hypot(0.35, 0.4 * grid.step)
+    expected = gaussian_pixels(detector, coro.frame, 540.0, x / scale, y / scale, sigma)
+    # Ten Gaussian nodes per axis resolve pixel flux fractions to 1e-8.
+    np.testing.assert_allclose(
+        actual / actual.sum(), expected / expected.sum(), rtol=0, atol=1e-8
+    )

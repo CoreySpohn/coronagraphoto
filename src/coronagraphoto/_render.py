@@ -25,6 +25,7 @@ from optixstuff.coronagraph import (
     AbstractImagingCoronagraph,
     AbstractSceneCoronagraph,
     MultiBandCoronagraph,
+    on_grid,
 )
 from optixstuff.grids import (
     SkyOrientation,
@@ -285,6 +286,10 @@ def _node_rates(
             if defer_scenes:
                 deferred[name] = replace(cells, data=gain * cells.data)
                 return zero
+            if getattr(sel.detector, "response", None) is not None:
+                # Scene operators may implement only an unshifted native read.
+                image = coro.render_scene(cells, wavelength_nm, grid=native).image
+                return gain * on_grid(image, pixels, **shift).data
             rendered = coro.render_scene(cells, wavelength_nm, grid=pixels, **shift)
             return gain * rendered.image.data
 
@@ -671,7 +676,28 @@ def _apply_scene_operator(total, model, center, grid, shift_pix):
 
 
 @eqx.filter_jit
-def _render(
+def _render(scene, sel, *args, **kwargs):
+    """Average the shifted optical pixel integrals before applying detector noise."""
+    render = partial(_render_at_shift, scene, sel, *args, **kwargs)
+    response = getattr(sel.detector, "response", None)
+    if response is None:
+        return render()
+    offsets, weights = response.displacements(sel.detector.pixel_pitch_um)
+    # Diffusion commutes with pixel integration. Query the optics for each
+    # displaced box, including light beyond the edge of the detector.
+    values, static, speckle, words = jax.lax.map(
+        lambda xy: render(diffusion_xy=xy), offsets
+    )
+    static = jnp.all(static, axis=0)
+    speckle = jnp.all(speckle, axis=0)
+    kept = static if kwargs["static_beyond_speckle"] else static & speckle
+    if kwargs["kind"] == "photons":
+        kept = kept[:, None]
+    total = jax.tree.map(lambda v: jnp.einsum("i,i...->...", weights, v), values)
+    return _zero_unsupported(total, kept), static, speckle, jnp.bitwise_or.reduce(words)
+
+
+def _render_at_shift(
     scene,
     sel,
     observer,
@@ -688,6 +714,7 @@ def _render(
     uniform_sky,
     image_offset=True,
     static_beyond_speckle=False,
+    diffusion_xy=None,
 ):
     """Render every node of one observation as a single traced program.
 
@@ -712,6 +739,8 @@ def _render(
     grid = _exposure_grid(sel, pointing)
     offset = sel.image_offset_arcsec() if image_offset else None
     shift_pix = None if offset is None else grid.shift_to_pixels(offset)
+    if diffusion_xy is not None:
+        shift_pix = diffusion_xy if shift_pix is None else shift_pix + diffusion_xy
     centers = _band_centers(quadrature, sel)
     time_d = like(time_d, centers)
     if speckle_time_d is not None:
@@ -746,6 +775,7 @@ def _render(
     fold = (
         kind == "electrons"
         and coro.band_averaged
+        and diffusion_xy is None
         and (scene.disk is not None or galaxy_centres is not None)
         and all(models[owner].scene_operator_achromatic for owner in set(owners))
     )
