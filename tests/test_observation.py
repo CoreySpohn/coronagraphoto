@@ -1,5 +1,7 @@
 """Absolute electron counts, detector geometry and exposure derivatives."""
 
+from dataclasses import replace
+
 import equinox as eqx
 import ineedvalidation as vv
 import jax
@@ -27,6 +29,7 @@ from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, Transmission
 from optixstuff.toy_optics import ToyCoronagraph, ToySpectrograph
 from skyscapes.disk import AbstractDisk
+from skyscapes.light import sources
 from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import FlatStar, Planet, PrecomputedZodi, Scene
 
@@ -368,25 +371,34 @@ def test_a_star_without_a_size_is_a_star():
     np.testing.assert_array_equal(charges({"a": point}, camera(), visit())[0], small)
 
 
+def counting(obs):
+    """The same observatory with a detector that counts photons."""
+    hardware = eqx.tree_at(
+        lambda h: h.read_noise_e_rms, obs.detectors["array"].hardware, jnp.array(60.0)
+    )
+    counter = CountingDetector(hardware, em_gain=1000.0, threshold_e=300.0)
+    return Observatory(obs.telescope, {"array": counter}, obs.instruments)
+
+
 @vv.case("image-readout", "code-verification")
 def test_a_counting_detector_counts_the_sum_of_the_light():
     """Fails if counts of the components are added, or the detector's marks are lost.
 
     At several electrons per frame nearly every frame counts once, whatever the number
-    of components, and the detector cannot follow a pixel with hundreds.
+    of components, and the detector cannot follow a pixel with hundreds. The count of
+    a mean over time bins would be too high, by 21 percent in the brightest pixel of a
+    planet that turns through 5 lambda/D.
     """
-    obs = camera()
-    hardware = eqx.tree_at(
-        lambda h: h.read_noise_e_rms, obs.detectors["array"].hardware, jnp.array(60.0)
-    )
-    counter = CountingDetector(hardware, em_gain=1000.0, threshold_e=300.0)
-    obs = Observatory(obs.telescope, {"array": counter}, obs.instruments)
+    obs = counting(camera())
+    counter = obs.detectors["array"]
     image, collected = expected({"a": system(dust=True)}, obs, visit())
     charge = collected.charge.data
     own = counter.read_out(charge.sum(0), PLAN)
     np.testing.assert_array_equal(image.data, own)
     alone = jax.vmap(counter.read_out, (0, None))(charge, PLAN).sum(0)
     assert np.all(own < 2) and np.all(alone > 1.05 * own)
+    with pytest.raises(ValueError, match="one exposure for each part"):
+        expected({"a": system()}, obs, visit(), time_bins=2)
     bright = eqx.tree_at(lambda o: o.telescope.area_m2, obs, jnp.array(25400.0))
     lost, _ = expected({"a": system(dust=True)}, bright, visit())
     assert np.all(lost.status & HEAD_ACCURACY) and np.all(np.isnan(lost.data))
@@ -661,6 +673,17 @@ def test_a_dispersed_frame_holds_the_light_of_its_image():
     np.testing.assert_allclose(spread, due, rtol=1e-3)
 
 
+class Partly(Relay):
+    """An optic with fine detail that has no place for a planet in half of the band."""
+
+    def columns(self, offset, diameter, nodes_nm, *args, **options):
+        """Mark a planet as lost at the first node."""
+        image = super().columns(offset, diameter, nodes_nm, *args, **options)
+        lost = (nodes_nm[0] < BAND.center_nm) & (diameter is None)
+        words = image.status | jnp.where(lost, SOURCE_LEFT_OUT, 0).astype(jnp.int32)
+        return replace(image, status=words, cutoff=8.0)
+
+
 @vv.case("image-geometry", "code-verification")
 def test_marks_go_through_a_spectrograph():
     """A planet without a place spoils the spectra of its own lenslets.
@@ -680,22 +703,45 @@ def test_marks_go_through_a_spectrograph():
     long = visit(start=-30 * d2s, plan=FramePlan(60 * d2s, 1))
     status = expected({"a": system()}, dispersed(), long)[1].charge.status
     np.testing.assert_array_equal(status, 0)
+    # A turn by two radians is a blur where the planet has a place, whatever is lost
+    # at another wavelength, and the same behind a spectrograph as without one.
+    partly = Partly(Support(0.03, 0.01, "uniform exterior test density"))
+    turning = visit(Pointing(0.0, roll_stop_deg=np.degrees(2.0)))
+    for obs in (camera(partly, pitch=0.022), dispersed(partly)):
+        status = expected({"a": system()}, obs, turning)[1].charge.status
+        assert np.any(status[1] & BLUR_LEFT_OUT) and np.any(status[1] & SOURCE_LEFT_OUT)
+        np.testing.assert_array_equal(status[0], 0)
 
 
 @vv.case("image-radiometry", "code-verification")
-def test_the_response_to_a_source_is_the_planet_in_the_frame():
-    """Fails if a weight, a loss, the coupling or the spectrograph is left out."""
+@pytest.mark.parametrize("through", [False, True], ids=["image", "spectrograph"])
+@pytest.mark.parametrize("moves", [False, True], ids=["still", "moving"])
+def test_the_response_to_a_source_is_the_planet_in_the_frame(through, moves):
+    """Fails if a weight, a loss, the coupling, a mark or one of two places is missing.
+
+    The moving planet goes 24 degrees along its orbit while the roll turns by 40. Drawn
+    at its middle, it would be off by 6 percent of the peak. An offset of a million
+    electrons would leave four digits of the faintest pixel in a difference of two
+    records.
+    """
+    toy = ToyCoronagraph(BAND, 6.5, 1.4, stop=0.6, order=24)
     ipc = InterpixelCapacitance([[0.02, 0, 0.01]])
-    sky = {"a": system()}
-    for obs in (dispersed(ipc=ipc), camera(shape=(9, 9), ipc=ipc)):
-        ready = prepare(sky, obs, visit())
-        response = source_response(ready, jnp.array([0.0, 0.1]))
-        planet = response.weigh("node", jnp.full(len(response.data), 0.1))
-        light = collect(ready).charge.data[1]
-        dark = ready.detector.read_out(0 * light, PLAN)
-        due = ready.detector.read_out(light, PLAN) - dark
-        assert response.axes == ("node",) and planet.grid == ready.detector.grid
-        np.testing.assert_allclose(planet.data, due, atol=1e-12 * jnp.max(due))
+    obs = dispersed(toy, ipc=ipc) if through else camera(toy, (9, 9), 0.022, ipc=ipc)
+    obs = eqx.tree_at(lambda o: o.detectors["array"].offset_e, obs, jnp.array(1e6))
+    exposure = visit(35.0)
+    if moves:
+        turning = Pointing(20.0, offset_mas=[8.0, -5.0], roll_stop_deg=60.0)
+        exposure = visit(turning, -12 * d2s, FramePlan(24 * d2s, 1))
+    ready = prepare({"a": system()}, obs, exposure)
+    seen = sources(ready.scene, ready.instrument.rule, ready.start_s, ready.stop_s)
+    moved = seen.ends_arcsec[1, 1] - seen.ends_arcsec[1, 0] if moves else None
+    response = source_response(ready, seen.offset_arcsec[1], moved)
+    planet = response.weigh("node", seen.flux[1])
+    charge = collect(ready).charge
+    due = ready.detector.hardware.ipc.couple(charge.data[1])
+    assert response.axes == ("node",) and planet.grid == ready.detector.grid
+    np.testing.assert_allclose(planet.data, due, atol=1e-12 * jnp.max(due))
+    np.testing.assert_array_equal(planet.status, charge.status[1])
 
 
 def test_a_spectrograph_is_refused_where_it_would_mislead():
@@ -709,4 +755,32 @@ def test_a_spectrograph_is_refused_where_it_would_mislead():
         Instrument(band.optics, "array", one, band.gain, camera=SPECTROGRAPH)
     with pytest.raises(TypeError, match="camera"):
         Instrument(band.optics, "array", RULE, band.gain, camera=band.optics)
+    with pytest.raises(ValueError, match="not linear in the light"):
+        source_response(prepare(sky, counting(obs), visit()), jnp.array([0.0, 0.1]))
     assert "through ToySpectrograph" in str(obs)
+
+
+def test_a_detector_has_to_hold_the_spectra():
+    """Fails if spectra end beyond the array unseen, also after a setting moved them.
+
+    A window may cut them. The spots reach 0.49 arcsec from the middle along x, and 40
+    columns of 0.02 arcsec end at 0.4.
+    """
+    obs = dispersed()
+    small = camera(shape=(60, 40), pitch=0.02).detectors
+    with pytest.raises(ValueError, match="20 of 25 entrances end beyond"):
+        Observatory(obs.telescope, small, obs.instruments)
+    whole = obs.detectors["array"].hardware
+    window = IntegratingDetector(whole, origin_yx=(20, 20), shape=(20, 40))
+    Observatory(obs.telescope, {"array": window}, obs.instruments)
+
+    def way(obs):
+        return obs.instruments["band"].camera.dispersion_arcsec
+
+    band = obs.instruments["band"]
+    rule = replace(SPECTROGRAPH, dispersion_arcsec=400.0).rule(BAND)
+    fine = Instrument(band.optics, "array", rule, band.gain, camera=SPECTROGRAPH)
+    obs = Observatory(obs.telescope, obs.detectors, {"band": fine})
+    obs.with_setting("longer", way, 150.0)
+    with pytest.raises(ValueError, match=r"the setting 'too long', .* entrances end"):
+        obs.with_setting("too long", way, 400.0)

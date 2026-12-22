@@ -42,6 +42,10 @@ LONGEST_PATH = 1.0  # tol: physical, path in units of the resolution
 units of the shortest wavelength over the diameter, above which the light carries
 ``BLUR_LEFT_OUT``."""
 
+_SIDES = -(12**-0.5), 12**-0.5
+"""Light that is even along a path has the mean and the spread of two places: the
+middle, plus and minus the path over the root of twelve."""
+
 
 class Collected(eqx.Module):
     """The mean charge of one exposure before it is read.
@@ -68,6 +72,8 @@ class Collected(eqx.Module):
 def _sum(function, inputs):
     """Add the images and numbers that a function returns, without a stack of them."""
     first = jax.tree.map(lambda x: x[0], inputs)
+    if len(jax.tree.leaves(inputs)[0]) == 1:
+        return function(first)
     layout = jax.eval_shape(function, first)
     zero = jax.tree.map(lambda x: jnp.zeros(x.shape, x.dtype), layout)
 
@@ -96,6 +102,38 @@ def _mark_blur(image: Image, path_arcsec) -> Image:
     return _mark(image, path_arcsec * image.cutoff > LONGEST_PATH, BLUR_LEFT_OUT)
 
 
+def _turn_rad(pointing, time_bins=1):
+    """Return the angle by which the roll turns in one time bin."""
+    if pointing.roll_stop_deg is None:
+        return 0.0
+    turn_deg = pointing.roll_stop_deg - pointing.roll_deg
+    return jnp.radians(jnp.abs(turn_deg)) / time_bins
+
+
+def _follow(pointing, offset_arcsec, moved_arcsec, i=0, time_bins=1):
+    """Return the pointing at two instants of a time bin, and where sources are then.
+
+    Offsets and ways are (east, north) from the star, shape (..., 2), and the places are
+    on the detector.
+    """
+    views = [pointing.at((i + 0.5 + side) / time_bins) for side in _SIDES]
+    places = []
+    for view, side in zip(views, _SIDES, strict=True):
+        xy = offset_arcsec + side * moved_arcsec
+        places.append(view.detector_offsets_arcsec(*xy.T, parity=-1))
+    return views, [jnp.stack(place, axis=-1) for place in places]
+
+
+def _draw(optics, node, offset, diameter, path, rest) -> tuple[Image, Array]:
+    """Draw one source at one wavelength, and count its electrons if it has no place."""
+    nm, value = node
+    image = optics.columns(offset, diameter, nm[None], *rest)
+    # An image that ends inside the grid has a place, and marks its own end.
+    lost = jnp.all(image.status & SOURCE_LEFT_OUT)
+    image = image.weigh("node", value[None])
+    return _mark_blur(image, jnp.where(lost, 0, path)), jnp.where(lost, value, 0)
+
+
 @eqx.filter_jit
 def collect(
     ready: PreparedExposure,
@@ -115,7 +153,14 @@ def collect(
     then off by 0.1 percent, and by 3 percent along 0.4 lambda/D beside the dark line of
     a mask. A disk under a turning roll is drawn at two rolls. The error falls as the
     fourth power of the number of bins. Above ``LONGEST_PATH``, counted as the way on
-    the sky plus the arc of the roll, the light carries ``BLUR_LEFT_OUT``.
+    the sky plus the arc of the roll, the light carries ``BLUR_LEFT_OUT``. The roll
+    turns about the star, which keeps its place on the detector.
+
+    **A detector that counts photons** sees the mean of light that changed, and a count
+    is not linear, so ``time_bins`` above one is refused for it. In one bin the counts
+    of a planet that moves by one lambda/D are too high by 2 percent in all, and by 5
+    percent of the peak in the worst pixel, at one electron per frame in the peak. That
+    falls in proportion to its light, and as the square of the path.
 
     **A spectrograph** takes the light of the optics one wavelength at a time, all four
     components together, and the frame is the sum of what it puts on the detector. A
@@ -139,7 +184,7 @@ def collect(
             few spots and not a coarse spectrum.
         time_bins: Equal parts of the time from start to stop, for a source that moves
             far. The light is spread evenly over all of it, reads between the frames
-            included.
+            included. A detector that counts photons takes one.
 
     Returns:
         The charge, and the light of sources that the optics could not place.
@@ -150,6 +195,11 @@ def collect(
         raise TypeError("an aperture table cannot make an image")
     if type(time_bins) is not int or time_bins < 1:
         raise ValueError("time_bins must be a positive integer")
+    if time_bins > 1 and not detector.gaussian_reads:
+        raise ValueError(
+            "this detector counts, and the count of a mean is not the mean of the "
+            "counts: take one exposure for each part of the time, and add their records"
+        )
     wavefront = _add_command(ready, wavefront)
     camera = instrument.camera
     if camera is not None and nodes is not None:
@@ -158,10 +208,7 @@ def collect(
     grid = detector.cells() if camera is None else camera.cells()
     rest = grid, wavefront, instrument.pose
     response = instrument.response(ready.telescope, detector)
-    turns, turn_rad = ready.pointing.roll_stop_deg is not None, 0.0
-    if turns:
-        turn_deg = ready.pointing.roll_stop_deg - ready.pointing.roll_deg
-        turn_rad = jnp.radians(jnp.abs(turn_deg)) / time_bins
+    turn_rad = _turn_rad(ready.pointing, time_bins)
 
     def electrons(flux):
         # The sky and the losses are cheap and stay on the full rule. Only the optics
@@ -174,14 +221,9 @@ def collect(
         present, offset, diameter, values, path = source
 
         def at_node(node):
-            nm, value = node
-            image = optics.columns(offset, diameter, nm[None], *rest)
-            # An image that ends inside the grid has a place, and marks its own end.
-            lost = jnp.all(image.status & SOURCE_LEFT_OUT)
-            return image.weigh("node", value[None]), jnp.where(lost, value, 0)
+            return _draw(optics, node, offset, diameter, path, rest)
 
-        image, lost = _sum(at_node, (nodes_nm, values))
-        drawn = _mark_blur(image, jnp.where(lost != 0, 0, path)), lost
+        drawn = _sum(at_node, (nodes_nm, values))
         return jax.tree.map(lambda x: jnp.where(present, x, 0), drawn)
 
     def in_bin(i):
@@ -192,22 +234,13 @@ def collect(
         sky = sources(scene, rule, start, stop)
         moved = sky.ends_arcsec[:, 1] - sky.ends_arcsec[:, 0]
         path = jnp.hypot(*moved.T) + jnp.hypot(*sky.offset_arcsec.T) * turn_rad
-        # Light that is even along a path has the mean and the spread of two places: the
-        # middle, plus and minus the path over the root of twelve.
-        sides = -(12**-0.5), 12**-0.5
-        views = [ready.pointing.at((i + 0.5 + side) / time_bins) for side in sides]
-
-        def land(view, side):
-            xy = sky.offset_arcsec + side * moved
-            return jnp.stack(view.detector_offsets_arcsec(*xy.T, parity=-1), axis=-1)
-
-        places = [land(view, side) for view, side in zip(views, sides, strict=True)]
+        views, places = _follow(ready.pointing, sky.offset_arcsec, moved, i, time_bins)
         counts, center = electrons(sky.flux), places[0][0]
         dust = even = None
         if scene.disk is not None:
             cells = optics.cells(grid)
             wide = cells.padded(1)
-            seen = views if turns else views[:1]
+            seen = views[:1] if ready.pointing.roll_stop_deg is None else views
             flux = [cell_flux(scene, rule, middle, wide, view) for view in seen]
             flux = sum(flux) / len(flux)
             dust = jnp.moveaxis(electrons(jnp.moveaxis(flux, 0, -1)), -1, 0)
@@ -219,6 +252,7 @@ def collect(
             dust = here - (beside - 4 * here) / 24
             # Where a sample looks past the last cell, no dust was given to the optics.
             x, y = grid.coordinates()
+            arc = jnp.hypot(x - center[0], y - center[1]) * turn_rad
             if instrument.pose is not None:
                 shift = instrument.pose.shift_arcsec
                 x, y = x - shift[0], y - shift[1]
@@ -239,8 +273,6 @@ def collect(
                 both = [jax.tree.map(lambda x: x[1:], slot) for slot in slots]
                 planets = _sum(one, jax.tree.map(lambda *x: jnp.concatenate(x), *both))
             if dust is not None:
-                x, y = grid.coordinates()
-                arc = jnp.hypot(x - center[0], y - center[1]) * turn_rad
                 image = _mark_blur(optics.apply(dust, nodes_nm, *rest), arc)
                 disk = _mark(image, beyond, SOURCE_LEFT_OUT), dark[1]
             if even is not None:
@@ -268,10 +300,7 @@ def collect(
             light, missing = _sum(through_camera, parts)
         return light, missing, jnp.sum(counts[0])
 
-    if time_bins == 1:
-        light, missing_e, starlight_e = in_bin(0)
-    else:
-        light, missing_e, starlight_e = _sum(in_bin, jnp.arange(time_bins))
+    light, missing_e, starlight_e = _sum(in_bin, jnp.arange(time_bins))
     return Collected(detector.gather(light), starlight_e, missing_e)
 
 
@@ -338,42 +367,67 @@ def expected(
 
 @eqx.filter_jit
 def source_response(
-    ready: PreparedExposure, offset_arcsec, wavefront: Wavefront | None = None
+    ready: PreparedExposure,
+    offset_arcsec,
+    moved_arcsec=None,
+    wavefront: Wavefront | None = None,
 ) -> Image:
     """Return what a point source adds to the mean record, wavelength by wavelength.
 
     Entry ``q`` is the record of 1 photon/s/m^2/nm at node ``q`` of the rule, with the
-    weight of that node in it. For a source that stands still with the flux ``f`` at the
-    nodes, ``response.weigh("node", f)`` is what it adds. With the noise of a frame, it
-    is all that a measurement of its spectrum needs.
+    weight of that node in it. For a source with the flux ``f`` at the nodes,
+    ``response.weigh("node", f)`` is what it adds. With the noise of a frame, it is all
+    that a measurement of its spectrum needs. ``measure_spectrum`` of
+    ``coronachrome`` takes one per exposure::
+
+        response = [source_response(one, offset_arcsec) for one in prepared]
+
+    It is drawn as :func:`collect` draws a planet in one time bin, at two places if it
+    moves or if the roll turns, and with the same marks. The images are the slope of the
+    record in the light, so an offset or a dark charge costs them no digits.
 
     Args:
         ready: The exposure as numbers.
-        offset_arcsec: Position (x, y) of the source in the detector frame, behind the
-            pointing and the roll.
+        offset_arcsec: Position (east, north) of the source from the star in the middle
+            of the exposure. The pointing and the roll are applied here.
+        moved_arcsec: Its way (east, north) from the start to the stop, or None for a
+            source that stands still on the sky.
         wavefront: As for :func:`collect`.
 
     Returns:
         Images on the recorded pixels with the axis ``"node"``.
     """
     instrument, detector, plan = ready.instrument, ready.detector, ready.plan
+    if not instrument.makes_images:
+        raise TypeError("an aperture table cannot make an image")
     if not detector.gaussian_reads:
         raise ValueError("the record of this detector is not linear in the light")
     rule, camera = instrument.rule, instrument.camera
     grid = detector.cells() if camera is None else camera.cells()
     rest = grid, _add_command(ready, wavefront), instrument.pose
     each = instrument.response(ready.telescope, detector) * rule.weights_nm
-    dark = jnp.zeros(detector.charge_grid.shape)
+    offset = jnp.asarray(offset_arcsec)
+    moved = jnp.zeros(2) if moved_arcsec is None else jnp.asarray(moved_arcsec)
+    path = jnp.hypot(*moved) + jnp.hypot(*offset) * _turn_rad(ready.pointing)
+    _, places = _follow(ready.pointing, offset, moved)
+    if moved_arcsec is None and ready.pointing.roll_stop_deg is None:
+        places = places[:1]
 
     def at_node(node):
-        nm, value = node
-        image = instrument.optics.columns(offset_arcsec, None, nm[None], *rest)
-        image = image.weigh("node", value[None])
+        nm, value = node[0], node[1] / len(places)
+
+        def at(place):
+            return _draw(instrument.optics, (nm, value), place, None, path, rest)
+
+        image, _ = _sum(at, jnp.stack(places))
         if camera is not None:
             image = camera.disperse(image, nm, detector.cells())
-        record = read(ready, detector.gather(image))
-        still = detector.read_out(dark, plan)
-        return eqx.tree_at(lambda x: x.data, record, record.data - still)
+        charge = detector.gather(image)
+        dark = jnp.zeros_like(charge.data)
+        _, slope = jax.jvp(
+            lambda x: detector.read_out(x, plan), (dark,), (charge.data,)
+        )
+        return eqx.tree_at(lambda x: x.data, read(ready, charge), slope)
 
     nodes = jnp.asarray(rule.nodes_nm), each * plan.live_time_s
     return replace(jax.lax.map(at_node, nodes), axes=("node",))
