@@ -756,7 +756,7 @@ def test_the_response_to_a_source_is_the_planet_in_the_frame(through, moves):
 
 
 def test_a_spectrograph_is_refused_where_it_would_mislead():
-    """Fails if few nodes, a rule with gaps or a counting detector go through."""
+    """Fails if few nodes, gaps, a counting detector or a known planet go through."""
     obs, sky = dispersed(), {"a": system()}
     with pytest.raises(ValueError, match="all nodes"):
         expected(sky, obs, visit(), nodes=1)
@@ -768,6 +768,14 @@ def test_a_spectrograph_is_refused_where_it_would_mislead():
         Instrument(band.optics, "array", RULE, band.gain, camera=band.optics)
     with pytest.raises(ValueError, match="not linear in the light"):
         source_response(sky, counting(obs), visit(), offset_arcsec=[0.0, 0.1])
+    # A law of the sky holds the light of its planet, so only its change is left there.
+    ready = prepare(sky, obs, visit())
+    seen = sources(ready.scene, ready.instrument.rule, ready.start_s, ready.stop_s)
+    at = seen.offset_arcsec[1] + 1e-3
+    with pytest.raises(ValueError, match="planet 0 of the scene is within a pixel"):
+        source_response(sky, obs, visit(), offset_arcsec=at)
+    found = source_response(sky, obs, visit(), offset_arcsec=-at)
+    assert not found.held.any() and found.image.data.any()
     assert "through ToySpectrograph" in str(obs)
 
 
