@@ -11,7 +11,7 @@ from hwoutils.constants import Mearth2kg, Msun2kg, d2s
 from optixstuff import Band, FramePlan, Pointing
 from optixstuff.light import BandRule
 from optixstuff.spectral import Transmission
-from optixstuff.testing_optics import ToyCoronagraph
+from optixstuff.toy_optics import ToyCoronagraph
 from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import FlatStar, Planet, Scene
 

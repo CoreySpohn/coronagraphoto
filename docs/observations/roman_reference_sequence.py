@@ -5,7 +5,7 @@ from chargedup.integration import IntegratingDetector
 from optixstuff import Band, FramePlan, Pointing
 from optixstuff.light import BandRule
 from optixstuff.spectral import Transmission
-from optixstuff.testing_optics import ToyCoronagraph
+from optixstuff.toy_optics import ToyCoronagraph
 from priorities import Process
 from stars import lone_star
 

@@ -7,7 +7,7 @@ from hwoutils.constants import d2s
 from optixstuff import Band, FramePlan, Pointing
 from optixstuff.light import BandRule
 from optixstuff.spectral import Transmission
-from optixstuff.testing_optics import ToyCoronagraph
+from optixstuff.toy_optics import ToyCoronagraph
 from stars import lone_star
 
 from coronagraphoto.exposure import Exposure, check_exposures, for_each_exposure
