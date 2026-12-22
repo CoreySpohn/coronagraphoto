@@ -300,6 +300,7 @@ def vortex():
 
 
 @vv.case("aperture-sums", "code-verification")
+@pytest.mark.medium(reason="20,000 coadds, drawn electron by electron in each pixel")
 @pytest.mark.parametrize("kind", ["plain", "coupled"])
 def test_the_variance_is_the_scatter_of_drawn_frames(kind, request):
     """Fails if a noise is missing, counted twice, or has the wrong power of time.
