@@ -73,7 +73,7 @@ def simulate(
     detectors = _detectors_of(observatory, exposures)
     timeline, slews = _timeline(exposures, prepared, detectors)
     path, clock_s = drift.path(path_key), prepared[timeline[0].members[0]].start_s
-    slewed_nm = jnp.zeros(len(drift.names))
+    slewed_nm = jnp.zeros(len(drift.states))
     items = [None] * len(exposures)
     for cluster, kick in zip(timeline, slews, strict=True):
         first_s = prepared[cluster.members[0]].start_s
@@ -126,7 +126,7 @@ def _slew(drift, slewed_nm, kick, key, stop_s) -> Array:
     One slew is one event, whoever names it: the one that ends at this second.
     """
     second = jnp.round(stop_s).astype(jnp.int64).astype(jnp.uint64)
-    at = jnp.array([drift.names.index(name) for name in kick.names])
+    at = jnp.array([drift.states.index(name) for name in kick.names])
     return slewed_nm.at[at].add(kick.sample(_fold_64(key, second)))
 
 

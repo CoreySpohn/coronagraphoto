@@ -298,6 +298,30 @@ def test_an_error_can_be_differentiated_in_what_is_stated():
 
 
 @pytest.mark.medium(reason="one law near a planet")
+def test_light_that_changes_averages_the_product_of_two_histories():
+    """Fails if a window averages each field by itself and then multiplies.
+
+    Light is quadratic in the field. With one memory for all of them, the light of a
+    window of length T has the variance of the mean of a history of half that memory.
+    """
+    sky, observatory = hole()
+    near = near_planet(sky, observatory)
+    memory_s = 100.0
+
+    def light(memory_s):
+        one = eqx.tree_at(
+            lambda near: (near.memories_s, near.settle_s),
+            near,
+            (jnp.full_like(near.memories_s, memory_s), jnp.zeros_like(near.settle_s)),
+        )
+        return np.diag(one.starlight())[: len(near.pixels[0][0])]
+
+    u = 10 * 50.0 / (memory_s / 2)
+    expected = 2 * (u - 1 + np.exp(-u)) / u**2
+    np.testing.assert_allclose(light(memory_s) / light(1e30), expected, rtol=1e-9)
+
+
+@pytest.mark.medium(reason="one law near a planet")
 def test_a_bad_pixel_and_frames_of_another_visit():
     """Fails if a pixel without a value spoils a slope, or a wrong frame is scored."""
     sky, observatory = hole(unknown={})
