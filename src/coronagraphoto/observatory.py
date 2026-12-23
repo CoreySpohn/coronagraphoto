@@ -71,6 +71,13 @@ class Telescope(eqx.Module):
             pointing of the exposure puts it: (x, y) on the detector's axes, shape (2,).
             It is one value for as long as the star is not placed again, so each
             placement is a setting, and a fit frees the value of that setting.
+        roll_error_deg: Position angle of detector +y, minus the roll that the pointing
+            of the exposure states, in degrees east of north. It turns the sky on the
+            detector about the star. Like ``pointing_error_mas`` it is one value for as
+            long as the telescope is not turned again, so each roll is a setting, and a
+            fit frees the value of that setting. **One error for all rolls cannot be
+            told from the position angles of everything in the sky**: frames show it
+            only where the orbit of a planet or the shape of a disk is known.
         unknown: Errors of the wavefront that no mode names, by name, as spectra on the
             entrance pupil. Instruments that name one of them see the same errors, in
             every filter and at every command of a mirror, which is known.
@@ -113,6 +120,9 @@ class Telescope(eqx.Module):
     warm_surfaces: dict[str, WarmSurface] = eqx.field(
         default_factory=dict, converter=dict, kw_only=True
     )
+    roll_error_deg: Array = eqx.field(
+        default=0.0, converter=as_float_leaf, kw_only=True
+    )
 
     def __check_init__(self):
         """Refuse a mirror that collects nothing, and parts of another kind."""
@@ -131,11 +141,15 @@ class Telescope(eqx.Module):
         if self.pointing_error_mas.shape != (2,):
             raise ValueError("pointing_error_mas must have shape (2,): (x, y)")
         require_range("pointing_error_mas", self.pointing_error_mas)
+        if self.roll_error_deg.shape != ():
+            raise ValueError("roll_error_deg must be one number")
+        require_range("roll_error_deg", self.roll_error_deg)
         require_float64(
             "a telescope",
             self.area_m2,
             self.diameter_m,
             self.pointing_error_mas,
+            self.roll_error_deg,
             self.warm_surfaces,
         )
 

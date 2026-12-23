@@ -12,6 +12,7 @@ from chargedup.counting import CountingDetector
 from chargedup.readout import RampReadout
 from hwoutils.epoch import Epoch
 from hwoutils.status import NONFINITE, REJECTED
+from optixstuff import FramePlan
 from optixstuff.light import Wavefront
 from priorities import Gaussian, GridNoise
 
@@ -244,11 +245,6 @@ def test_calls_that_make_no_sense_are_refused():
     early = (FOUR[0], visit("two", 900.0, 110))
     refused("'two' starts before", exposures=early)
     refused("different identities", exposures=(FOUR[0], FOUR[0]))
-    chip = observatory.detectors["array"].hardware
-    chip = eqx.tree_at(lambda h: h.read_noise_e_rms, chip, jnp.array(60.0))
-    counter = CountingDetector(chip, em_gain=1000.0, threshold_e=300.0)
-    counting = replace(observatory, detectors={"array": counter}, settings={})
-    refused("counts", FOUR[:1], None, counting)
     other = Epoch(2460000.5)
     refused("counts time from", FOUR[:1], replace(start, epoch=other))
     joint = law(SKY, observatory, FOUR[:2], start)
@@ -309,6 +305,67 @@ def test_a_new_visit_compiles_nothing(monkeypatch):
         counts.append(len(traces))
     assert counts == [1] + [2] * 11
     assert state.clock_s == 5000.0 * 11 + 111
+
+
+def counted(frame_s, frames):
+    """Two rolls of a planet on a detector that counts photons, and the flux unknown."""
+    observatory = telescope(MODES, n=9, sigma_nm=2.0)
+    chip = observatory.detectors["array"].hardware
+    chip = eqx.tree_at(
+        lambda h: (h.read_noise_e_rms, h.clock_induced_charge_e_per_pixel_frame),
+        chip,
+        (jnp.array(60.0), jnp.array(0.002)),
+    )
+    counter = CountingDetector(chip, em_gain=1000.0, threshold_e=300.0)
+    observatory = replace(observatory, detectors={"array": counter}, settings={})
+    rolls = (visit("one", 0.0, 70), visit("two", 4e5, 110))
+    plan = FramePlan(frame_s, frames)
+    exposures = tuple(replace(one, plan=plan) for one in rolls)
+    flux = Shared("planet", lambda sky, _: sky["a"].planets[0].flux_scale, 100.0)
+    return observatory, exposures, settled(SKY, observatory, [flux])
+
+
+@vv.case("joint-likelihood", "code-verification")
+def test_a_law_of_counted_frames_has_the_moments_of_the_detector():
+    """Fails if a law of counts takes another variance than that of the counts."""
+    observatory, exposures, state = counted(20.0, 100)
+    joint = law(SKY, observatory, exposures, state)
+    chip, plan = observatory.detectors["array"], exposures[0].plan
+    for noise, charge in zip(joint.pixels.noise.after, joint.charge, strict=True):
+        np.testing.assert_allclose(noise, chip.variance(charge, plan), rtol=1e-12)
+    np.testing.assert_array_equal(joint.pixels.noise.before, 0.0)
+    assert np.all(joint.pixels.center < 100)
+
+
+@vv.case("joint-likelihood", "uncertainty-quantification")
+@pytest.mark.medium(reason="one law, and 400 visits through the camera")
+@pytest.mark.parametrize("electrons", [0.01, 0.1, 0.5])
+def test_quoted_errors_of_counted_frames_are_their_scatter(electrons):
+    """Fails if a normal law of counts quotes another error than the real one.
+
+    ``electrons`` is what the planet puts into its brightest pixel in one
+    frame.  Each case takes the same time, so only the filling of a frame
+    differs between them.
+    """
+    # The planet puts 0.0544 electrons a second into that pixel.
+    frame_s = electrons / 0.0544
+    observatory, exposures, state = counted(frame_s, round(5000.0 / frame_s))
+    joint = law(SKY, observatory, exposures, state)
+
+    @eqx.filter_jit
+    def fits(keys):
+        def fit(key):
+            frames = simulate(SKY, observatory, exposures, key, windows=2)
+            belief = joint.given(frames)[0].belief
+            at = belief.names.index("planet[0]")
+            return belief.mean[at], jnp.linalg.norm(belief.root[at])
+
+        return jax.lax.map(fit, keys)
+
+    found, quoted = map(np.asarray, fits(jax.random.split(jax.random.key(3), 400)))
+    off = (found - 1) / quoted
+    # tol: statistical, 400 draws give a scatter to 3.5 percent and a mean to 0.05
+    assert abs(off.mean()) < 0.2 and 0.88 < off.std() < 1.12, (off.mean(), off.std())
 
 
 @vv.case("joint-likelihood", "uncertainty-quantification")

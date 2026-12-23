@@ -233,6 +233,7 @@ class Background(eqx.Module):
         light: Electrons in the pixels by ``BACKGROUND``, shape (6, y, x).
         local_sky: Photons/s/m^2/nm/sr of the local sky at the nodes, shape (Q,).
         round_dust: Whether the dust is known to look the same at every roll.
+        roll_error_deg: ``Telescope.roll_error_deg``, which ``pointing`` holds.
         made_of: Optics, wavefront, pixels and pose of the image, which a table of
             the planet's light has to share.
         magnification: The telescope's diameter over the one that the optics are drawn
@@ -259,6 +260,7 @@ class Background(eqx.Module):
     plan: FramePlan
     made_of: Any
     magnification: Array | None
+    roll_error_deg: Array
     round_dust: bool = eqx.field(static=True)
 
     def revisit(self, roll_deg: ArrayLike, local_sky: ArrayLike) -> "Background":
@@ -279,7 +281,7 @@ class Background(eqx.Module):
                 if the image holds other planets, which have moved since, or if a sky
                 appears where the image had none. Image those anew.
         """
-        roll = as_float_leaf(roll_deg)
+        roll = as_float_leaf(roll_deg) + self.roll_error_deg
         if not self.round_dust:
             roll = eqx.error_if(
                 roll,
@@ -464,6 +466,7 @@ def _collect_background(ready, planet, wavefront, time_bins) -> Background:
         plan=plan,
         made_of=_made_of(ready, wavefront),
         magnification=ready.magnification,
+        roll_error_deg=ready.telescope.roll_error_deg,
         round_dust=scene.disk is None or isinstance(scene.disk, AYOExozodi),
     )
 

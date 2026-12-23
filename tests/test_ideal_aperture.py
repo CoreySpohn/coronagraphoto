@@ -68,3 +68,27 @@ def test_an_image_of_even_light_gives_the_same_counts(kind):
             getattr(got, name), getattr(want, name), rtol=1e-3, err_msg=name
         )
     np.testing.assert_allclose(got.live_time_s, plan.live_time_s)
+
+
+@pytest.mark.parametrize("kind", ["plain", "counting"])
+def test_an_ideal_aperture_takes_the_flat_of_its_pixel(kind):
+    """Fails if the light of an ideal aperture misses the flat field.
+
+    A flat of 0.5 everywhere is half the light, with the dark charge and the reads
+    as they were.
+    """
+    detector = CHIPS[kind]()
+    plan = ready_for(camera(detector=detector), scene(diameter_lod=0.1)).plan
+
+    flat = jnp.full(detector.hardware.shape, 0.5)
+    halved = eqx.tree_at(
+        lambda d: d.hardware.flat, detector, flat, is_leaf=lambda x: x is None
+    )
+    electrons = jnp.array([4e-2, 0.0, 2e-2, 1e-2, 5e-3]) * plan.live_time_s / 100
+    response = jnp.array([3.0, 2.0])
+    got = ideal_counts(halved, plan, electrons, 4.0, response, 1.0, PERFECT)
+    due = ideal_counts(detector, plan, electrons / 2, 4.0, response / 2, 1.0, PERFECT)
+    for name in ("background", "read", "reference", "response"):
+        np.testing.assert_allclose(
+            getattr(got, name), getattr(due, name), rtol=1e-12, err_msg=name
+        )

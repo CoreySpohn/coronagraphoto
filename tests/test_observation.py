@@ -392,6 +392,75 @@ def test_a_star_without_a_size_is_a_star():
     np.testing.assert_array_equal(charges({"a": point}, camera(), visit())[0], small)
 
 
+@vv.case("image-radiometry", "code-verification")
+@pytest.mark.parametrize("stop_deg", [None, 50.0])
+def test_a_roll_error_turns_the_sky_as_a_roll_does(stop_deg):
+    """Fails if the error of the roll is lost, or has no slope.
+
+    A planet and dust, at a commanded roll of 30 degrees and an error of 0.2 degrees,
+    are those of a roll of 30.2 degrees. The slope in the error is that of differences.
+    """
+    lod = np.degrees(3305e-9 / 6.5) * 3600
+    toy = ToyCoronagraph(BAND, 6.5, 8 * lod, stop=0.6, order=34)
+    obs = camera(toy, shape=(16, 16), pitch=0.45 * lod)
+    sky = {"a": system(axes=(2.3 * lod * 10.0,), dust=True)}
+
+    def error(o):
+        return o.telescope.roll_error_deg
+
+    stop = None if stop_deg is None else stop_deg + 0.2
+    turned = Pointing(30.0, roll_stop_deg=stop_deg)
+    off = eqx.tree_at(error, obs, jnp.array(0.2))
+    np.testing.assert_allclose(
+        charges(sky, off, visit(turned)),
+        charges(sky, obs, visit(Pointing(30.2, roll_stop_deg=stop))),
+        rtol=1e-12,
+    )
+
+    @jax.jit
+    def record(value):
+        trial = eqx.tree_at(error, obs, value)
+        return expected(sky, trial, visit(turned))[0].data
+
+    at, step = jnp.array(0.2), 1e-3
+    slope = jax.jacfwd(record)(at)
+    difference = (record(at + step) - record(at - step)) / (2 * step)
+    assert jnp.abs(slope).max() > 0
+    # tol: algorithm, central differences in steps of 1e-3 degrees
+    np.testing.assert_allclose(
+        slope, difference, rtol=0, atol=1e-6 * jnp.abs(slope).max()
+    )
+
+
+@vv.case("image-radiometry", "code-verification")
+def test_a_spot_of_dust_lands_where_a_planet_of_its_light_does():
+    """Fails if extended light is turned the other way from the light of planets.
+
+    A planet due north, and a spot of dust a tenth of lambda/D wide at its place with
+    its flux, behind a coronagraph at two rolls.
+    """
+    lod = np.degrees(3305e-9 / 6.5) * 3600
+    toy = ToyCoronagraph(BAND, 6.5, 8 * lod, stop=0.6, order=34)
+    obs = camera(toy, shape=(16, 16), pitch=0.45 * lod)
+    scene = system(axes=(2.3 * lod * 10.0,), dust=True)
+    place = sources(scene, RULE, 0.0, 1.0)
+    east, north = np.asarray(place.offset_arcsec[1])
+    flux = float(place.flux[1].mean())
+    spot = Knot(jnp.ones(()), (float(east), float(north)), float(0.1 * lod), flux)
+    scene = eqx.tree_at(lambda s: s.disk, scene, spot)
+    y, x = np.indices((16, 16))
+    for roll in (60.0, 105.0):
+        light = charges({"a": scene}, obs, visit(roll))
+        planet, dust = light[1], light[2]
+        centers = [
+            np.array([(x * image).sum(), (y * image).sum()]) / image.sum()
+            for image in (planet, dust)
+        ]
+        # tol: physical, the lattice takes the spot, which widens a planet by 0.4%
+        np.testing.assert_allclose(centers[1], centers[0], atol=0.1)
+        np.testing.assert_allclose(dust.sum(), planet.sum(), rtol=0.02)
+
+
 def counting(obs):
     """The same observatory with a detector that counts photons."""
     hardware = eqx.tree_at(
@@ -524,6 +593,24 @@ def test_a_path_above_the_resolution_is_marked():
     assert status[2, 0, 0] & status[2, -1, -1] & BLUR_LEFT_OUT
     assert not status[2, 8, 8] & BLUR_LEFT_OUT
     np.testing.assert_array_equal(status[np.array([0, 1, 3])], 0)
+
+
+class Knot(AbstractDisk):
+    """Dust in one narrow spot, with the flux of a point source."""
+
+    flux_scale: jax.Array
+    place_arcsec: tuple = eqx.field(static=True)
+    width_arcsec: float = eqx.field(static=True)
+    flux: float = eqx.field(static=True)
+
+    def _photon_radiance_at(
+        self, wavelength_nm, time_d, east_arcsec, north_arcsec, **kwargs
+    ):
+        east, north = self.place_arcsec
+        r2 = (east_arcsec - east) ** 2 + (north_arcsec - north) ** 2
+        area = 2 * np.pi * (self.width_arcsec * arcsec2rad) ** 2
+        value = self.flux * jnp.exp(-r2 / self.width_arcsec**2 / 2) / area
+        return jnp.ones(jnp.shape(wavelength_nm) + (1,) * value.ndim) * value
 
 
 class Spot(AbstractDisk):
