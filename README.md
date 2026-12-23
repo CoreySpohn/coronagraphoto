@@ -16,9 +16,9 @@
 
 # coronagraphoto
 
-**coronagraphoto** simulates coronagraphic observations of exoplanetary systems. It turns a scene (a star, its planets, a disk and the local zodiacal light, from [skyscapes](https://github.com/CoreySpohn/skyscapes)) and an optical path (a telescope, a coronagraph and a detector, from [optixstuff](https://github.com/CoreySpohn/optixstuff) and a Yield Input Package loaded with [yippy](https://github.com/CoreySpohn/yippy)) into detector images and count rates. The images it produces give the library its name. It connects yield calculations to concrete images for missions such as the Habitable Worlds Observatory (HWO).
+**coronagraphoto** simulates coronagraphic observations of exoplanetary systems. A sky (stars with their planets and dust, from [skyscapes](https://github.com/CoreySpohn/skyscapes)), an observatory (a telescope with its instruments and detectors) and an exposure go in. A mean image, noisy frames, an exposure time or the probability of recorded frames come out, all made from the same electrons. What the coronagraph does to light comes from delivered images, a Yield Input Package read by [yippy](https://github.com/CoreySpohn/yippy), or from a model of its masks and mirrors in [physicaloptix](https://github.com/CoreySpohn/physicaloptix).
 
-Built on JAX, the readers support JIT compilation and differentiation of scene predictions with fixed instrument geometry, on CPU or accelerators.
+It is built on JAX: every calculation can be compiled, mapped over many cases and differentiated, on a CPU or an accelerator.
 
 ## Installation
 
@@ -30,101 +30,82 @@ pip install coronagraphoto
 
 ## What it does
 
-Three objects describe one observation: a `skyscapes.Scene`, an `optixstuff.Observatory` and an
-`optixstuff.Exposure` built with `build_exposure`, plus the `build_sampling` quadrature that serves it.
-Three readers turn them into numbers:
-
-| Function | Output | Units |
+| You want | Use | You get |
 |---|---|---|
-| `photon_rates` | photon `Rates`, each field `(W, Q, ny, nx)` | photons/s/nm/pixel |
-| `expected` | electron `Rates`, each field `(W, ny, nx)` | electrons/s/pixel |
-| `observe` | `ExposureData`, `data.image` of shape `(W, ny, nx)` | electrons/pixel |
-
-For exposure times without rendering an image, `aperture_response`, `aperture_record` and
-`aperture_rates` read the same budget in an aperture, ready for `optixstuff.snr` and
-`optixstuff.exposure_time`.
-
-The documentation builds one example throughout: a Sun-like star at 10 pc with an Earth-like planet
-at 1 AU, seen through the public EAC1 AAVC coronagraph. Start with the
-[first image tutorial](https://coronagraphoto.readthedocs.io/en/latest/tutorials/first_image.html), then
-[count rates and exposure time](https://coronagraphoto.readthedocs.io/en/latest/tutorials/count_rates_and_exposure_time.html).
+| the picture without noise | `expected` | electrons per pixel, and the same by kind of light |
+| pictures with noise | `simulate` | one frame per exposure |
+| the time to see a planet | `collect_background`, `reduce_to_apertures` | the time to a signal to noise ratio |
+| what frames say | `law` | the probability of the frames of a visit, for a fit |
 
 ## Quick start
 
-This builds the example used throughout the documentation: a Sun-like star at 10 pc with an Earth-like planet at 1 AU, seen through a public coronagraph. The coronagraph downloads on first use.
+A Sun-like star at 10 pc with an Earth-like planet and dust, seen for an hour through a public coronagraph, which downloads on first use.
 
 ```python notest
-# Downloads a public YIP on first use, so the docs test does not run it.
+# Downloads a public package on first use, so the docs test does not run it.
 import jax
-import jax.numpy as jnp
-from hwoutils.constants import Mearth2kg, Msun2kg
-from optixstuff import (
-    ConstantThroughput,
-    Detector,
-    FramePlan,
-    Instrument,
-    Observatory,
-    Telescope,
-)
-from optixstuff.spectral import Band
+import numpy as np
+from chargedup import IntegratingDetector as Hardware
+from chargedup.integration import IntegratingDetector
+from hwoutils.constants import Mearth2kg, Msun2kg, d2s
+from optixstuff import Band, FramePlan, Pointing
+from optixstuff.light import BandRule
+from optixstuff.spectral import Transmission
 from skyscapes import AYOZodi, Scene
+from skyscapes.disk import AYOExozodi
 from skyscapes.physical_model import LambertianPhysicalModel
 from skyscapes.scene import BlackbodyStar, Planet
 from yippy import fetch_yip, open_yip
+from yippy.table import TableOptics
 
-import coronagraphoto as cp
+from coronagraphoto import Exposure, Instrument, Observatory, Telescope, expected, simulate
 
 jax.config.update("jax_enable_x64", True)
 
-scene = Scene.from_classical(
-    BlackbodyStar(teff_K=5772.0, radius_m=6.957e8),
-    Planet(jnp.ones(1), LambertianPhysicalModel(Ag=jnp.array([0.3]))),
-    star_mass_Msun=1.0,
-    planet_mass_Msun=jnp.array([Mearth2kg / Msun2kg]),
-    dist_pc=10.0,
-    a_AU=jnp.array([1.0]),
-    e=jnp.array([0.0167]),
-    i_rad=jnp.deg2rad(jnp.array([60.0])),
-    W_rad=jnp.array([0.0]),
-    w_rad=jnp.array([0.0]),
-    M0_rad=jnp.array([0.0]),
-    local_zodi=AYOZodi(),
-    ra_deg=100.0,
-    dec_deg=-20.0,
-)
-coronagraph = open_yip(fetch_yip("eac1_aavc_2d")).prepare()
-detector = Detector(
-    pixel_scale_arcsec=0.01,
-    shape=(64, 64),
-    qe=0.9,
-    dark_current_e_per_pixel_s=3e-5,
-    clock_induced_charge_e_per_pixel_frame=1e-3,
+sky = {
+    "Sun twin": Scene.from_classical(
+        BlackbodyStar(teff_K=5772.0, radius_m=6.957e8),
+        Planet([1.0], LambertianPhysicalModel(Ag=[0.3])),
+        star_mass_Msun=1.0,
+        planet_mass_Msun=Mearth2kg / Msun2kg,
+        dist_pc=10.0,
+        a_AU=1.0,
+        e=0.0167,
+        i_rad=np.radians(60.0),
+        W_rad=0.0,
+        w_rad=0.0,
+        M0_rad=0.0,
+        disk=AYOExozodi(3.0),
+        local_zodi=AYOZodi(),
+        ra_deg=100.0,
+        dec_deg=-20.0,
+    )
+}
+band = Band(525.0, 575.0)
+chip = Hardware(pixel_scale_arcsec=0.007, shape=(64, 64), qe=0.9)
+imager = Instrument(
+    optics=TableOptics(open_yip(fetch_yip("eac1_aavc_2d")).prepare(), band=band),
+    detector="visible",
+    rule=BandRule.from_band(band),
+    gain=Transmission([525.0, 575.0], [0.4, 0.4]),  # mirrors and filter
 )
 observatory = Observatory(
-    Telescope(coronagraph.pupil),  # the telescope the YIP was computed for
-    (
-        Instrument(
-            "imager",
-            attenuating_elements=(ConstantThroughput(throughput=0.4),),
-            coronagraph=coronagraph,
-            detector=detector,
-        ),
-    ),
+    Telescope(diameter_m=7.2),
+    detectors={"visible": IntegratingDetector(chip)},
+    instruments={"imager": imager},
 )
-exposure = cp.build_exposure(
-    (Band(525.0, 575.0),),
-    epoch=scene.epoch,
+exposure = Exposure(
+    "first look",
+    target="Sun twin",
     instrument="imager",
-    time_d=40.6,
+    start_s=40.6 * d2s,
+    pointing=Pointing(roll_deg=0.0),
     plan=FramePlan(frame_time_s=100.0, n_frames=36),
 )
-sampling = cp.build_sampling(observatory, exposure, scene=scene)
-rates = cp.expected(scene, observatory, exposure, sampling=sampling)
-data = cp.observe(
-    jax.random.PRNGKey(0), scene, observatory, exposure, sampling=sampling
-)
-# imshow(data.image.data[0], origin="lower")
+
+image, light = expected(sky, observatory, exposure)
+(frame,) = simulate(sky, observatory, [exposure], jax.random.key(0))
+# imshow(frame.data, origin="lower")
 ```
 
-The orientation convention, disks, speckle fields, per-source records and JAX usage are covered in the
-[documentation](https://coronagraphoto.readthedocs.io/en/latest/).
+The [first tutorial](https://coronagraphoto.readthedocs.io/en/latest/tutorials/first_image.html) builds this one piece at a time, and [the next one](https://coronagraphoto.readthedocs.io/en/latest/tutorials/count_rates_and_exposure_time.html) finds out how long the exposure has to be.

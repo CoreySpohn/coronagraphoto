@@ -1,45 +1,52 @@
 # coronagraphoto
 
-Coronagraphic images and count rates from a scene and an optical path.
+Images, exposure times and probabilities of coronagraphic observations.
 
-Give it a sky (a star, its planets, a disk and the local zodiacal light), a telescope with a
-coronagraph and a detector, and an observation (a band, a day, a roll, a number of frames). It
-returns three kinds of answer:
+Give it a sky (stars with their planets and dust), an observatory (a telescope with its
+instruments and detectors) and an exposure (which star, which instrument, when, how long).
+It returns
 
-- an image: `observe` draws a noisy detector image, and `expected` gives its noiseless mean,
-  in electrons per pixel,
-- a count rate: `photon_rates` and `expected` give the rate of each source in every pixel,
-  and the aperture functions give the rate in one photometric aperture,
-- an exposure time: the aperture rates, passed to `optixstuff.exposure_time`, give the time to a
-  chosen signal-to-noise ratio.
+- the **mean image** of the exposure, taken apart by kind of light,
+- **frames** with the noise of the detector,
+- the **time** to see a planet at a chosen signal to noise ratio,
+- the **law** of the frames: how probable they are, for any fit.
 
-The sky comes from [skyscapes](https://skyscapes.readthedocs.io/en/latest/), and the telescope,
-coronagraph, detector and observation from
-[optixstuff](https://optixstuff.readthedocs.io/en/latest/). coronagraphoto owns none of them. It
-integrates each source over the band through the coronagraph and the detector's quantum efficiency
-and survival fraction, and returns the result as the shared `optixstuff.Rates` and
-`optixstuff.ExposureData` records.
+All four are made from the same electrons, so they agree with each other. Everything is
+written in JAX: it is compiled, can be mapped over many cases, and has derivatives.
 
-The tutorials build one system throughout, the same one used by
-[orbix](https://orbix.readthedocs.io/en/latest/) and [skyscapes](https://skyscapes.readthedocs.io/en/latest/):
-a Sun-like star at 10 pc with an Earth-like planet at 1 AU (eccentricity 0.0167, inclination 60 degrees),
-with no exozodi (the per-source page adds one disk), seen through the public EAC1 AAVC coronagraph on a 7.2 m telescope. Counts from the published numbers
-of a coronagraph are in [jaxedith](https://jaxedith.readthedocs.io/en/latest/), and the equations behind S/N and
-exposure time are explained in
-[optixstuff](https://optixstuff.readthedocs.io/en/latest/explanation/exposure_time.html).
+```python notest
+# A sketch: the first tutorial builds the sky, the observatory and the exposure.
+from coronagraphoto import expected, simulate
 
-## Where to go next
+image, light = expected(sky, observatory, exposure)
+(frame,) = simulate(sky, observatory, [exposure], key)
+```
 
-- New here: [first image](tutorials/first_image) takes the system from nothing to a noiseless and a noisy detector image.
-- Want a number rather than a picture: [count rates and exposure time](tutorials/count_rates_and_exposure_time) estimates the
-  planet rate by hand, reads it from an aperture and solves for the exposure time.
-- Want each source separately: [per-source records](tutorials/per_source_records).
-- A specific task: the how-to pages change the band, roll or frame plan, compute exposure times across a
-  season, use the local zodi along a telescope orbit, or
-  [play back starlight that somebody else computed](how-to/play_delivered_starlight).
-- Why it is built this way: the explanation pages cover [rate contracts](explanation/rate_vs_readout),
-  [image orientation](explanation/image_orientation), [aperture rates](explanation/exposure_time),
-  [JAX and memory](explanation/performance) and the [architecture](explanation/architecture).
+The sky comes from [skyscapes](https://skyscapes.readthedocs.io/en/latest/), and what a
+coronagraph does to light from [yippy](https://yippy.readthedocs.io/en/latest/) (delivered
+images) or [physicaloptix](https://physicaloptix.readthedocs.io/en/latest/) (masks and
+mirrors).
+
+## Where to start
+
+Most pages look at one system: a Sun-like star at 10 pc with an Earth-like planet and dust,
+behind a public vortex coronagraph on a telescope 7.2 m wide.
+
+- New here: the [first image](tutorials/first_image.md) builds it from nothing.
+- A number and not a picture: [from a count of electrons to an exposure
+  time](tutorials/count_rates_and_exposure_time.md), by hand, from a table, and checked on
+  frames.
+- Another day, roll, band or length: [change the
+  observation](how-to/change_the_observation.md).
+- A year of one star, or other mirrors: [exposure times through a
+  year](how-to/exposure_times_for_a_scene.md).
+- Starlight that somebody else computed, such as a thermal run of an observatory: [play it
+  back](how-to/play_delivered_starlight.md).
+- Why it is built as it is: [how the parts fit together](explanation/architecture.md),
+  [from light to a record](explanation/charge_and_record.md), [which way is
+  up](explanation/image_orientation.md), [exposure time from a circle of
+  pixels](explanation/exposure_time.md), [one planet, three
+  routes](explanation/three_routes.md) and [JAX](explanation/performance.md).
 
 ```{toctree}
 :maxdepth: 1
@@ -57,7 +64,6 @@ dependency-floors
 
 tutorials/first_image
 tutorials/count_rates_and_exposure_time
-tutorials/per_source_records
 ```
 
 ```{toctree}
@@ -67,7 +73,6 @@ tutorials/per_source_records
 
 how-to/change_the_observation
 how-to/exposure_times_for_a_scene
-how-to/local_zodi_from_telescope_orbit
 how-to/play_delivered_starlight
 ```
 
@@ -77,7 +82,7 @@ how-to/play_delivered_starlight
 :hidden:
 
 explanation/architecture
-explanation/rate_vs_readout
+explanation/charge_and_record
 explanation/image_orientation
 explanation/exposure_time
 explanation/three_routes

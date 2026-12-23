@@ -1,43 +1,50 @@
-"""Per-pixel photon budgets, detector observations and aperture rates."""
+"""Images, exposure times and laws of coronagraphic observations.
 
-from coronagraphoto.aperture import (
-    AperturePosition,
-    ApertureRecord,
-    ApertureResponse,
-    aperture_rates,
-    aperture_record,
-    aperture_response,
-    check_record,
-    check_response,
-    scene_aperture_rates,
+A sky (scenes by name), an :class:`Observatory` and an :class:`Exposure` go in.
+:func:`expected` returns the mean record of the exposure, :func:`simulate` draws frames,
+:func:`collect_background` and :func:`reduce_to_apertures` lead to an exposure time, and
+:func:`law` is the probability of the frames of a visit. The modules hold the rest.
+"""
+
+from coronagraphoto.aperture_counts import (
+    BACKGROUND,
+    Subtraction,
+    collect_background,
+    reduce_to_apertures,
 )
-from coronagraphoto.simulation import (
-    build_exposure,
-    build_sampling,
+from coronagraphoto.exposure import Exposure, Frame, check_exposures, prepare
+from coronagraphoto.frames import simulate
+from coronagraphoto.observation import (
+    COMPONENTS,
+    collect,
+    detector_places,
     expected,
-    field_source_support,
-    observe,
-    photon_rates,
-    planet_source_support,
-    routed_coronagraph_indices,
+    source_response,
 )
+from coronagraphoto.observatory import Instrument, Observatory, Telescope, ZeroPoint
+from coronagraphoto.visit import Shared, StarImage, law, settled
 
 __all__ = [
-    "AperturePosition",
-    "ApertureRecord",
-    "ApertureResponse",
-    "aperture_rates",
-    "aperture_record",
-    "aperture_response",
-    "build_exposure",
-    "build_sampling",
-    "check_record",
-    "check_response",
+    "BACKGROUND",
+    "COMPONENTS",
+    "Exposure",
+    "Frame",
+    "Instrument",
+    "Observatory",
+    "Shared",
+    "StarImage",
+    "Subtraction",
+    "Telescope",
+    "ZeroPoint",
+    "check_exposures",
+    "collect",
+    "collect_background",
+    "detector_places",
     "expected",
-    "field_source_support",
-    "observe",
-    "photon_rates",
-    "planet_source_support",
-    "routed_coronagraph_indices",
-    "scene_aperture_rates",
+    "law",
+    "prepare",
+    "reduce_to_apertures",
+    "settled",
+    "simulate",
+    "source_response",
 ]

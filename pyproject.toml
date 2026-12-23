@@ -40,6 +40,7 @@ docs = [
   "matplotlib>=3.11",
   "eyepiece>=0.16.0",
   "hwostyle>=1.4.0",
+  "jaxedith>=5.0.0",
   "physicaloptix>=5.0.0",
   "yippy>=5.0.0",
 ]
@@ -57,7 +58,6 @@ test = [
   "packaging>=23.1",
   "physicaloptix>=5.0.0",
   "yippy>=5.0.0",
-  "zodi>=3.0.0",
 ]
 
 [project.urls]
