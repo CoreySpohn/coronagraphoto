@@ -4,7 +4,6 @@ import equinox as eqx
 import jax.numpy as jnp
 from chargedup.integration import AbstractDetector
 from hwoutils.status import as_status
-from jax import Array
 from jax.typing import ArrayLike
 from optixstuff import FramePlan
 
