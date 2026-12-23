@@ -9,7 +9,7 @@
     here = jax.vmap(lambda place: around.counts(table, place, left))(places)
 
 Warm parts are background, as far as the observatory states them. Not in the answers:
-planet light lost to the subtraction, slews, dark-hole digging and
+planet light lost to the subtraction, the time of slews, dark-hole digging and
 the glow of an instrument's housing or detector, which its dark current has to hold.
 A "dQE" of 0.75 from a yield code already holds both cosmic rays
 (``cosmic_ray_survival`` of the instrument) and a counting detector's threshold.
