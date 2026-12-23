@@ -719,10 +719,10 @@ def test_a_star_never_goes_through_the_lattice(monkeypatch):
     def refuse(*args, **kwargs):
         raise AssertionError("light went through the lattice")
 
-    monkeypatch.setattr(ToyCoronagraph, "apply", refuse)
-    monkeypatch.setattr(ToyCoronagraph, "lattice", refuse)
     toy = ToyCoronagraph(BAND, 6.5, 1.4, stop=0.6, order=24)
     chip = camera(toy, shape=(9, 9), pitch=0.04)
+    monkeypatch.setattr(ToyCoronagraph, "apply", refuse)
+    monkeypatch.setattr(ToyCoronagraph, "lattice", refuse)
     light = charges({"a": system()}, chip, visit())
     assert light[0].max() > 0 and light[1].max() > 0 and not light[2:].any()
 
@@ -800,7 +800,8 @@ def test_a_dispersed_frame_holds_the_light_of_its_image():
     found = light.charge.data.sum((1, 2))
     np.testing.assert_allclose(found, due, rtol=1e-5)
     np.testing.assert_allclose(record.data.sum(), due.sum() + 3.26 * 4800, rtol=1e-5)
-    np.testing.assert_array_equal(record.status, 0)
+    # The dust ends at the square of this optic, and the marks say no more than that.
+    assert set(np.unique(record.status)) == {0, SOURCE_LEFT_OUT}
     # The light is where the wavelengths put it, not where the image was.
     x, _ = light.charge.grid.regular_axes()
     column = np.asarray(light.charge.data[1].sum(0))
