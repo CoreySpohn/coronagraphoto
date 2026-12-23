@@ -125,7 +125,7 @@ class Counts(eqx.Module):
     one exposure, in what the detector records: electrons, or frames that count.
 
     Attributes:
-        background: All but the planet of interest, shape (2, 6), by ``BACKGROUND``.
+        background: All but the planet of interest, shape (2, 7), by ``BACKGROUND``.
         response: For one photon/s/m^2/nm from the planet at each node, shape (2, Q).
         read: What the reads add, shape (2,).
         reference: Variance of the sum on a reference at its own charge, reads
@@ -220,7 +220,7 @@ class Background(eqx.Module):
     A leading axis of 2 is what a pixel adds to a weighted sum's mean and variance.
 
     Attributes:
-        parts: The background by ``BACKGROUND``, shape (2, 6, y, x).
+        parts: The background by ``BACKGROUND``, shape (2, 7, y, x).
         slopes: One more electron in a pixel, shape (2, y, x), a tangent for counts.
         terms: What the reads add, shape (2, y, x).
         reference: Variance from a reference's charge, shape (2, y, x), as ``Counts``.
@@ -230,7 +230,7 @@ class Background(eqx.Module):
         offset_arcsec, flux: Place east and north of the star, and photons/s/m^2/nm at
             the nodes, of the planet of interest, or None without one.
         moved_arcsec: How far that planet moves in the exposure.
-        light: Electrons in the pixels by ``BACKGROUND``, shape (6, y, x).
+        light: Electrons in the pixels by ``BACKGROUND``, shape (7, y, x).
         local_sky: Photons/s/m^2/nm/sr of the local sky at the nodes, shape (Q,).
         round_dust: Whether the dust is known to look the same at every roll.
         roll_error_deg: ``Telescope.roll_error_deg``, which ``pointing`` holds.
@@ -278,8 +278,9 @@ class Background(eqx.Module):
 
         Raises:
             RuntimeError: If the dust is not known to be round and the roll is another,
-                if the image holds other planets, which have moved since, or if a sky
-                appears where the image had none. Image those anew.
+                if the image holds other planets or what stands behind the target,
+                which have moved since, or if a sky appears where the image had none.
+                Image those anew.
         """
         roll = as_float_leaf(roll_deg) + self.roll_error_deg
         if not self.round_dust:
@@ -295,10 +296,12 @@ class Background(eqx.Module):
         now = eqx.error_if(
             now, (before == 0) & (now != 0), "the image has no local sky to scale"
         )
+        at = np.array([BACKGROUND.index(name) for name in ("planets", "field")])
         light = eqx.error_if(
             self.light,
-            jnp.any(self.light[BACKGROUND.index("planets")] != 0),
-            "the image holds other planets, which have moved: image this date",
+            jnp.any(self.light[at] != 0),
+            "the image holds other planets, or stars and galaxies behind the target, "
+            "which have moved: image this date",
         )
         factor = now / jnp.where(before == 0, 1.0, before)
         light = light.at[BACKGROUND.index("local_sky")].multiply(factor)
@@ -439,7 +442,8 @@ def _collect_background(ready, planet, wavefront, time_bins) -> Background:
     offset = flux = None
     moved = jnp.zeros(())
     if planet is not None:
-        seen = sources(scene, ready.passband, ready.start_s, ready.stop_s)
+        window_s, observer = (ready.start_s, ready.stop_s), ready.telescope.observer
+        seen = sources(scene, ready.passband, *window_s, observer)
         offset, flux = seen.offset_arcsec[1 + planet], seen.flux[1 + planet]
         moved = jnp.hypot(*jnp.diff(seen.ends_arcsec[1 + planet], axis=0)[0])
         rest = scene.valid.at[planet].set(False)
@@ -487,7 +491,8 @@ def _read_maps(detector, plan, light, words):
         terms = _on_charge_grid(detector, detector.read_terms(photo, plan), 0.0)
         return slopes, terms, own
 
-    star, planets, disk, sky, thermal, dark = light
+    star, planets, disk, sky, thermal, field, dark = light
+    planets = planets + field  # a reference shows neither at the same place
     even = sky + thermal
     slopes, terms, own = tangent(star + planets + disk + even)
     # A roll of this star shows its dust, and a reference star does not.

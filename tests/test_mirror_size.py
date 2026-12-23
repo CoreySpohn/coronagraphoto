@@ -14,6 +14,7 @@ import pytest
 from chargedup import IntegratingDetector as Hardware
 from chargedup.integration import IntegratingDetector
 from hwoutils.constants import arcsec2rad, c, h, k_B, nm2m
+from hwoutils.epoch import Epoch
 from hwoutils.status import is_unknown
 from optixstuff import FramePlan, Pointing
 from optixstuff.aperture_table import IdealCircle
@@ -24,10 +25,18 @@ from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, Transmission
 from optixstuff.toy_optics import ToyCoronagraph
 from optixstuff.warm_surface import WarmSurface
+from orbix.testing import FixedObserver
 from skyscapes.disk import AYOExozodi
 from skyscapes.light import sources
 from skyscapes.physical_model import GridPhysicalModel
-from skyscapes.scene import FlatStar, Planet, PrecomputedZodi, Scene
+from skyscapes.scene import (
+    FieldGalaxies,
+    FieldSources,
+    FlatStar,
+    Planet,
+    PrecomputedZodi,
+    Scene,
+)
 
 from coronagraphoto.aperture_counts import (
     Subtraction,
@@ -91,7 +100,9 @@ def magnified(size, order=24, **mirrors):
     return observatory(toy(order=order), chip(), telescope)
 
 
-def scene(star=3e8, contrast=2e-6, diameter_arcsec=0.03 * LOD, dust=3.0, sky=0.3):
+def scene(
+    star=3e8, contrast=2e-6, diameter_arcsec=0.03 * LOD, dust=3.0, sky=0.3, **behind
+):
     """A star with a width, one planet, dust and an even sky."""
     span = [450.0, 600.0]
     model = GridPhysicalModel(
@@ -116,6 +127,7 @@ def scene(star=3e8, contrast=2e-6, diameter_arcsec=0.03 * LOD, dust=3.0, sky=0.3
         disk=None if dust is None else AYOExozodi(dust, inner_radius_AU=0.1),
         dust_free=True,
         local_zodi=zodi,
+        **behind,
     )
 
 
@@ -139,7 +151,22 @@ def pair(request):
     """The charge of one size, built for it and magnified to it."""
     size = request.param
     mirrors = {"warm_surfaces": {"mirrors": WarmSurface(900.0, 0.5)}}
-    return tuple(collect(ready(make(size, **mirrors))) for make in (built, magnified))
+    mirrors["observer"] = FixedObserver(jnp.zeros(3))
+    place = dict(east_arcsec=[-0.03], north_arcsec=[0.02], spectra=[FlatStar(500.0)])
+    sky = scene(
+        field_sources=FieldSources.from_sources(**place),
+        field_galaxies=FieldGalaxies.from_galaxies(
+            half_light_radius_arcsec=0.01, sersic_index=2.0, **place
+        ),
+        epoch=Epoch(2466154.5),
+        ra_deg=0.0,
+        dec_deg=0.0,
+        pm_east_mas_per_yr=0.0,
+        pm_north_mas_per_yr=0.0,
+    )
+    return tuple(
+        collect(ready(make(size, **mirrors), sky)) for make in (built, magnified)
+    )
 
 
 @pytest.mark.medium(reason="draws the toy coronagraph for two telescopes")

@@ -33,8 +33,8 @@ def ideal_counts(
         detector: The detector.
         plan: Frames of one exposure.
         electrons: Electrons of light in one pixel in one exposure, by ``COMPONENTS``
-            (star, planets, disk, local_sky, thermal), shape (5,), without the planet
-            of interest. The dark charge is the detector's own.
+            (star, planets, disk, local_sky, thermal, field), shape (6,), without the
+            planet of interest. The dark charge is the detector's own.
         pixels: Number of pixels under the aperture, a fraction allowed.
         response: Electrons in the whole aperture in one exposure for one
             photon/s/m^2/nm from the planet at each node, shape (Q,).
@@ -52,7 +52,7 @@ def ideal_counts(
     even = Image(per_area, words, cells, (), "density", cutoff=1e-9)
     flat = detector.gather(even).data[row, column]
     light = jnp.asarray(electrons)[:, None, None] * flat
-    light = jnp.broadcast_to(light, (5, *grid))
+    light = jnp.broadcast_to(light, (len(light), *grid))
     light = jnp.concatenate((light, detector.dark_charge(plan)[None]))
     words = jnp.full(grid, 0, dtype=as_status(0).dtype)
     maps = _read_maps(detector, plan, light, words)

@@ -131,6 +131,7 @@ class Target(eqx.Module):
     disk: None = None
     local_zodi: None = None
     dust_free: bool = eqx.field(static=True, default=True)
+    requires_observer: bool = eqx.field(static=True, default=False)
 
 
 DATED = Epoch(2460000.5, scale="tdb")

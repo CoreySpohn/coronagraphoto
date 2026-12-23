@@ -37,9 +37,9 @@ def test_an_image_of_even_light_gives_the_same_counts(kind):
     ready = ready_for(cam, scene(diameter_lod=0.1))
     around = collect_background(ready)
     detector, plan = around.detector, around.plan
-    electrons = jnp.array([4e-2, 0.0, 2e-2, 1e-2, 5e-3]) * plan.live_time_s / 100
+    electrons = jnp.array([4e-2, 0.0, 2e-2, 1e-2, 5e-3, 3e-3]) * plan.live_time_s / 100
     grid = detector.charge_grid.shape
-    even = jnp.broadcast_to(electrons[:, None, None], (5, *grid))
+    even = jnp.broadcast_to(electrons[:, None, None], (len(electrons), *grid))
     even = jnp.concatenate((even, detector.dark_charge(plan)[None]))
     maps = _read_maps(detector, plan, even, around.light_words)
     names = ("parts", "slopes", "terms", "reference", "words")
@@ -84,7 +84,7 @@ def test_an_ideal_aperture_takes_the_flat_of_its_pixel(kind):
     halved = eqx.tree_at(
         lambda d: d.hardware.flat, detector, flat, is_leaf=lambda x: x is None
     )
-    electrons = jnp.array([4e-2, 0.0, 2e-2, 1e-2, 5e-3]) * plan.live_time_s / 100
+    electrons = jnp.array([4e-2, 0.0, 2e-2, 1e-2, 5e-3, 3e-3]) * plan.live_time_s / 100
     response = jnp.array([3.0, 2.0])
     got = ideal_counts(halved, plan, electrons, 4.0, response, 1.0, PERFECT)
     due = ideal_counts(detector, plan, electrons / 2, 4.0, response / 2, 1.0, PERFECT)
