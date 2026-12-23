@@ -162,7 +162,7 @@ def test_live_and_settings():
         return expected(sky, obs, visit(roll, settings=(name,)))[1].charge
 
     full, half = render("full", 30.0), render("half", 30.0)
-    assert jnp.all(full.data.sum((1, 2)) > 0)
+    assert jnp.all(full.data[:4].sum((1, 2)) > 0)  # nothing here is warm
     np.testing.assert_allclose(half.data, 0.25 * full.data, rtol=float(ulps(64, 1.0)))
     # Due north at 0.10 arcsec, rolled 30 degrees toward the east.
     assert np.unravel_index(full.data[1].argmax(), (11, 11)) == (8, 7)

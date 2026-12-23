@@ -142,6 +142,7 @@ def exposure(identity="a", **changes):
         ("roman_reference_sequence", "hardware.excess_noise_factor_sq"),
         ("hwo_spectrum_three_visits", "from 7776000 s, 360 frames of 100 s"),
         ("survey_of_300_stars", "visit to star 299: 1.16e+13 electrons"),
+        ("warm_telescope_at_1800nm", "warm:"),
     ],
 )
 def test_example_runs_and_prints_its_records(name, line, monkeypatch, capsys):
