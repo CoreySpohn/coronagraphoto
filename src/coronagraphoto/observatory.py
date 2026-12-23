@@ -11,6 +11,7 @@ Every number that a fit may move is an array. Names, grids and bands are static.
 import math
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
 import equinox as eqx
@@ -31,7 +32,7 @@ from hwoutils.leaves import (
 from hwoutils.precision import require_float64
 from jaxtyping import Array
 from optixstuff.camera import AbstractCamera
-from optixstuff.light import BandRule, Pose
+from optixstuff.light import BandRule, Passband, Pose
 from optixstuff.optics import AbstractOptics
 from optixstuff.spectral import Transmission
 from optixstuff.warm_surface import WarmSurface
@@ -45,6 +46,7 @@ _AREA_ROOM = 0.1  # tol: physical, spiders, gaps and a soft edge between two are
 _PIXEL_ROOM = 0.01  # tol: physical, a pixel size written with two or three digits
 _SIZE_ROOM = 0.01  # tol: physical, one diameter written with two or three digits
 _OUTSIDE_BAND = 0.01  # tol: physical, share of a filter that a rule may leave out
+_BARE_ERROR = 1e-3  # tol: physical, light of a flat star that bare nodes may miss
 
 
 def _require_type(name, value, kinds) -> None:
@@ -202,8 +204,8 @@ class ZeroPoint(eqx.Module):
     def electrons_per_photon_m2(self, rule: BandRule) -> Array:
         """Return electrons per photon/m^2 at the pupil, before the optics' own loss.
 
-        The sum over the nodes counts the calibrated rate for the reference source,
-        whatever their number.
+        The light of the reference source is integrated over the whole of
+        ``relative_response``, and counts the calibrated rate with any nodes.
 
         Args:
             rule: Wavelength rule that spans the whole of ``relative_response``.
@@ -211,12 +213,31 @@ class ZeroPoint(eqx.Module):
         Returns:
             Area times throughput times detector yield at each node, in m^2.
         """
-        rate, nodes = self.electrons_per_s_per_jy, rule.nodes_nm
+        rate, curve = self.electrons_per_s_per_jy, self.relative_response
         if self.stop_fraction_at_calibration is not None:
             rate = rate / self.stop_fraction_at_calibration
-        relative = self.relative_response(nodes)
-        reference = jy_to_photons_per_nm_per_m2(1.0, nodes)
+        passband = Passband(rule, curve, curve.wavelength_nm.nm)
+        relative = passband.response
+        reference = passband.moments(partial(jy_to_photons_per_nm_per_m2, 1.0))
         return rate / (rule.weights_nm @ (reference * relative)) * relative
+
+
+class _Counted(eqx.Module):
+    """Electrons per photon against wavelength: a filter times the yield behind it."""
+
+    gain: Transmission
+    quantum_yield: Transmission | Array
+
+    def __call__(self, wavelength_nm):
+        counted = self.quantum_yield
+        if isinstance(counted, Transmission):
+            counted = counted(wavelength_nm)
+        return self.gain(wavelength_nm) * counted
+
+
+def _own(rule):
+    """Mark a rule as that of an instrument, and leave another thing to the checks."""
+    return rule.owned() if isinstance(rule, BandRule) else rule
 
 
 class Instrument(eqx.Module):
@@ -250,7 +271,12 @@ class Instrument(eqx.Module):
         rule: Wavelength nodes and weights of the band. A rule that says nothing about
             their number (``BandRule.from_band`` without ``order``) gets the nodes
             that its pixels need from the observatory, and is fixed from then on. It
-            has to cover a filter in ``gain`` whose curve ends at zero.
+            has to cover a filter in ``gain`` whose curve ends at zero. The
+            observatory places the nodes where filter and detector pass light, and a
+            fit that moves these curves leaves them there. A spectrograph keeps its
+            own. The rule only says where images are drawn: read a sky with
+            :meth:`passband`. A rule of bare nodes is taken as it is, and refused if it
+            misses over 0.1 percent of the light of a star without color.
         gain: Fraction of the photons that mirrors and filter pass, against wavelength,
             or a measured zero point.
         pose: Where the detector sits behind the optics, or None. It is a calibration
@@ -279,7 +305,7 @@ class Instrument(eqx.Module):
 
     optics: AbstractOptics
     detector: str = eqx.field(static=True)
-    rule: BandRule
+    rule: BandRule = eqx.field(converter=_own)
     gain: Transmission | ZeroPoint
     pose: Pose | None = None
     camera: AbstractCamera | None = None
@@ -325,7 +351,9 @@ class Instrument(eqx.Module):
 
         Times a flux in photons/s/m^2/nm, summed over the nodes with the weights of the
         rule, it is the rate that all pixels together count if the optics pass
-        everything. The optics' own loss and the detector's flat are not in it.
+        everything. The optics' own loss and the detector's flat are not in it. The
+        whole curves of filter and detector are in it, and not only their values at the
+        nodes.
 
         Args:
             telescope: The telescope that feeds this instrument.
@@ -339,9 +367,30 @@ class Instrument(eqx.Module):
             if telescope.diameter_m is not None:
                 kept = kept * (telescope.diameter_m / self.optics.diameter_m) ** 2
             return kept * self.gain.electrons_per_photon_m2(self.rule)
-        nodes = self.rule.nodes_nm
-        measured = self.gain(nodes) * detector.quantum_yield(nodes)
+        measured = self.passband(detector).response
         return kept * self.collecting_area_m2(telescope) * measured
+
+    def passband(self, detector: AbstractDetector) -> Passband:
+        """Return what filter and detector make of light against wavelength.
+
+        A sky is read with it, ``sources(scene, ready.passband, start_s, stop_s)``, so
+        that every spectrum is multiplied by the whole curve before it comes to the
+        nodes. Its unit does not matter there. It is a view: make it anew where it is
+        needed, and a fit that moves the filter moves it too.
+
+        Args:
+            detector: The detector that this instrument names.
+        """
+        if isinstance(self.gain, ZeroPoint):
+            curve = self.gain.relative_response
+            return Passband(self.rule, curve, curve.wavelength_nm.nm)
+        knots, degree = np.asarray(detector.spectral_breaks_nm()), 1
+        if knots.size:
+            counted, degree = Transmission(knots, detector.quantum_yield(knots)), 2
+        else:
+            counted = detector.quantum_yield(jnp.asarray(self.rule.band.center_nm))
+        breaks = np.union1d(self.gain.wavelength_nm.nm, knots)
+        return Passband(self.rule, _Counted(self.gain, counted), breaks, degree)
 
     def collecting_area_m2(self, telescope: Telescope) -> Array:
         """Return the open area in m^2 that collects light for this instrument.
@@ -409,6 +458,45 @@ def _reach(instrument, detector):
     if not is_concrete(far):
         return instrument
     return replace(instrument, rule=rule.reaching(float(far) / lod_arcsec))
+
+
+def _follow(instrument, detector):
+    """Place the nodes of an instrument where its filter and detector pass light."""
+    if not isinstance(instrument, Instrument) or detector is None:
+        return instrument
+    rule = instrument.rule
+    # A spectrograph needs nodes that are close everywhere.
+    if instrument.camera is not None or not isinstance(rule, BandRule):
+        return instrument
+    if rule.pieces is None or not isinstance(detector, AbstractDetector):
+        return instrument
+    with jax.ensure_compile_time_eval():
+        passband = instrument.passband(detector)
+        passed = passband.curve(jnp.asarray(passband.breaks_nm.values))
+    # Inside a program that moves the curve, the nodes stay where they are.
+    if not is_concrete(passed):
+        return instrument
+    return replace(instrument, rule=rule.following(passband.breaks_nm.values, passed))
+
+
+def _require_bare(name, instrument, detector) -> None:
+    """Refuse bare nodes that a curve is too rough for, because nothing shows it."""
+    rule = instrument.rule
+    if rule.pieces is not None:
+        return
+    with jax.ensure_compile_time_eval():
+        given = instrument.passband(detector)
+        whole = replace(given, rule=BandRule.from_band(rule.band))
+        light, true = (x.weights_nm @ x.response for x in (given, whole))
+    if not is_concrete((light, true)):
+        return
+    light, true = float(light), float(true)
+    if abs(light - true) > _BARE_ERROR * true:
+        raise ValueError(
+            f"the bare nodes of {name!r} count {light / true - 1:+.2%} of the light of "
+            "a star without color, because they read filter and detector at "
+            f"{rule.nodes_nm.size} wavelengths: take the rule from BandRule.from_band"
+        )
 
 
 def _require_area(name, telescope, instrument) -> None:
@@ -516,11 +604,12 @@ class Observatory(eqx.Module):
     )
 
     def __post_init__(self):
-        """Choose the nodes of the rules that leave their number open."""
+        """Choose where images are drawn, and how many where a rule leaves it open."""
         detectors = dict(self.detectors)
         self.instruments = {
-            name: _reach(part, detectors.get(getattr(part, "detector", None)))
+            name: _follow(_reach(part, detector), detector)
             for name, part in dict(self.instruments).items()
+            for detector in [detectors.get(getattr(part, "detector", None))]
         }
 
     def __check_init__(self):
@@ -536,6 +625,7 @@ class Observatory(eqx.Module):
                     f"{instrument.detector!r}, and there are only "
                     f"{list(self.detectors)}"
                 )
+            _require_bare(name, instrument, self.detectors[instrument.detector])
             missing = set(instrument.unknown or ()) - set(self.telescope.unknown)
             if missing:
                 raise ValueError(

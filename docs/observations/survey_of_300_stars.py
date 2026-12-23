@@ -8,6 +8,7 @@ from optixstuff import Band, FramePlan, Pointing
 from optixstuff.light import BandRule
 from optixstuff.spectral import Transmission
 from optixstuff.toy_optics import ToyCoronagraph
+from skyscapes.light import sources
 from stars import lone_star
 
 from coronagraphoto.exposure import Exposure, check_exposures, prepare
@@ -55,12 +56,10 @@ check_exposures(sky, observatory, visits)
 @eqx.filter_jit
 def starlight_e(visit):
     """Electrons from the star in one visit, if the coronagraph let all of it pass."""
-    rule = visit.instrument.rule
-    flux = visit.scene.star.photon_flux_density(
-        rule.nodes_nm, 0.0, dist_pc=visit.scene.dist_pc
-    )
+    passband = visit.passband
+    flux = sources(visit.scene, passband, visit.start_s, visit.stop_s).flux[0]
     response = visit.instrument.response(visit.telescope, visit.detector)
-    return rule.weights_nm @ (response * flux) * visit.plan.live_time_s
+    return passband.weights_nm @ (response * flux) * visit.plan.live_time_s
 
 
 electrons = {

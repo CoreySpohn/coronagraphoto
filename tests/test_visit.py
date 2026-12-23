@@ -92,7 +92,7 @@ def telescope(
     memory_s = jnp.array([1500.0, 3000.0])[-len(modes) :]
     drift = Process(modes, jnp.full(len(modes), sigma_nm), memory_s)
     rule = BandRule.from_band(BAND, order=1)
-    gain = Transmission([3300, 3310], [0.5, 0.5])
+    gain = Transmission([3300, 3303, 3306, 3310], [0.2, 0.9, 0.3, 0.6])
     observatory = Observatory(
         Telescope(25.4, drift),
         {"array": chip},

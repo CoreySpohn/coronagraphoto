@@ -439,7 +439,7 @@ def _collect_background(ready, planet, wavefront, time_bins) -> Background:
     offset = flux = None
     moved = jnp.zeros(())
     if planet is not None:
-        seen = sources(scene, rule, ready.start_s, ready.stop_s)
+        seen = sources(scene, ready.passband, ready.start_s, ready.stop_s)
         offset, flux = seen.offset_arcsec[1 + planet], seen.flux[1 + planet]
         moved = jnp.hypot(*jnp.diff(seen.ends_arcsec[1 + planet], axis=0)[0])
         rest = scene.valid.at[planet].set(False)
@@ -462,7 +462,7 @@ def _collect_background(ready, planet, wavefront, time_bins) -> Background:
         rule=rule,
         light=light,
         light_words=words,
-        local_sky=background(scene, rule, middle),
+        local_sky=background(scene, ready.passband, middle),
         plan=plan,
         made_of=_made_of(ready, wavefront),
         magnification=ready.magnification,

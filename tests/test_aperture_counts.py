@@ -985,7 +985,8 @@ def test_one_image_serves_other_dates_and_rolls(kind):
 
     factors = []
     for day in (0.0, 100.0):
-        radiance = background(sky, RULE, day * 86400.0 + PLAN.live_time_s / 2)
+        middle = day * 86400.0 + PLAN.live_time_s / 2
+        radiance = background(sky, seen_on(day, ROLL, sky, cam).passband, middle)
         for roll in (ROLL, ROLL + 37.0, ROLL + 160.0):
             later = around.revisit(roll, radiance)
             there = collect_background(seen_on(day, roll, sky, cam))
@@ -1011,7 +1012,7 @@ def test_a_survey_maps_the_dates_of_one_image():
     around = collect_background(ready)
     table = reduce_to_apertures(ready, CIRCLE, lattice())
     rolls = jnp.array([ROLL, 50.0, 200.0])
-    skies = background(sky, RULE, 0.0) * jnp.array([1.0, 0.5, 3.0])[:, None]
+    skies = background(sky, ready.passband, 0.0) * jnp.array([1.0, 0.5, 3.0])[:, None]
 
     def one(roll, radiance):
         later = around.revisit(roll, radiance)
@@ -1051,7 +1052,7 @@ def tilted_dust():
 def test_what_one_image_cannot_serve_is_refused():
     """Fails if tilted dust is turned, or a planet is left where it no longer is."""
     alone = scene(valid=jnp.zeros(2, bool))
-    none = background(alone, RULE, 0.0)
+    none = background(alone, ready_for(sky=alone).passband, 0.0)
     tilted = eqx.tree_at(lambda s: s.disk, alone, tilted_dust())
     around = collect_background(ready_for(sky=tilted))
     assert around.revisit(ROLL, none).pointing.roll_deg == ROLL

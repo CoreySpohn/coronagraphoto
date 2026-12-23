@@ -29,6 +29,7 @@ from coronagraphoto.frames import (
     _named_key,
     _slew,
 )
+from coronagraphoto.observation import positive_light
 from coronagraphoto.observatory import Observatory
 from coronagraphoto.visit import _drift_of
 
@@ -139,13 +140,13 @@ def star_field(
         rows = [i for i, name in enumerate(held.names) if name not in names]
         others = [held.names[i] for i in rows]
         rest = Wavefront(others, held.mean_nm[np.array(rows, dtype=int)])
-    light = sources(ready.scene, rule, ready.start_s, ready.stop_s)
+    light = sources(ready.scene, ready.passband, ready.start_s, ready.stop_s)
     east_north = light.offset_arcsec[0]
     at = ready.pointing.at(0.5).detector_offsets_arcsec(*east_north, parity=-1)
     at = ready.magnified(jnp.stack(at))
     diameter_arcsec = ready.magnified(light.diameter_arcsec[0])
     rate = light.flux[0] * instrument.response(ready.telescope, ready.detector)
-    rate = rate * rule.weights_nm * grid.pixel_area
+    rate = positive_light(rate * rule.weights_nm) * grid.pixel_area
     root = jnp.sqrt(rate / 4)[:, None, None, None]
     corners = jnp.array([[-1, -1], [-1, 1], [1, -1], [1, 1]]) / 12**0.5
     places = corners @ jnp.asarray(grid.basis).T

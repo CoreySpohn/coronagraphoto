@@ -169,7 +169,9 @@ def test_the_slope_with_the_diameter_runs_through_every_part():
     size, step = 8.0, 1e-3
     slope = jax.jacfwd(total)(size)
     by_hand = (total(size + step) - total(size - step)) / (2 * step)
-    lit = np.asarray(by_hand) != 0
+    # The light of an even sky does not depend on the size: its difference is rounding.
+    lit = np.abs(by_hand) > 1e-9 * total(size)
+    assert lit.sum() >= 3
     np.testing.assert_allclose(slope[lit], by_hand[lit], rtol=3e-4)
 
 

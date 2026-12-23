@@ -863,7 +863,7 @@ def test_the_response_to_a_source_is_the_planet_in_the_frame(through, moves):
         turning = Pointing(20.0, offset_mas=[8.0, -5.0], roll_stop_deg=60.0)
         exposure = visit(turning, -12 * d2s, FramePlan(24 * d2s, 1))
     ready = prepare({"a": system()}, obs, exposure)
-    seen = sources(ready.scene, ready.instrument.rule, ready.start_s, ready.stop_s)
+    seen = sources(ready.scene, ready.passband, ready.start_s, ready.stop_s)
     found = source_response({"a": system()}, obs, exposure, planet=0)
     np.testing.assert_array_equal(found.held, seen.flux[1])
     np.testing.assert_array_equal(found.star, seen.flux[0])
@@ -897,9 +897,7 @@ def test_places_on_the_detector_are_the_places_of_the_response(turns):
         turning = Pointing(20.0, offset_mas=[8.0, -5.0], roll_stop_deg=60.0)
         exposure = visit(turning, -12 * d2s, FramePlan(24 * d2s, 1))
     ready = prepare(sky, obs, exposure)
-    spectrum = sources(
-        ready.scene, ready.instrument.rule, ready.start_s, ready.stop_s
-    ).flux[1]
+    spectrum = sources(ready.scene, ready.passband, ready.start_s, ready.stop_s).flux[1]
     offsets = np.array([[0.05, -0.12], [-0.09, 0.03]])
     places = detector_places(ready, offsets)
     assert places.shape == (2 if turns else 1, 2, 2)
@@ -929,7 +927,7 @@ def test_a_spectrograph_is_refused_where_it_would_mislead():
         source_response(sky, counting(obs), visit(), offset_arcsec=[0.0, 0.1])
     # A law of the sky holds the light of its planet, so only its change is left there.
     ready = prepare(sky, obs, visit())
-    seen = sources(ready.scene, ready.instrument.rule, ready.start_s, ready.stop_s)
+    seen = sources(ready.scene, ready.passband, ready.start_s, ready.stop_s)
     # An image with a cutoff of 8 per arcsec tells sources 0.125 arcsec apart, which
     # is more than a pixel.
     optic = Relay(Support(0.03, "uniform exterior test density"), cutoff=8.0)

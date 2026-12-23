@@ -34,6 +34,7 @@ from skyscapes.light import sources
 from skyscapes.scene import Scene
 
 from coronagraphoto.exposure import Exposure, Frame, prepare_all
+from coronagraphoto.observation import positive_light
 from coronagraphoto.observatory import Observatory
 from coronagraphoto.visit import State, _drift_of, _join_noise, _values, law, settled
 
@@ -396,9 +397,9 @@ def _couple(kernel, rows, columns, detector):
 
 
 @eqx.filter_jit
-def _find_star(scene, rule, start_s, stop_s, pointing):
+def _find_star(scene, passband, start_s, stop_s, pointing):
     """Return the place of the star on the detector, and its flux at each node."""
-    light = sources(scene, rule, start_s, stop_s)
+    light = sources(scene, passband, start_s, stop_s)
     place = pointing.at(0.5).detector_offsets_arcsec(*light.offset_arcsec[0], parity=-1)
     return jnp.stack(place), light.flux[0]
 
@@ -521,7 +522,7 @@ def _view_stars(exposures, ready, patches, drift):
         instrument = one.instrument
         optics, nodes_nm = instrument.optics, jnp.asarray(instrument.rule.nodes_nm)
         place, flux = _find_star(
-            one.scene, instrument.rule, one.start_s, one.stop_s, one.pointing
+            one.scene, one.passband, one.start_s, one.stop_s, one.pointing
         )
         place = one.magnified(place)
         # Another roll may round the place of a star on the axis in another way.
@@ -533,7 +534,8 @@ def _view_stars(exposures, ready, patches, drift):
         if key not in keys:
             electrons = flux * instrument.response(one.telescope, one.detector)
             area = one.detector.grid.pixel_area / len(patch.read)
-            star = place, electrons * jnp.asarray(instrument.rule.weights_nm) * area
+            electrons = positive_light(electrons * instrument.rule.weights_nm)
+            star = place, electrons * area
             errors = [
                 (error, float(name in instrument.unknown))
                 for name, error in unknown.items()

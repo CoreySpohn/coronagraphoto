@@ -17,7 +17,7 @@ from physicaloptix.path import OpticalPath
 from coronagraphoto.exposure import prepare
 from coronagraphoto.frames import simulate
 from coronagraphoto.night import read_keys, star_field, take
-from coronagraphoto.observation import collect
+from coronagraphoto.observation import collect, positive_light
 from coronagraphoto.observatory import Observatory
 from tests.test_visit import BAND, FOUR, SKY, telescope, visit
 
@@ -106,3 +106,17 @@ def test_the_square_of_the_stars_field_is_its_charge(basis):
 
     light = ready.plan.live_time_s * jnp.sum(abs(field) ** 2, axis=0)
     np.testing.assert_allclose(light, charge, rtol=0, atol=2e-3 * charge.max())
+
+
+def test_a_star_that_is_one_line_has_no_field():
+    """Fails if a root of negative light gives NaN, or a faint node stops a star.
+
+    A filter that has moved can leave a node with a little less than no light. It counts
+    as dark, and the root keeps a finite slope.
+    """
+    light = jnp.array([5.0, -1e-3, 3.0])
+    np.testing.assert_allclose(positive_light(light), [5.0, 0.0, 3.0], atol=1e-11)
+    slope = jax.grad(lambda x: jnp.sum(jnp.sqrt(positive_light(x))))(light)
+    assert np.all(np.isfinite(slope))
+    with pytest.raises(RuntimeError, match="its field has no root"):
+        positive_light(jnp.array([1.4, -0.3, 0.2]))

@@ -32,7 +32,7 @@ from hwoutils.precision import float_dtype, require_float64
 from hwoutils.status import NONFINITE, as_status
 from jaxtyping import Array, ArrayLike
 from optixstuff import FramePlan, Pointing
-from optixstuff.light import Wavefront
+from optixstuff.light import Passband, Wavefront
 from priorities import Gaussian, Process
 
 from coronagraphoto.observatory import (
@@ -204,6 +204,11 @@ class PreparedExposure(eqx.Module):
         if diameter is None:
             return None
         return diameter / self.instrument.optics.diameter_m
+
+    @property
+    def passband(self) -> Passband:
+        """What filter and detector make of light, with which a sky is read."""
+        return self.instrument.passband(self.detector)
 
     def magnified(self, angle):
         """Return angles on the sky as they are in the drawing of the optics.
