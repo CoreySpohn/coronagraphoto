@@ -7,6 +7,7 @@ A sky (scenes by name), an :class:`Observatory` and an :class:`Exposure` go in.
 """
 
 from coronagraphoto.aperture_counts import (
+    BACKGROUND,
     Subtraction,
     collect_background,
     reduce_to_apertures,
@@ -24,6 +25,7 @@ from coronagraphoto.observatory import Instrument, Observatory, Telescope, ZeroP
 from coronagraphoto.visit import Shared, StarImage, law, settled
 
 __all__ = [
+    "BACKGROUND",
     "COMPONENTS",
     "Exposure",
     "Frame",

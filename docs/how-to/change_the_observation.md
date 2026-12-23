@@ -161,7 +161,7 @@ for ax in axes:
     ax.set_xlabel("East of the star [arcsec]")
 axes[0].set_ylabel("North of the star [arcsec]")
 plt.show()
-for name in COMPONENTS[:4]:
+for name in ("star", "planets", "disk", "local_sky"):
     print(f"{name:10s} red over green: {colors['red'][name].sum() / colors['green'][name].sum():.2f}")
 ```
 

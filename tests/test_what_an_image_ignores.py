@@ -21,6 +21,7 @@ from skyscapes.scene import FlatStar, Star
 from coronagraphoto.exposure import prepare
 from coronagraphoto.observation import collect
 from coronagraphoto.observatory import Observatory
+from tests import test_field as field
 from tests.test_observation import RULE, Spot, camera, charges, system, visit
 
 pytestmark = pytest.mark.float64_only(reason="light over six decades in one image")
@@ -35,18 +36,15 @@ def leaky(order=34):
     return ToyCoronagraph(WIDE, 6.5, 8 * LOD, 0.6, order, wavefront_nm=flaw)
 
 
-def behind(optic, size=16, nodes=2, shift=(0.0, 0.0), warm=()):
-    """A camera with every loss even over the band, where a detector may sit aside."""
+def behind(optic, size=16, nodes=2):
+    """A camera with every loss even over the band."""
     obs = camera(optic, shape=(size, size), pitch=PIXEL)
     part = replace(
         obs.instruments["band"],
         rule=BandRule.from_band(WIDE, order=nodes),
         gain=Transmission([3200, 3400], [0.5, 0.5]),
-        pose=Pose(shift),
-        warm_surfaces=dict(warm),
     )
-    telescope = replace(obs.telescope, warm_surfaces=dict(warm))
-    return Observatory(telescope, obs.detectors, {"band": part})
+    return Observatory(obs.telescope, obs.detectors, {"band": part})
 
 
 def sky_with(disk=None, axis_lod=2.3):
@@ -74,22 +72,28 @@ def test_a_small_detector_sees_what_a_large_one_sees_there():
 
 
 @vv.case("image-geometry", "code-verification")
-@pytest.mark.medium(reason="compile the camera with five kinds of light twice")
+@pytest.mark.medium(reason="compile the camera with six kinds of light twice")
 def test_a_moved_detector_moves_every_kind_of_light_alike():
-    """Fails if one kind of light stays behind, or moves with the roll or the color.
+    """Fails if one kind of light stays behind, or moves with the roll.
 
-    The detector sits three pixels aside in x and two in y. The band is 6 percent wide,
-    so a shift in units of lambda/D would be off by 0.1 pixels at its edges.
+    The detector sits three pixels aside in x and two in y. The sky holds a star, a
+    planet, dust, stars and a galaxy behind them, and the mirrors glow.
     """
-    glow = {"mirror": WarmSurface(300.0, 0.1)}
-    scene = {"a": sky_with()}
-    still = charges(scene, behind(leaky(), warm=glow), visit(37.0))
-    shift = (3 * PIXEL, -2 * PIXEL)
-    moved = charges(scene, behind(leaky(), shift=shift, warm=glow), visit(37.0))
-    peak = still.max((1, 2), keepdims=True)
+    glow = {"mirror": WarmSurface(2000.0, 0.1)}
+    sky, still = {"a": field.scene(galaxy=2.0)}, field.camera()
+    pitch = 0.45 * field.LOD
+
+    def images(shift):
+        part = replace(still.instruments["cam"], pose=Pose(shift))
+        telescope = replace(still.telescope, warm_surfaces=glow)
+        moved = Observatory(telescope, still.detectors, {"cam": part})
+        return np.asarray(charges(sky, moved, field.visit(roll=37.0)))
+
+    middle, aside = images((0.0, 0.0)), images((3 * pitch, -2 * pitch))
+    peak = middle.max((1, 2), keepdims=True)
     assert np.all(peak > 0)
     np.testing.assert_allclose(
-        (moved / peak)[:, :-2, 3:], (still / peak)[:, 2:, :-3], rtol=0, atol=3e-4
+        (aside / peak)[:, :-2, 3:], (middle / peak)[:, 2:, :-3], rtol=0, atol=3e-4
     )
 
 

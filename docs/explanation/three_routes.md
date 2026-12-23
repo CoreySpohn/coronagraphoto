@@ -14,10 +14,10 @@ electrons land in a circle of radius 0.7 lambda/D on the planet in one exposure?
 There are three ways to ask, and this page runs all three on one toy
 coronagraph to show where they agree and where, by design, they do not.
 
-- The **image route**, {func}`~coronagraphoto.observation.collect`, draws the
+- The **image route**, {func}`~coronagraphoto.collect`, draws the
   mean charge of the exposure on the detector, and the circle sums its pixels.
-- The **table route**, {func}`~coronagraphoto.aperture_counts.collect_background`
-  and {func}`~coronagraphoto.aperture_counts.reduce_to_apertures`, images what is
+- The **table route**, {func}`~coronagraphoto.collect_background`
+  and {func}`~coronagraphoto.reduce_to_apertures`, images what is
   around the planet once, and keeps what the circle collects from a planet at a
   lattice of places.
 - The **published route**, `jaxedith.counts`, takes the few numbers that a paper
@@ -52,14 +52,19 @@ from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import FlatStar, Planet, PrecomputedZodi, Scene
 
 import jaxedith
-from coronagraphoto.aperture_counts import (
+from coronagraphoto import (
+    COMPONENTS,
+    Exposure,
+    Instrument,
+    Observatory,
     Subtraction,
+    Telescope,
+    collect,
     collect_background,
+    detector_places,
+    prepare,
     reduce_to_apertures,
 )
-from coronagraphoto.exposure import Exposure, prepare
-from coronagraphoto.observation import COMPONENTS, collect, detector_places
-from coronagraphoto.observatory import Instrument, Observatory, Telescope
 
 hwostyle.use("light")
 

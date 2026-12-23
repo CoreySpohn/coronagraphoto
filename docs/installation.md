@@ -71,9 +71,11 @@ forward model:
 
 | Package | Role |
 |---|---|
-| `skyscapes` | `Scene`, `Star`, `Planet`, `Disk`, physical models |
-| `optixstuff` | `Instrument`, detectors, throughput, filters, bands and grids |
-| `orbix` | Orbits, sky offsets and the ecliptic pointing behind the local zodi |
+| `skyscapes` | Stars, planets, dust, and the light that arrives from them |
+| `optixstuff` | The records of light, bands, pixels and wavefronts, and the contract of an optic |
+| `chargedup` | Detectors: how pixels gather light and how they are read |
+| `orbix` | Orbits, and where the telescope is |
+| `priorities` | How a wavefront drifts, and probabilities |
 | `hwoutils` | Shared constants, unit conversions and JAX configuration |
 
 `pip install coronagraphoto` pulls all of these as transitive
@@ -86,12 +88,11 @@ To run the tutorials and how-to pages, install the packages they import beyond t
 dependencies:
 
 ```bash
-pip install coronagraphoto yippy eyepiece hwostyle zodi jaxedith matplotlib
+pip install coronagraphoto yippy eyepiece hwostyle jaxedith matplotlib
 ```
 
 `yippy` supplies the public coronagraph (`fetch_yip("eac1_aavc_2d")`), `eyepiece` and `hwostyle` the
-figures, `zodi` the disk amplitude of the per-source tutorial, and `jaxedith` the published route of
-the three-routes page. Each page downloads its public data on first use.
+figures, and `jaxedith` the published route of the three-routes page. Each page downloads its public data on first use.
 
 ## Verifying the install
 

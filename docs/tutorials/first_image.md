@@ -298,18 +298,20 @@ print("record:", record.data.shape, "in", record.measure, "electrons of the expo
 print("charge:", collected.charge.data.shape, "in the order", COMPONENTS)
 ```
 
-The charge has one image for each kind of light. The last one, the glow of warm mirrors, is
-zero because this telescope states no warm parts. The other four share one scale:
+The charge has one image for each kind of light. The last two are empty here: `thermal` is
+the glow of warm mirrors, and this telescope states none, and `field` is the light of stars
+and galaxies that happen to stand behind the target. The other four share one scale:
 
 ```{code-cell} ipython3
 side = 80 * 0.007 / 2
 extent = (side, -side, -side, side)  # east to the left, north up
 light = {name: np.asarray(image) for name, image in zip(COMPONENTS, collected.charge.data)}
 
+kinds = ("star", "planets", "disk", "local_sky")
 fig, axes = plt.subplots(1, 4, figsize=(11.0, 2.9), layout="constrained")
 ep.plot.compare_row(
-    [light[name] for name in COMPONENTS[:4]],
-    [name.replace("_", " ") for name in COMPONENTS[:4]],
+    [light[name] for name in kinds],
+    [name.replace("_", " ") for name in kinds],
     axes=axes,
     extent=extent,
     floor=1e-2,

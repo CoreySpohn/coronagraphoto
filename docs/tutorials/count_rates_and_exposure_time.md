@@ -45,6 +45,7 @@ from optixstuff.grids import Frame, PixelGrid
 from skyscapes.light import sources
 
 from coronagraphoto import (
+    BACKGROUND,
     COMPONENTS,
     Exposure,
     Subtraction,
@@ -161,7 +162,7 @@ weights = np.asarray(Circular(0.7).weights_on(pixels, center, wavelength_nm=550.
 
 in_circle = {name: float((weights * charge[name]).sum()) for name in COMPONENTS}
 print(f"the circle covers {weights.sum():.2f} pixels")
-for name in COMPONENTS[:4]:
+for name in ("star", "planets", "disk", "local_sky"):
     print(f"{name:10s} {in_circle[name]:7.1f} electrons")
 print(f"by hand over the image, for the planet: {by_hand / in_circle['planets']:.2f}")
 ```
@@ -230,9 +231,9 @@ two_rolls = Subtraction(
 here = around.counts(table, offset_arcsec, two_rolls)
 planet_electrons = float(here.response[0] @ around.flux)
 print(f"planet: table {planet_electrons:.1f}, image {in_circle['planets']:.1f}")
-for i, name in enumerate(COMPONENTS[:4]):
-    if name != "planets":
-        print(f"{name}: table {float(here.background[0, i]):.1f}, image {in_circle[name]:.1f}")
+beside = dict(zip(BACKGROUND, np.asarray(here.background).T))  # mean and variance of each kind
+for name in ("star", "disk", "local_sky"):
+    print(f"{name}: table {beside[name][0]:.1f}, image {in_circle[name]:.1f}")
 ```
 
 ## From a count to a time
@@ -261,8 +262,8 @@ first adds up $w$, for the count, and the second $w^2$, for its variance.
 seconds = float(here.live_time_s)
 p = planet_electrons / seconds
 own = float(here.response[1] @ around.flux) / seconds
-beside = float(here.background[1].sum()) / seconds
-v = own + 2 * beside
+around_it = float(here.background[1].sum()) / seconds
+v = own + 2 * around_it
 
 time_by_hand = 7.0**2 * v / p**2
 time_s = float(here.visit_time_s(around.flux, 7.0))
@@ -275,10 +276,10 @@ The parts of $v$ show what limits this observation:
 ```{code-cell} ipython3
 parts = [
     ("planet", own, color["planet"]),
-    ("star", 2 * float(here.background[1, 0]) / seconds, color["star leakage"]),
-    ("dust of the star", 2 * float(here.background[1, 2]) / seconds, color["exozodi"]),
-    ("local sky", 2 * float(here.background[1, 3]) / seconds, color["local zodi"]),
-    ("dark charge", 2 * float(here.background[1, 5]) / seconds, color["detector"]),
+    ("star", 2 * beside["star"][1] / seconds, color["star leakage"]),
+    ("dust of the star", 2 * beside["disk"][1] / seconds, color["exozodi"]),
+    ("local sky", 2 * beside["local_sky"][1] / seconds, color["local zodi"]),
+    ("dark charge", 2 * beside["dark"][1] / seconds, color["detector"]),
 ]
 fig, ax = plt.subplots(figsize=(5.4, 2.6), layout="constrained")
 left = 0.0
@@ -314,7 +315,7 @@ for residual, shade, style in ((0.0, "0.55", "--"), (0.05, "0.15", "-")):
     counts = around.counts(table, offset_arcsec, two_rolls_with(residual))
     ax.loglog(times, counts.snr(around.flux, times), style, color=shade, label=f"{residual:.0%} of the dust stays")
     print(f"{residual:.0%} stays: {float(counts.visit_time_s(around.flux, 7.0)):.0f} s to S/N = 7")
-ceiling = planet_electrons / (0.05 * float(here.background[0, 2]))
+ceiling = planet_electrons / (0.05 * beside["disk"][0])
 print(f"the planet over what stays of the dust: {ceiling:.1f}")
 ax.axhline(ceiling, color="0.6", linestyle=":")
 ax.axhline(7.0, color=color["planet"], lw=1.0)
