@@ -3,10 +3,10 @@
 hwoutils @ git+https://github.com/CoreySpohn/hwoutils@c605c51dcee044550e7c4aea3c659ef568574ab1
 orbix @ git+https://github.com/CoreySpohn/orbix@075dc1183cb4699ce1a40adba4ae9cb506a15b70
 optixstuff @ git+https://github.com/CoreySpohn/optixstuff@31bbb8a69d05ca6dc04ae1b004148559c65634fd
-yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@f0b7ce3cd584b933eaf8f8e99c1305e299c7e7af
-skyscapes @ git+https://github.com/CoreySpohn/skyscapes@fddfb22fe4f19464a3d5e8822ebf54b8b82d91bf
-jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@b080e3f0977512354cc4c46310b4e3273a069548
-physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@8abfcdaea6b30245f19445d786b51f7f94f7f322
-chargedup @ git+https://github.com/CoreySpohn/chargedup@73d0a33561468299f39c1236ed72c4bd6bfc4157
-sinchole @ git+https://github.com/CoreySpohn/sinchole@910526922eeddb8e03492d95c2d93128a182182c
+yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@255a0dc7d8a9c36474958912d112aaab098ce0f5
+skyscapes @ git+https://github.com/CoreySpohn/skyscapes@b17a4128082b8b45054348dc05aba4738e7fc2ce
+jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@52a7e2b89a21dd43582b181afb8e82aed54187c2
+physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@d988a1d70310cffb3681c971413e699b0a38f1c9
+chargedup @ git+https://github.com/CoreySpohn/chargedup@3e87759ed031f3417ea19f5d3718c6b151e72316
+sinchole @ git+https://github.com/CoreySpohn/sinchole@6f30007a438022c7f65c5782abed01916d06b138
 priorities @ git+https://github.com/CoreySpohn/priorities@59e517e2cbd8a451c7f505433fb2d2a6aa5651f9
