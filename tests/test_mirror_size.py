@@ -107,7 +107,7 @@ def scene(star=3e8, contrast=2e-6, diameter_arcsec=0.03 * LOD, dust=3.0, sky=0.3
         star_mass_Msun=1.0,
         planet_mass_Msun=0.0,
         dist_pc=10.0,
-        a_AU=jnp.asarray([0.45]),
+        a_AU=jnp.asarray([0.2]),
         e=0.0,
         i_rad=0.4,
         W_rad=0.3,
@@ -151,9 +151,7 @@ def test_a_magnified_sky_is_a_telescope_built_for_the_size(pair, part):
     roundoff.
     """
     want, got = (np.asarray(one.charge.data[COMPONENTS.index(part)]) for one in pair)
-    if not want.any():
-        assert not got.any()
-        return
+    assert want.any()
     np.testing.assert_allclose(
         got, want, rtol=0, atol=(1e-8 if part == "planet" else 1e-12) * want.max()
     )
@@ -192,7 +190,7 @@ def test_ten_sizes_compile_once():
     np.testing.assert_allclose(together[7], charge(sizes[7]), rtol=1e-12)
 
 
-@pytest.mark.medium(reason="makes a table and images for two telescopes")
+@pytest.mark.slow(reason="makes a table and images for two telescopes, about 30 s")
 def test_one_aperture_table_serves_every_size():
     """Fails if a table is read at the angle on the sky, or holds a size."""
     frame = Frame(NM, D0, "circumscribed")
