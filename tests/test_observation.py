@@ -298,7 +298,7 @@ def test_light_beyond_the_reach_of_the_optics_is_marked():
     """Fails if a planet counts as lost because its image ends, or dust ends in silence.
 
     The field reaches 0.66 arcsec from the axis, the images of sources 0.4 to the right,
-    and its dust square 0.1. The detector spreads a mark over six neighbors.
+    and its dust square 0.1. The detector spreads a mark over the next pixel.
     """
     optic = Ending(Support(0.03, "uniform exterior test density"))
     scene = {"a": system(dust=True)}
