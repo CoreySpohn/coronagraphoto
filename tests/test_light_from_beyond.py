@@ -1,0 +1,192 @@
+"""Dust from beyond the points of the optics: what of it reaches a pixel, or is marked.
+
+The optics take light point by point from a square of sky around the detector. The rest
+of the sky shines into the same pixels through the wings of the images, and here every
+pixel is compared with the whole sky.
+"""
+
+from dataclasses import replace
+
+import equinox as eqx
+import ineedvalidation as vv
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from chargedup.integration import IntegratingDetector
+from hwoutils.constants import arcsec2rad
+from hwoutils.status import SOURCE_LEFT_OUT
+from optixstuff import Band
+from optixstuff.grids import PixelGrid
+from optixstuff.toy_optics import ToyCoronagraph
+from physicaloptix.core import Field, PlaneKind
+from physicaloptix.elements import MultiScaleVortex, SampledOptic
+from physicaloptix.live import LiveOptics
+from physicaloptix.path import OpticalPath, Stage
+from skyscapes.disk import AbstractDisk, AYOExozodi
+
+from coronagraphoto.observation import FAR_ERROR, expected
+from tests.test_observation import camera, system, visit
+
+pytestmark = pytest.mark.float64_only(reason="small shares of the light of a sky")
+BAND = Band(3300.0, 3310.0)
+D = 6.5
+LOD = np.degrees(BAND.high_nm * 1e-9 / D) * 3600
+PIXEL_LOD = 0.4
+
+
+class Dust(AbstractDisk):
+    """Dust that falls as a power of the distance, seen at an inclination.
+
+    A belt, if there is one, is a ring with a Gaussian profile, in lambda/D.
+    """
+
+    flux_scale: jax.Array
+    power: float
+    inclination_deg: float = 0.0
+    belt: tuple | None = None
+
+    def _photon_radiance_at(
+        self, wavelength_nm, time_d, east_arcsec, north_arcsec, **kwargs
+    ):
+        up = north_arcsec / np.cos(np.radians(self.inclination_deg))
+        square = (east_arcsec**2 + up**2) / LOD**2
+        value = 50 * (1 + square) ** (-self.power / 2)
+        if self.belt is not None:
+            radius, width, height = self.belt
+            distance = jnp.sqrt(square + 1e-12) - radius
+            value = value + 50 * height * jnp.exp(-(distance**2) / 2 / width**2)
+        value = value / arcsec2rad**2
+        return jnp.ones(jnp.shape(wavelength_nm) + (1,) * jnp.ndim(east_arcsec)) * value
+
+
+EVEN = Dust(1.0, 0.0)
+SMOOTH = {
+    "1/r": Dust(1.0, 1.0),
+    "inclined": Dust(1.0, 2.34, 60.0),
+    "zodis": AYOExozodi(3.0, inner_radius_AU=0.1),
+}
+
+
+def toy(period_lod=8.0, stop=0.6, order=110):
+    """A coronagraph with a closed form, whose order says how far it draws."""
+    return ToyCoronagraph(BAND, D, period_lod * LOD, stop=stop, order=order)
+
+
+def dust_on(optics, disk, width_lod=None, edge_lod=None, reach_lod=None):
+    """Return the charge of dust and of an even sky a tenth as bright, and the marks.
+
+    The detector is ``width_lod`` wide around the axis, or a window of 7 pixels in the
+    corner and one in the middle of a side of an array that ends at ``edge_lod``.
+    """
+    scene = eqx.tree_at(lambda s: s.disk, system(dust=True), disk)
+    corners = [None]
+    if edge_lod is not None:
+        side = 2 * round(edge_lod / PIXEL_LOD)
+        corners = [(side - 7, side - 7), (side // 2, side - 7), (0, side // 2)]
+    else:
+        side = round(width_lod / PIXEL_LOD)
+    parts = []
+    for corner in corners:
+        obs = camera(optics, shape=(side, side), pitch=PIXEL_LOD * LOD)
+        chip = obs.detectors["array"].hardware
+        if corner is not None:
+            chip = IntegratingDetector(chip, origin_yx=corner, shape=(7, 7))
+            obs = eqx.tree_at(lambda o: o.detectors["array"], obs, chip)
+        if reach_lod is not None:
+            band = replace(obs.instruments["band"], sky_reach_arcsec=reach_lod * LOD)
+            obs = replace(obs, instruments={"band": band})
+        light = expected({"a": scene}, obs, visit(20.0), nodes=1)[1].charge
+        parts.append((light.data[2], light.data[3], light.status[2]))
+    return [np.stack(one) for one in zip(*parts, strict=True)]
+
+
+def wrong_and_marked(got, true):
+    """Return the error as a share of the light of a pixel, and where it is marked."""
+    error = np.abs(got[0] / true[0] - 1)
+    return error, (got[2] & SOURCE_LEFT_OUT) != 0
+
+
+@vv.case("image-radiometry", "code-verification")
+@pytest.mark.medium(reason="images from up to 25 thousand points, for five skies")
+@pytest.mark.parametrize("width_lod", [3.2, 4.8, 6.4])
+def test_a_small_detector_sees_the_whole_sky(width_lod):
+    """Fails if a small detector loses the dust that lies far beyond it.
+
+    Even dust has to be ten times an even sky a tenth as bright, which has a closed
+    form. Other dust is compared with an image from points up to 22 lambda/D. A pixel
+    is right to 1e-4 of its own light, and nothing is marked.
+    """
+    optics = toy(order=100)
+    dust, sky, words = dust_on(optics, EVEN, width_lod)
+    np.testing.assert_allclose(dust, 10 * sky, rtol=1e-12)
+    np.testing.assert_array_equal(words, 0)
+    for name in ("inclined", "zodis"):
+        true = dust_on(optics, SMOOTH[name], width_lod, reach_lod=14.0)
+        got = dust_on(optics, SMOOTH[name], width_lod)
+        error, marked = wrong_and_marked(got, true)
+        assert error.max() < 1e-4 and not marked.any(), name
+
+
+@vv.case("image-radiometry", "code-verification")
+@pytest.mark.medium(reason="points up to 30 lambda/D for three windows of a detector")
+def test_the_rim_of_a_large_detector_sees_the_whole_sky():
+    """Fails if pixels at the rim lose the dust just beyond it.
+
+    Windows in a corner and in the middle of two sides of a detector of 40 lambda/D.
+    """
+    optics = toy(order=140)
+    dust, sky, _ = dust_on(optics, EVEN, edge_lod=20.0)
+    np.testing.assert_allclose(dust, 10 * sky, rtol=1e-12)
+    true = dust_on(optics, SMOOTH["inclined"], edge_lod=20.0, reach_lod=27.0)
+    got = dust_on(optics, SMOOTH["inclined"], edge_lod=20.0)
+    error, marked = wrong_and_marked(got, true)
+    assert error.max() < 1e-3 and not marked.any()
+
+
+@vv.case("image-radiometry", "code-verification")
+@pytest.mark.medium(reason="points up to 26 lambda/D")
+def test_a_belt_beyond_the_points_is_marked_or_drawn():
+    """Fails if a bright belt beyond a small detector is wrong in silence.
+
+    Without a reach the light of the belt is wrong by more than 1e-3 of the light of the
+    dust and every pixel says so. With one that holds the belt it is right, unmarked.
+    """
+    optics = toy(order=110)
+    belt = Dust(1.0, 2.0, 0.0, (14.0, 1.0, 0.3))
+    true = dust_on(optics, belt, 4.8, reach_lod=20.0)
+    got = dust_on(optics, belt, 4.8)
+    error, marked = wrong_and_marked(got, true)
+    assert error.max() > FAR_ERROR and marked.all()
+    error, marked = wrong_and_marked(dust_on(optics, belt, 4.8, reach_lod=10.0), true)
+    assert error.max() < 1e-4 and not marked.any()
+
+
+@vv.case("image-radiometry", "code-verification")
+def test_optics_that_draw_no_farther_are_marked():
+    """Fails if points that an optic cannot lay are missing in silence.
+
+    The room of this optic ends 2.3 lambda/D from the axis, inside the detector.
+    """
+    _, _, words = dust_on(toy(order=28), SMOOTH["inclined"], 6.4)
+    assert np.all(words & SOURCE_LEFT_OUT)
+
+
+@vv.case("image-radiometry", "code-verification")
+@pytest.mark.medium(reason="propagates every pixel of a detector backward, twice")
+def test_a_live_optic_sees_the_whole_sky():
+    """Fails if light from beyond the points of a live vortex is lost or drawn twice."""
+    pupil = PixelGrid.pupil(96)
+    r = np.hypot(*(np.asarray(axis) for axis in pupil.coordinates()))
+    entrance = Field(jnp.asarray((r < 0.49) * 1.0), pupil, PlaneKind.PUPIL)
+    stop = SampledOptic(jnp.asarray((r < 0.4) * 1.0), pupil, PlaneKind.PUPIL)
+    mask = MultiScaleVortex.build(4, 96, q=8, window_size=4)
+    path = OpticalPath((Stage("mask", mask), Stage("stop", stop)))
+    optics = LiveOptics(entrance, path, BAND, D)
+    dust, sky, words = dust_on(optics, EVEN, 3.2)
+    np.testing.assert_allclose(dust, 10 * sky, rtol=1e-10)
+    np.testing.assert_array_equal(words, 0)
+    true = dust_on(optics, SMOOTH["inclined"], 3.2, reach_lod=11.0)
+    got = dust_on(optics, SMOOTH["inclined"], 3.2)
+    error, marked = wrong_and_marked(got, true)
+    assert error.max() < 1e-3 and not marked.any()
