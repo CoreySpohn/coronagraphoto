@@ -38,6 +38,8 @@ each pin is deleted once its release is published.
 | Docs | matplotlib | 3.11 |
 | Docs | eyepiece | 0.16.0 |
 | Docs | hwostyle | 1.4.0 |
+| Docs | jaxedith | 5.0.0 |
+| Docs | yippy | 5.0.0 |
 | Test | pytest | 7.3.2 |
 | Test | hypothesis | 6.79.1 |
 | Test | pytest-xdist | 2.5 |
@@ -50,7 +52,6 @@ each pin is deleted once its release is published.
 | Test | jaxedith | 5.0.0 |
 | Test | physicaloptix | 5.0.0 |
 | Test | yippy | 5.0.0 |
-| Test | zodi | 2.0.0 |
 
 The NumPy and pytest-markdown-docs bounds match the lowest versions selected
 by the all-extras resolution (2.1.2 and 0.5.0). The other non-sibling direct

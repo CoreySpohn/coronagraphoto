@@ -3,9 +3,9 @@
 The sky convention changed across orbix 3 and skyscapes 2.1: source offsets
 are (east, north, away), and the detector reflects east. An install that
 mixes an older orbix or skyscapes with this release would place sources on
-the wrong side of the star without raising an error. The Observatory,
-Exposure and SpectralSampling objects need optixstuff 8 and hwoutils 4. These
-tests read pyproject.toml and assert the minimum versions.
+the wrong side of the star without raising an error. The records of light and
+of status need optixstuff 8 and hwoutils 4. These tests read pyproject.toml and
+assert the minimum versions.
 """
 
 import tomllib
@@ -49,7 +49,7 @@ def _lower_bound(requirement):
 
 
 def test_core_dependencies_carry_the_release_floors():
-    """The sibling libraries the renderer imports are core dependencies with floors."""
+    """The siblings that the camera imports are core dependencies with floors."""
     core = {
         req.name: req for where, req in _all_requirements() if where == "dependencies"
     }
