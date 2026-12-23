@@ -29,7 +29,7 @@ from jax.scipy.linalg import block_diag, solve_triangular
 from jax.typing import ArrayLike
 from optixstuff.light import Lattice, Wavefront
 from optixstuff.starlight import Ripples, Starlight, spread_power, wave_axis
-from priorities import Factor, Gaussian, window_correlation
+from priorities import Factor, Gaussian, correlation, window_correlation
 from skyscapes.light import sources
 from skyscapes.scene import Scene
 
@@ -62,6 +62,8 @@ class NearLaw(eqx.Module):
         noise: Covariance of the noise between the pixels of each exposure.
         memories_s: Memories of the one or two histories that each part of the starlight
             varies with, shape ``(T, 2)``, infinite where there is no second one.
+        settle_s: Their settling times, in the same way, zero for a history that
+            follows at once.
         parts: The parts between the pixels of two views of the star, in squared records
             per second, ``(T, P, P')`` for each pair of views ``i <= j``.
         view: For each exposure, which view of the star it has.
@@ -79,6 +81,7 @@ class NearLaw(eqx.Module):
     belief: Gaussian
     noise: tuple[Array, ...]
     memories_s: Array
+    settle_s: Array
     parts: dict[tuple[int, int], Array]
     view: tuple[int, ...] = eqx.field(static=True)
     start_s: Array
@@ -187,15 +190,18 @@ class NearLaw(eqx.Module):
 def _starlight(near: NearLaw, stretch) -> Array:
     ends = np.cumsum([0, *(len(noise) for noise in near.noise)])
 
-    def average(memories_s):
-        one_s, other_s = memories_s / stretch  # a longer visit is a shorter memory
+    def average(times):
+        memories_s, settle_s = times
 
-        def correlation(lag_s):
-            return jnp.exp(-lag_s / one_s) * jnp.exp(-lag_s / other_s)
+        def both(lag_s):
+            one, other = map(_alike, (lag_s, lag_s), memories_s, settle_s)
+            return one * other
 
-        return window_correlation(correlation, near.start_s, near.stop_s)
+        return window_correlation(both, near.start_s, near.stop_s)
 
-    alike = jax.lax.map(average, near.memories_s)
+    # A longer visit is a shorter memory and settling time.
+    times = near.memories_s / stretch, near.settle_s / stretch
+    alike = jax.lax.map(average, times)
     alike = alike * stretch**2 * jnp.outer(near.live_s, near.live_s)
     total = jnp.zeros((ends[-1], ends[-1]))
     for (i, j), parts in near.parts.items():
@@ -207,6 +213,13 @@ def _starlight(near: NearLaw, stretch) -> Array:
         across = jnp.transpose(block, (2, 3, 0, 1))
         total = total.at[columns[:, :, None, None], rows].set(across)
     return total
+
+
+def _alike(lag_s, memory_s, settle_s):
+    """Return how alike a history is after a time. It follows at once where zero."""
+    at_once = settle_s == 0
+    settled = correlation(lag_s, memory_s, jnp.where(at_once, 1.0, settle_s))
+    return jnp.where(at_once, jnp.exp(-lag_s / memory_s), settled)
 
 
 @eqx.filter_jit
@@ -400,12 +413,17 @@ def _look(optics, nodes_nm, wavefronts, pose, star, drift, errors, axis, patch):
         pose: Where the detector sits, or None.
         star: Its place, and the electrons per second at each node that one of the four
             places in a pixel stands for, for a field of one per arcsecond.
-        drift: Standard deviation and memory of each mode.
+        drift: Standard deviation, memory and settling time of each mode, the last
+            None for modes that follow at once.
         errors: The unknown errors of the visit, each with whether it reaches here.
         axis: Cycles per meter of the ripples along each axis.
         patch: The pixels.
     """
-    (names, command), (place, electrons), (sigma, tau_s) = wavefronts, star, drift
+    (names, command), (place, electrons), (sigma, tau_s, settle_s) = (
+        wavefronts,
+        star,
+        drift,
+    )
 
     def field(nm):
         wavefront = command
@@ -443,6 +461,11 @@ def _look(optics, nodes_nm, wavefronts, pose, star, drift, errors, axis, patch):
     ripples = Ripples.across(answer, pupil, axis)
     copies = len(known) // len(nodes_nm)  # polarizations, which add as light
     root = jnp.sqrt(jnp.repeat(electrons, copies))[:, None]
+    settle = None
+    if settle_s is not None or any(e.settle_s is not None for e, _ in errors):
+        modes_s = jnp.zeros_like(tau_s) if settle_s is None else settle_s
+        errors_s = (0.0 if e.settle_s is None else e.settle_s for e, _ in errors)
+        settle = jnp.concatenate((modes_s, *map(jnp.atleast_1d, errors_s)))
     return Starlight(
         root * known,
         root * sigma[:, None, None] * jnp.moveaxis(slopes, -1, 0),
@@ -451,6 +474,7 @@ def _look(optics, nodes_nm, wavefronts, pose, star, drift, errors, axis, patch):
         jnp.repeat(nodes_nm, copies),
         patch.read,
         jnp.concatenate((tau_s, *(jnp.atleast_1d(e.tau_s) for e, _ in errors))),
+        settle,
     )
 
 
@@ -462,9 +486,10 @@ def _shine(view):
 
 @eqx.filter_jit
 def _relate(here, there, shares):
-    """Return the memories and the parts of the covariance between two views."""
-    memories_s, parts = here.covariance(there)
-    return memories_s, jnp.einsum("pc,tcd,qd->tpq", shares[0], parts, shares[1])
+    """Return the times and the parts of the covariance between two views."""
+    memories_s, settle_s, parts = here.covariance(there)
+    parts = jnp.einsum("pc,tcd,qd->tpq", shares[0], parts, shares[1])
+    return memories_s, settle_s, parts
 
 
 def _tell_apart(tree):
@@ -516,7 +541,7 @@ def _view_stars(exposures, ready, patches, drift):
                     (drift.names, one.command),
                     instrument.pose,
                     star,
-                    (drift.sigma, drift.tau_s),
+                    (drift.sigma, drift.tau_s, drift.settle_s),
                     errors,
                     jnp.asarray(axis),
                     patch,
@@ -671,7 +696,8 @@ def law_near(
         belief=joint.belief.select(joint.belief.names[: point.size]),
         noise=noise,
         memories_s=pairs[0, 0][0],
-        parts={pair: parts for pair, (_, parts) in pairs.items()},
+        settle_s=pairs[0, 0][1],
+        parts={pair: parts for pair, (*_, parts) in pairs.items()},
         view=tuple(view),
         start_s=jnp.stack([one.start_s for one in ready]),
         stop_s=jnp.stack([one.stop_s for one in ready]),

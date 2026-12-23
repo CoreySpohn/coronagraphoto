@@ -16,6 +16,7 @@ from hwoutils.leaves import is_concrete
 from jax import Array
 from optixstuff.light import Wavefront
 from optixstuff.starlight import wave_axis
+from priorities import Process
 from skyscapes.scene import Scene
 
 from coronagraphoto.exposure import Exposure, Frame, _detectors_of, prepare_all
@@ -80,7 +81,10 @@ def _names_of(one) -> tuple[str, ...]:
 
 
 def _count_windows(ready) -> int:
-    """Return how many parts of each exposure follow the errors that change fastest."""
+    """Return how many parts of each exposure follow the errors that change fastest.
+
+    A settling time only smooths an error, so the memory sets the number.
+    """
     memories = [one.telescope.unknown[n].tau_s for one in ready for n in _names_of(one)]
     windows = [(one.start_s, one.stop_s) for one in ready]
     if not is_concrete((memories, windows)):
@@ -93,8 +97,9 @@ def _count_windows(ready) -> int:
 def _draw_errors(ready, key, times_s) -> list[Array]:
     """Return path in nm and log amplitude on the pupil of each exposure at some times.
 
-    Every ripple across the pupil has an amplitude of its own, which forgets with the
-    memory of its error. The ripples are the same on the pupils of all cameras.
+    Every ripple across the pupil has an amplitude of its own, which moves as one mode
+    of a drift with the times of its error. The ripples are the same on the pupils of
+    all cameras.
 
     Args:
         ready: The prepared exposures.
@@ -110,7 +115,8 @@ def _draw_errors(ready, key, times_s) -> list[Array]:
     # Exposures of two cameras overlap, so the instants are put in the order of time.
     order = jnp.argsort(times_s.ravel())
     back = jnp.argsort(order)
-    lag_s = jnp.diff(times_s.ravel()[order], prepend=-jnp.inf)
+    instants_s = times_s.ravel()[order]
+    lag_s = jnp.diff(instants_s, prepend=instants_s[:1])
     ripples = {}
     for one in ready:
         for name in _names_of(one):
@@ -118,8 +124,13 @@ def _draw_errors(ready, key, times_s) -> list[Array]:
                 continue
             error = one.telescope.unknown[name]
             size = (axis[1] - axis[0]) * jnp.sqrt(jnp.stack(error.at(cycles)))
-            kept = jnp.where(jnp.isinf(lag_s), 0.0, jnp.exp(-lag_s / error.tau_s))
-            drawn = _remember(_named_key(key, name), kept, size.shape)[back]
+            settle_s = None if error.settle_s is None else error.settle_s[None]
+            history = Process((name,), jnp.ones(1), error.tau_s[None], settle_s)
+            flow, noise = jax.vmap(history.step)(lag_s)
+            # The first instant owes nothing to an earlier one.
+            flow = flow.at[0].set(0.0)
+            noise = noise.at[0].set(history.stationary().root)
+            drawn = _remember(_named_key(key, name), flow, noise, size.shape)[back]
             ripples[name] = size * drawn.reshape(*times_s.shape, *size.shape)
     errors = []
     for i, (one, pupil) in enumerate(zip(ready, pupils, strict=True)):
@@ -134,19 +145,22 @@ def _draw_errors(ready, key, times_s) -> list[Array]:
     return errors
 
 
-def _remember(key, kept, shape) -> Array:
-    """Draw complex normal numbers at some times, each of which keeps some of the last.
+def _remember(key, flow, noise, shape) -> Array:
+    """Draw complex normal numbers at some times, from the steps of one mode.
 
-    The real and the imaginary part each have a variance of one.
+    The real and the imaginary part each have a variance of one. ``flow`` and ``noise``
+    are ``(K, S, S)``, for the ``S`` states of a mode, of which the first is returned.
     """
-    drawn = jax.random.normal(key, (len(kept), 2, *shape))
+    drawn = jax.random.normal(key, (len(flow), 2, flow.shape[-1], *shape))
 
     def step(state, new):
-        keep, fresh = new
-        state = keep * state + jnp.sqrt(1 - keep**2) * fresh
-        return state, state
+        flow, noise, fresh = new
+        moved = jnp.einsum("ij,cj...->ci...", flow, state)
+        state = moved + jnp.einsum("ij,cj...->ci...", noise, fresh)
+        return state, state[:, 0]
 
-    _, history = jax.lax.scan(step, jnp.zeros((2, *shape)), (kept, drawn))
+    start = jnp.zeros(drawn.shape[1:])
+    _, history = jax.lax.scan(step, start, (flow, noise, drawn))
     return history[:, 0] + 1j * history[:, 1]
 
 
