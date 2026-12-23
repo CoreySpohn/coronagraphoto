@@ -887,10 +887,7 @@ def law(
     pixels = laws[0] if len(laws) == 1 else GroupedLaw(laws, belief)
     alike = len({charge.shape for charge in charges}) == 1
     after = replace(
-        before,
-        clock_s=end_s,
-        predicted=predicted,
-        belief=belief.select(kept),
+        before, clock_s=end_s, predicted=predicted, belief=belief.select(kept)
     )
     return FrameLaw(
         pixels,
