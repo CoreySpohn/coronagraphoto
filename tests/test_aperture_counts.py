@@ -37,7 +37,7 @@ from optixstuff import (
 from optixstuff.aperture_table import ApertureTable, IdealCircle
 from optixstuff.apertures import Circular
 from optixstuff.grids import Frame, PixelGrid, SkyOrientation
-from optixstuff.light import BandRule, Image, Pose
+from optixstuff.light import BandRule, Image, Lattice, Pose
 from optixstuff.optics import AbstractOptics
 from optixstuff.spectral import Band, Transmission
 from optixstuff.toy_optics import ToyCoronagraph
@@ -94,9 +94,10 @@ class Spot(AbstractOptics):
     hole_lod: float = 1.5
     sigma_lod: float = 0.4
 
-    def cells(self, grid):
-        """Few cells, because each one is an image."""
-        return PixelGrid.regular((21, 21), 0.8 * LOD, "arcsec")
+    def lattice(self, grid):
+        """Few points for extended light, because each one is an image."""
+        points = PixelGrid.regular((21, 21), 0.8 * LOD, "arcsec")
+        return Lattice(points, 0.5 / LOD, half=None)
 
     def columns(
         self, offset_arcsec, diameter_arcsec, nodes_nm, grid, wavefront=None, pose=None
@@ -727,7 +728,7 @@ def test_a_planet_that_is_not_seen_says_why():
 def test_a_planet_behind_the_mask_is_hidden():
     """Fails if a bright star near the mask turns a hidden planet into a faint one."""
     sky = scene(valid=jnp.zeros(2, bool), diameter_lod=0.1)
-    optics = ToyCoronagraph(BAND, 6.5, 12 * LOD, stop=0.75, order=36)
+    optics = ToyCoronagraph(BAND, 6.5, 12 * LOD, stop=0.75, order=48)
     ready = ready_for(camera(optics), sky)
     wide = PixelGrid.regular((15, 15), 0.5 * LOD, "arcsec", frame=FRAME)
     table = reduce_to_apertures(ready, IdealCircle(0.7), wide)
@@ -817,8 +818,9 @@ def test_an_earth_twin_by_hand():
     class Published(AbstractOptics):
         support: None = None
 
-        def cells(self, grid):
-            return PixelGrid.regular((61, 61), 0.004, "arcsec")
+        def lattice(self, grid):
+            points = PixelGrid.regular((61, 61), 0.004, "arcsec")
+            return Lattice(points, 100.0, half=None)
 
         def columns(self, offset, diameter, nodes, grid, wavefront=None, pose=None):
             x, y = grid.coordinates()

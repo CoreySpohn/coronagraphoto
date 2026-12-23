@@ -16,10 +16,11 @@ from operator import add
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
 from hwoutils.status import BLUR_LEFT_OUT, SOURCE_LEFT_OUT
 from jax import Array
 from optixstuff.light import Image, Wavefront
-from skyscapes.light import background, cell_flux, sources
+from skyscapes.light import background, lattice_flux, sources
 from skyscapes.scene import Scene
 
 from coronagraphoto.exposure import Exposure, PreparedExposure, prepare
@@ -60,8 +61,8 @@ class Collected(eqx.Module):
         missing_e: The same for the sources of each component that the optics could not
             place, shape (4,). Their light is not in ``charge``, and near them a pixel
             is unknown. The disk and the local sky have no sources, so theirs is 0.
-            Pixels that look beyond the cells of the optics get no light of a disk, and
-            carry ``SOURCE_LEFT_OUT``.
+            Pixels that look beyond the room of the lattice of the optics get no light
+            of a disk, and carry ``SOURCE_LEFT_OUT``.
     """
 
     charge: Image
@@ -166,12 +167,11 @@ def collect(
     components together, and the frame is the sum of what it puts on the detector. A
     source beside its entrance gives no charge, and nothing marks that.
 
-    **Detail of a disk.** Its light is integrated over the cells of the optics and put
-    at their centers, with a second difference that corrects for their width. With cells
-    of 0.9 lambda/D, a smooth disk with detail of 2.7 lambda/D is off by 0.4 to 0.7
-    percent of the peak of its image, and one with a sharp inner edge by 3 to 12
-    percent. With cells of half that width it is 0.03 to 0.05 and 0.4 to 3 percent.
-    Nothing marks this: an optic with narrower ``cells`` shows it.
+    **Detail of a disk.** Its light is put on the points of the lattice of the optics,
+    which hold all that the telescope can see, and the image is that of those points
+    (:func:`~skyscapes.light.lattice_flux`). Behind a charge six vortex a belt
+    0.1 lambda/D wide is then right to 4e-6 of the peak of its image, and a sharp
+    inner edge to 4e-4.
 
     Args:
         ready: The exposure as numbers.
@@ -236,27 +236,21 @@ def collect(
         counts, center = electrons(sky.flux), places[0][0]
         dust = even = None
         if scene.disk is not None:
-            cells = optics.cells(grid)
-            wide = cells.padded(1)
+            lattice = optics.lattice(grid)
             seen = views[:1] if ready.pointing.roll_stop_deg is None else views
-            flux = [cell_flux(scene, rule, middle, wide, view) for view in seen]
+            flux = [lattice_flux(scene, rule, middle, lattice, view) for view in seen]
             flux = sum(flux) / len(flux)
             dust = jnp.moveaxis(electrons(jnp.moveaxis(flux, 0, -1)), -1, 0)
-            # A sum over points needs the light at their places. Its mean over a cell
-            # of width p differs from it by p**2 / 24 times the curvature.
-            here = dust[:, 1:-1, 1:-1]
-            beside = dust[:, 1:-1, 2:] + dust[:, 1:-1, :-2]
-            beside = beside + dust[:, 2:, 1:-1] + dust[:, :-2, 1:-1]
-            dust = here - (beside - 4 * here) / 24
-            # Where a sample looks past the last cell, no dust was given to the optics.
+            # A sample that looks past the room of the lattice has got no dust there.
             x, y = grid.coordinates()
             arc = jnp.hypot(x - center[0], y - center[1]) * turn_rad
             if instrument.pose is not None:
                 shift = instrument.pose.shift_arcsec
                 x, y = x - shift[0], y - shift[1]
-            (ny, nx), (i, j) = cells.shape, cells.unit_to_pixel(x, y)
-            beyond = (jnp.abs(i - (nx - 1) / 2) > nx / 2) | (
-                jnp.abs(j - (ny - 1) / 2) > ny / 2
+            (ny, nx), (i, j) = lattice.grid.shape, lattice.grid.unit_to_pixel(x, y)
+            across, up = np.hypot(*np.asarray(lattice.grid.basis))
+            beyond = (jnp.abs(i - (nx - 1) / 2) * across > lattice.room_arcsec) | (
+                jnp.abs(j - (ny - 1) / 2) * up > lattice.room_arcsec
             )
         if scene.local_zodi is not None:
             even = electrons(background(scene, rule, middle))
@@ -271,7 +265,8 @@ def collect(
                 both = [jax.tree.map(lambda x: x[1:], slot) for slot in slots]
                 planets = _sum(one, jax.tree.map(lambda *x: jnp.concatenate(x), *both))
             if dust is not None:
-                image = _mark_blur(optics.apply(dust, nodes_nm, *rest), arc)
+                image = optics.apply(dust, nodes_nm, *rest, lattice=lattice)
+                image = _mark_blur(image, arc)
                 disk = _mark(image, beyond, SOURCE_LEFT_OUT), dark[1]
             if even is not None:
                 local_sky = optics.uniform(even, nodes_nm, *rest), dark[1]

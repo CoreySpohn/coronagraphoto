@@ -50,8 +50,8 @@ observatory = Observatory(
     },
     instruments={
         "oxygen": Instrument(
-            # An order of 80 reaches the edges of the array.
-            optics=ToyCoronagraph(OXYGEN, diameter_m=7.2, period_arcsec=0.4, order=80),
+            # An order of 88 reaches the edges of the array.
+            optics=ToyCoronagraph(OXYGEN, diameter_m=7.2, period_arcsec=0.4, order=88),
             detector="red",
             rule=BandRule.from_band(OXYGEN, breaks_nm=edges_nm),
             gain=Transmission([740.0, 780.0], [0.35, 0.35]),

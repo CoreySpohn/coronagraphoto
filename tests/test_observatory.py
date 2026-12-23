@@ -18,7 +18,7 @@ from hwoutils.conversions import jy_to_photons_per_nm_per_m2
 from hwoutils.epoch import Epoch
 from hwoutils.status import NONFINITE, REJECTED, is_unknown
 from optixstuff import FramePlan, Pointing
-from optixstuff.light import BandRule, Image, Pose, Wavefront
+from optixstuff.light import BandRule, Image, Lattice, Pose, Wavefront
 from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, Transmission
 from priorities import Gaussian, Process
@@ -39,9 +39,9 @@ class Spot(AbstractOptics):
     passed: jax.Array
     support: Support | None = None
 
-    def cells(self, grid):
-        """Return the samples themselves."""
-        return grid
+    def lattice(self, grid):
+        """Take extended light on the samples themselves."""
+        return Lattice(grid, 0.45 / grid.step, half=None)
 
     def columns(
         self, offset_arcsec, diameter_arcsec, nodes_nm, grid, wavefront=None, pose=None
@@ -156,7 +156,7 @@ def test_example_runs_and_prints_its_records(name, line, monkeypatch, capsys):
         light = made.detectors[part.detector].cells()
         edge, wings = np.abs(light.corners()).max(), part.optics.support.radius_arcsec
         assert edge <= part.optics.reach_arcsec
-        assert edge + wings <= np.abs(part.optics.cells(light).corners()).max()
+        assert edge + wings <= part.optics.lattice(light).room_arcsec
 
 
 def test_light_is_lost_once_in_each_place(observatory):

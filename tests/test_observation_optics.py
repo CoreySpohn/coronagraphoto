@@ -23,6 +23,7 @@ from optixstuff.grids import Frame, Image, Measure, PixelGrid
 from optixstuff.spectral import Band
 from optixstuff.toy_optics import ToyCoronagraph
 from physicaloptix.live import LiveOptics
+from skyscapes.light import _cells_in_room
 
 import coronagraphoto as cp
 from coronagraphoto.observation import expected
@@ -52,7 +53,8 @@ class Products(AbstractSceneCoronagraph):
     @property
     def scene_grid(self):
         """Use the same incident directions for both reads."""
-        return self.toy.cells(self.chip.cells()).to_lod(3305.0, self.frame)
+        cells = _cells_in_room(self.toy.lattice(self.chip.cells()))
+        return cells.to_lod(3305.0, self.frame)
 
     def _point(self, nm, x, y, diameter):
         scale = self.frame.lod_to_arcsec(3305.0)
@@ -85,7 +87,9 @@ class Products(AbstractSceneCoronagraph):
 
     def render_scene(self, scene, wavelength_nm, *, grid):
         """Project cell integrals before the camera applies yield."""
-        light = self.toy.apply(scene.data[None], wavelength_nm[None], self.chip.cells())
+        lattice = self.toy.lattice(self.chip.cells())
+        points = lattice.deposit_cells(scene.data, _cells_in_room(lattice))
+        light = self.toy.apply(points[None], wavelength_nm[None], self.chip.cells())
         values = self.chip.gather(light).data
         return SceneRender(
             Image(values, grid, (), Measure.integral(), scene.quantity), jnp.array(True)
