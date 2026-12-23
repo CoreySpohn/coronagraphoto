@@ -119,11 +119,9 @@ def test_the_leak_of_the_table_does_not_count_twice(live, delivery):
 @vv.case("delivered-starlight", "code-verification")
 @pytest.mark.medium(reason="24 windows of a live optic")
 def test_frames_are_those_of_the_live_optic(live, delivery):
-    """Fails if the history does not move from window to window of a frame.
+    """Fails if a drift around the history acts otherwise than on the live optic.
 
-    One key, and a drift that nobody knows on top of the history. The two beat inside an
-    exposure, which a mean over the exposure loses. The star is bright and the history
-    fast, so that this would be 67 times the noise in the worst pixel. It is 0.2.
+    Both have one key, so one drift. The star is bright and the history fast.
     """
     star, _ = delivery
     bright = sky(star=2e7)
@@ -140,6 +138,31 @@ def test_frames_are_those_of_the_live_optic(live, delivery):
         bright, observatory(star, history, drift), exposures[0], key, windows=4
     )
     np.testing.assert_array_equal(alone.data, seen.data)
+
+
+@vv.case("delivered-starlight", "code-verification")
+@pytest.mark.medium(reason="five frames in windows")
+def test_a_frame_is_the_sum_of_its_quarters(delivery):
+    """Fails if the history does not move from window to window of a frame.
+
+    The history and a drift around it beat inside an exposure, which the mean of the
+    history over the exposure loses. The drift is a function of the key and of time, so
+    four short frames in one window each hold the light of a long one in four.
+    """
+    star, _ = delivery
+    history = WavefrontHistory(DRIFT, TIMES_S, turns(0.03, 4 * TIMES_S), "linear")
+    drift = Process(DRIFT, jnp.full(len(DRIFT), 0.03), jnp.full(len(DRIFT), 1000.0))
+    here, key = observatory(star, history, drift), jax.random.key(1)
+
+    def drawn(exposures, windows):
+        frames = simulate(sky(star=2e7), here, exposures, key, windows=windows)
+        return sum(np.asarray(frame.data) for frame in frames)[HOLE]
+
+    quarters = [visit(f"q{i}", 500.0 + 750.0 * i, seconds=750.0) for i in range(4)]
+    whole, parts = drawn(VISITS[:1], 4), drawn(quarters, 1)
+    off = (whole - parts) / np.sqrt(whole + parts)
+    assert np.abs(off).max() < 5, np.abs(off).max()
+    assert 0.8 < np.sqrt(np.mean(off**2)) < 1.2, np.sqrt(np.mean(off**2))
 
 
 @vv.case("delivered-starlight", "code-verification")
