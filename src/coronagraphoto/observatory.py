@@ -23,6 +23,7 @@ from hwoutils.conversions import jy_to_photons_per_nm_per_m2
 from hwoutils.leaves import (
     as_float_leaf,
     as_leaf,
+    holds_tracer,
     is_concrete,
     is_none,
     is_param,
@@ -34,7 +35,7 @@ from jaxtyping import Array
 from optixstuff.camera import AbstractCamera
 from optixstuff.light import BandRule, Passband, Pose
 from optixstuff.optics import AbstractOptics
-from optixstuff.spectral import Transmission
+from optixstuff.spectral import Band, Transmission, within_band
 from optixstuff.warm_surface import WarmSurface
 from optixstuff.wavefront_error import WavefrontError
 from orbix.observatory import AbstractObserver
@@ -312,6 +313,12 @@ class Instrument(eqx.Module):
             those losses. This takes the parts to fill the beam of the whole pupil and
             no more: behind a cold stop that leaves 0.8 of that area in view, give 0.8
             of the emissivity.
+        sky_reach_arcsec: How far from the axis dust and galaxies are drawn point by
+            point, in the drawing of the optics. None is the detector and 8 lambda/D
+            around it. What lies beyond is taken as smooth, and pixels for which that
+            is not good enough carry ``SOURCE_LEFT_OUT``. For a belt or a clump that is
+            brighter than what is on the detector, give a reach that holds it. The time
+            of an image grows with its square. An optic draws no farther than it can.
     """
 
     optics: AbstractOptics
@@ -328,6 +335,9 @@ class Instrument(eqx.Module):
     )
     warm_surfaces: dict[str, WarmSurface] = eqx.field(
         default_factory=dict, converter=dict, kw_only=True
+    )
+    sky_reach_arcsec: float | None = eqx.field(
+        default=None, static=True, converter=optional(float), kw_only=True
     )
 
     def __check_init__(self):
@@ -510,6 +520,48 @@ def _require_bare(name, instrument, detector) -> None:
         )
 
 
+def _require_band(name, instrument) -> None:
+    """Refuse a rule with nodes for which the optics have no image."""
+    held, asked = getattr(instrument.optics, "band", None), instrument.rule.band
+    if not isinstance(held, Band):
+        return
+    if np.all(within_band(instrument.rule.nodes_nm, held.low_nm, held.high_nm)):
+        return
+    raise ValueError(
+        f"the optics of {name!r} hold {held.low_nm:g} to {held.high_nm:g} nm, and its "
+        f"rule asks for {asked.low_nm:g} to {asked.high_nm:g} nm, so a wavelength lies "
+        "outside the optic's band. Take a rule inside that band, or optics for the "
+        f"other one: for a table TableOptics(package, band=Band({asked.low_nm:g}, "
+        f"{asked.high_nm:g})), which says what that assumes"
+    )
+
+
+def _require_samples(name, instrument, detector) -> None:
+    """Refuse pixels too wide for the image, with the samples that would do."""
+    if instrument.camera is not None:
+        return
+    cells = detector.cells()
+    if holds_tracer(cells.basis):
+        return
+    try:
+        cutoff = instrument.optics.lattice(cells).cutoff
+    except (NotImplementedError, ValueError):
+        # Published numbers make no image, and a coarse table speaks for itself.
+        return
+    apart = float(np.hypot(*np.asarray(cells.basis)).max())
+    if apart * cutoff < 0.5:
+        return
+    taken = getattr(detector, "oversample", 1)
+    needed = math.floor(2 * apart * taken * cutoff) + 1
+    raise ValueError(
+        f"the detector of {name!r} samples the image every {1e3 * apart:.4g} mas, and "
+        f"lambda/D is {1e3 / cutoff:.4g} mas at the shortest wavelength: the samples "
+        "have to be closer than half of that. Its pixels may stay as they are. Take "
+        f"{needed} samples along each side of a pixel: "
+        f"{type(detector).__name__}(hardware, oversample={needed})"
+    )
+
+
 def _require_area(name, telescope, instrument) -> None:
     """Refuse an area of the telescope that is not that of the pupil of the optics."""
     area_m2 = telescope.area_m2
@@ -636,7 +688,10 @@ class Observatory(eqx.Module):
                     f"{instrument.detector!r}, and there are only "
                     f"{list(self.detectors)}"
                 )
-            _require_bare(name, instrument, self.detectors[instrument.detector])
+            detector = self.detectors[instrument.detector]
+            _require_band(name, instrument)
+            _require_samples(name, instrument, detector)
+            _require_bare(name, instrument, detector)
             missing = set(instrument.unknown or ()) - set(self.telescope.unknown)
             if missing:
                 raise ValueError(

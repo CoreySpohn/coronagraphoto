@@ -54,8 +54,9 @@ PLAN = FramePlan(10.0, 2)
 class Relay(AbstractOptics):
     """A uniform calibration patch with a small lattice and a finite field.
 
-    Dust fills the square of 0.2 arcsec between the outer points. An even sky lies on
-    all nine points, 0.09 square arcsec.
+    An even sky lies on all nine points, 0.09 square arcsec. The dust of a scene is put
+    on the square of 0.2 arcsec between the outer points, and what an even sky sends
+    from around it stands for the rest.
     """
 
     support: Support | None
@@ -80,6 +81,15 @@ class Relay(AbstractOptics):
         status = self.mark_source(ok, offset_arcsec, diameter_arcsec, grid, pose)
         data = jnp.full(grid.shape, jnp.where(ok, density, 0))
         return Image(data, status, grid, (), "density", self.cutoff)
+
+
+class Walled(Relay):
+    """The same optic with nothing but the square of 0.2 arcsec in view."""
+
+    def uniform(self, light, nodes_nm, grid, wavefront=None, pose=None):
+        """An even sky that ends with the square."""
+        whole = super().uniform(light, nodes_nm, grid, wavefront, pose)
+        return replace(whole, data=whole.data * 0.2**2 / 0.3**2)
 
 
 class GradientDisk(AbstractDisk):
@@ -173,12 +183,12 @@ def test_hand_count():
     """Known photon budget with a 256 ULP allowance for quadrature and FFT.
 
     The star gives 100 photons/s/m^2/nm on 25.4 m^2 for 20 s in 10 nm, of which 0.4 are
-    counted. The dust that goes on beyond the square of the optic is no mark.
+    counted. The dust is as even as the local sky and ten times as bright.
     """
     scene = system(dust=True)
     obs, exposure = camera(), visit()
     args = {"a": scene}, obs, exposure
-    truth = np.array([0.08065008, 0.2016252, 4.032504, 0.9073134])
+    truth = np.array([0.08065008, 0.2016252, 9.073134, 0.9073134])
     rtol = float(ulps(256, 1.0))
     for nodes in (None, 1):
         record, light = expected(*args, nodes=nodes)
@@ -189,7 +199,6 @@ def test_hand_count():
         np.testing.assert_allclose(light.charge.data, wanted, rtol=rtol)
         np.testing.assert_allclose(record.data, truth.sum() + 3.26, rtol=rtol)
         np.testing.assert_allclose(light.starlight_e, 203200.0, rtol=rtol)
-        # The square of this optic ends where the recorded pixels do.
         assert not np.any(is_unknown(light.charge.status))
         assert not np.any(is_unknown(record.status))
         np.testing.assert_array_equal(light.missing_e, 0)
@@ -225,7 +234,8 @@ def test_condense_after_spectral_losses():
 def test_roll_and_pointing():
     """The disk at the mask samples the inverse pointed sky, to FFT roundoff."""
     scene = eqx.tree_at(lambda s: s.disk.slope, system(dust=True), jnp.array(10.0))
-    obs = camera().with_setting(
+    walled = Walled(Support(0.03, "uniform exterior test density"))
+    obs = camera(walled).with_setting(
         "offset", lambda o: o.telescope.pointing_error_mas, [30, 10]
     )
     for roll, change in [(0.0, 0.03 - 2 * 0.01), (90.0, -0.01 - 2 * 0.03)]:
@@ -297,7 +307,7 @@ def test_light_beyond_the_reach_of_the_optics_is_marked():
     planet, dust = np.asarray(collected.charge.status)[1:3]
     assert planet[10, 2] == 0 and planet[10, 20] == SOURCE_LEFT_OUT
     np.testing.assert_array_equal(dust[[0, 0, 20, 20], [0, 20, 0, 20]], SOURCE_LEFT_OUT)
-    whole = camera(ToyCoronagraph(BAND, 6.5, 1.4, stop=0.6, order=36), (9, 9), 0.04)
+    whole = camera(ToyCoronagraph(BAND, 6.5, 1.4, stop=0.6, order=62), (9, 9), 0.04)
     status = expected(scene, whole, visit(), nodes=1)[1].charge.status
     np.testing.assert_array_equal(status[2], 0)
 
@@ -785,7 +795,7 @@ def test_a_dispersed_frame_holds_the_light_of_its_image():
     Fails if a wavelength is lost or counts twice, or if the components mix.
     """
     record, light = expected({"a": system(dust=True)}, dispersed(), visit())
-    per_pixel = np.array([0.08065008, 0.2016252, 4.032504, 0.9073134])
+    per_pixel = np.array([0.08065008, 0.2016252, 9.073134, 0.9073134])
     due = np.append(per_pixel, [0, 0]) * 25 * 0.05**2 / 0.063**2
     found = light.charge.data.sum((1, 2))
     np.testing.assert_allclose(found, due, rtol=1e-5)

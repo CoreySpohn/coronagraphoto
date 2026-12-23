@@ -22,6 +22,7 @@ from optixstuff import FramePlan, Pointing
 from optixstuff.light import BandRule, Image, Lattice, Pose, Wavefront
 from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, Transmission
+from optixstuff.toy_optics import ToyCoronagraph
 from priorities import Gaussian, Process
 from skyscapes.light import sources
 from skyscapes.physical_model import GridPhysicalModel
@@ -516,6 +517,45 @@ def test_parts_that_do_not_fit_are_refused():
     ):
         with pytest.raises(error, match=words):
             Observatory(Telescope(20.0), detectors, {"blue": camera()})
+
+
+def test_a_band_that_the_optics_do_not_hold_is_refused_at_once():
+    """Fails if it is said only when an image is made, or without a way out."""
+    held = ToyCoronagraph(Band(500.0, 550.0), 6.0, 0.2, stop=0.6)
+    chip = {"chip": sensor(pixel_scale_arcsec=0.005)}
+
+    def observatory(low, high):
+        gain = Transmission([500.0, 600.0], [0.5, 0.5])
+        rule = BandRule.from_band(Band(low, high))
+        parts = {"v": camera(optics=held, rule=rule, gain=gain)}
+        return Observatory(Telescope(20.0), chip, parts)
+
+    observatory(510.0, 540.0)
+    said = r"'v' hold 500 to 550 nm.*asks for 520 to 570 nm.*band=Band\(520, 570\)"
+    with pytest.raises(ValueError, match=said):
+        observatory(520.0, 570.0)
+
+
+@pytest.mark.parametrize("pixel_mas, needed", [(8.0, 1), (9.0, 2), (30.0, 4)])
+def test_pixels_that_are_too_wide_are_refused_at_once(pixel_mas, needed):
+    """Fails if the message comes late, or if following it does not help.
+
+    A wave of 500 nm on 6 m is 17.19 mas, so samples have to be closer than 8.59 mas.
+    """
+    toy = ToyCoronagraph(BAND, 6.0, 0.2, stop=0.6)
+    chip = Hardware(pixel_scale_arcsec=pixel_mas / 1e3, shape=(4, 4), qe=0.8)
+
+    def observatory(samples):
+        detector = {"chip": IntegratingDetector(chip, oversample=samples)}
+        return Observatory(Telescope(20.0), detector, {"v": camera(optics=toy)})
+
+    if needed > 1:
+        said = rf"every {pixel_mas:g} mas.*IntegratingDetector.*oversample={needed}\)"
+        with pytest.raises(ValueError, match=said):
+            observatory(1)
+        with pytest.raises(ValueError, match="oversample"):
+            observatory(needed - 1)
+    observatory(needed)
 
 
 def test_an_exposure_says_when_where_and_how_long():
