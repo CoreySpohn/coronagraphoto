@@ -164,14 +164,16 @@ def band_scene_problem(directory, coronagraph=None, *, bands=(BAND,), field=Fals
     contrast = jnp.broadcast_to(
         jnp.array([1e-10, 2e-10, 1.5e-10, 1e-10])[None, :, None], (3, 4, 3)
     )
-    model = GridPhysicalModel(nodes, jnp.array([0.0, 90.0, 180.0]), contrast)
+    model = GridPhysicalModel(
+        nodes, jnp.array([0.0, 90.0, 180.0]), contrast, held="linear"
+    )
     scene = make_system(
         separation_arcsec=jnp.array([1.0, 1.8, 2.6]) * lod,
         disk=AYOExozodi(level_zodis=3.0),
         planet_groups=(Planet(jnp.array([1.0, 2.5, 11.0]), model),),
         **(field_sky() if field else {}),
     )
-    zodi = PrecomputedZodi(jnp.array([400.0, 700.0]), jnp.full(2, 1e12))
+    zodi = PrecomputedZodi(jnp.array([400.0, 700.0]), jnp.full(2, 1e12), held="linear")
     scene = with_zodi(scene, zodi)
     exposure = cp.build_exposure(
         bands, epoch=scene.epoch, instrument="imager", time_d=0.0

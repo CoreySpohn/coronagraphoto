@@ -77,6 +77,7 @@ def _tabulated_scene(zodi, last_knot_nm=700.0, smooth_planet=False):
         wavelengths_nm=wave,
         times_d=jnp.array([0.0]),
         flux_density_jy=jnp.array([[1.0], [2.0], [3.0], [2.5], [2.0]]),
+        held="linear",
     )
     scene = make_system(star=star, separation_arcsec=0.03, smooth_planet=smooth_planet)
     return scene if zodi is None else with_zodi(scene, zodi)
@@ -85,7 +86,9 @@ def _tabulated_scene(zodi, last_knot_nm=700.0, smooth_planet=False):
 _ZODIS = {
     "no-zodi": None,
     "leinert": LeinertZodi(),
-    "table": PrecomputedZodi(jnp.array([450.0, 550.0, 650.0]), jnp.full(3, 1e12)),
+    "table": PrecomputedZodi(
+        jnp.array([450.0, 550.0, 650.0]), jnp.full(3, 1e12), held="linear"
+    ),
 }
 
 
@@ -230,6 +233,7 @@ def _bolometric_scene():
         wavelengths_nm=jnp.linspace(400.0, 700.0, 7),
         times_d=jnp.array([0.0]),
         flux_density_jy=jnp.linspace(1.0, 2.0, 7)[:, None],
+        held="linear",
     )
     disk = from_augereau(
         sma_AU=1.0,

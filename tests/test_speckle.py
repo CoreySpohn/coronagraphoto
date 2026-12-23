@@ -78,7 +78,9 @@ def test_speckle_leakage_day_clock():
     times = jnp.array([-10.0, 20.0])
     flux = jnp.array([[1.0, 3.0]] * 4)
     system = make_system(
-        star=Star(wavelengths_nm=wave, times_d=times, flux_density_jy=flux)
+        star=Star(
+            wavelengths_nm=wave, times_d=times, flux_density_jy=flux, held="linear"
+        )
     )
     q = Quadrature.build(
         (Band(549.5, 550.5),), system, path.select("imager"), Halo(), order=1
@@ -140,7 +142,12 @@ def test_speckle_leakage_day_clock():
         # is hardware, keeps its own clock.
         shift = 2.25
         shifted = make_system(
-            star=Star(wavelengths_nm=wave, times_d=times - shift, flux_density_jy=flux),
+            star=Star(
+                wavelengths_nm=wave,
+                times_d=times - shift,
+                flux_density_jy=flux,
+                held="linear",
+            ),
             epoch=Epoch(2451547.0, 0.25),
             epoch_d=-shift,
         )
