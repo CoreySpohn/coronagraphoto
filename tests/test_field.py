@@ -12,7 +12,7 @@ from chargedup.integration import IntegratingDetector
 from hwoutils.constants import arcsec2rad
 from hwoutils.conversions import lambda_d_to_arcsec
 from hwoutils.epoch import Epoch
-from hwoutils.status import BLUR_LEFT_OUT, is_unknown
+from hwoutils.status import BLUR_LEFT_OUT, SOURCE_LEFT_OUT, is_unknown
 from hwoutils.testing import ulps
 from optixstuff import FramePlan, Pointing
 from optixstuff.apertures import Circular
@@ -122,7 +122,9 @@ def scene(stars=(4.0, 3.0), galaxy=0.0, contrast=2e-3, dust=True, epoch=2466154.
     )
 
 
-def camera(kind="plain", drift=False, observer=OBSERVER, optics=None, npix=16):
+def camera(
+    kind="plain", drift=False, observer=OBSERVER, optics=None, npix=16, order=None
+):
     """The toy coronagraph with one of three detectors behind it."""
     if optics is None:
         optics = ToyCoronagraph(
@@ -135,7 +137,7 @@ def camera(kind="plain", drift=False, observer=OBSERVER, optics=None, npix=16):
         "dark_current_e_per_pixel_s": 0.02,
         "read_noise_e_rms": 3.0,
     }
-    rule, spectrograph = BandRule.from_band(BAND), None
+    rule, spectrograph = BandRule.from_band(BAND, order=order), None
     if kind == "spectrograph":
         spectrograph = ToySpectrograph(BAND, 15, 0.45 * LOD, 3.0, 3.0, 0.015)
         rule = spectrograph.rule(BAND)
@@ -167,36 +169,41 @@ def visit(name="one", day=0.0, roll=0.0, **parts):
     )
 
 
+@eqx.filter_jit
+def bare(optics, detector, nm, xy, light):
+    """Charge of points on the detector's axes, each with a light per wavelength."""
+
+    def one(place):
+        image = optics.columns(place, None, nm, detector.cells())
+        return image.weigh("node", jnp.ones(nm.size))
+
+    kind = eqx.filter_eval_shape(one, xy[0])
+    images = jax.lax.map(lambda at: one(at).data, xy, batch_size=16)
+    total = jnp.tensordot(light, images, 1) * AREA_M2 * GAIN * QE * 1000.0
+    words = jnp.zeros(total.shape, jnp.int32)
+    whole = Image(total, words, kind.grid, (), "density", kind.cutoff)
+    return detector.gather(whole).data
+
+
 def drawn(obs, points, light, roll_deg):
     """Light at places (east, north) through the bare optic, as charge in the pixels.
 
-    Forty wavelengths stand for the band.
+    Twelve wavelengths stand for the band, which is 4 percent wide.
     """
-    part, detector = obs.instruments["cam"], obs.detectors["chip"]
-    cells, roll = detector.cells(), np.radians(roll_deg)
-    nm = jnp.linspace(500.0, 520.0, 81)[1::2]
+    roll, (unit, weight) = np.radians(roll_deg), np.polynomial.legendre.leggauss(12)
     east, north = np.asarray(points).T
     x = -east * np.cos(roll) + north * np.sin(roll)
     y = east * np.sin(roll) + north * np.cos(roll)
-
-    def one(place):
-        image = part.optics.columns(place, None, nm, cells)
-        return image.weigh("node", jnp.full(40, 0.5))
-
-    @eqx.filter_jit
-    def together(xy, light):
-        images = jax.lax.map(lambda at: one(at).data, xy)
-        kind = eqx.filter_eval_shape(one, xy[0])
-        total = jnp.tensordot(light, images, 1) * AREA_M2 * GAIN * QE * 1000.0
-        words = jnp.zeros(total.shape, jnp.int32)
-        whole = Image(total, words, kind.grid, (), "density", kind.cutoff)
-        return detector.gather(whole).data
-
-    return np.asarray(together(jnp.stack((x, y), axis=-1), jnp.asarray(light)))
+    parts = obs.instruments["cam"].optics, obs.detectors["chip"]
+    xy, nm = jnp.stack((x, y), axis=-1), 510.0 + 10.0 * unit
+    total = 0.0
+    for one_nm, share in zip(nm, 10.0 * weight, strict=True):
+        total += bare(*parts, jnp.array([one_nm]), xy, jnp.asarray(light) * share)
+    return np.asarray(total)
 
 
 @vv.case("image-geometry", "code-verification")
-@pytest.mark.medium(reason="six images, and 700 of the bare optic for a galaxy")
+@pytest.mark.medium(reason="images of six skies, and 600 of the bare optic")
 def test_an_image_is_the_sum_of_what_is_in_the_sky():
     """Fails if something behind the target has the wrong place, date or light.
 
@@ -225,14 +232,14 @@ def test_an_image_is_the_sum_of_what_is_in_the_sky():
         radii = np.geomspace(1e-9, 1e3, 40001)
         inside = gammainc(2.0, 1.6783469900166605 * radii)
         radii = 0.3 * LOD * np.interp((shares + 1) / 2, inside, radii)
-        turn, angle = np.arange(24) * 2 * np.pi / 24, np.radians(20.0)
+        turn, angle = np.arange(20) * 2 * np.pi / 20, np.radians(20.0)
         along = np.outer(radii, np.cos(turn))
         across = 0.6 * np.outer(radii, np.sin(turn))
         center = places(middle)[0] + np.array([3.5, -2.5]) * LOD
         east = center[0] + along * np.sin(angle) - across * np.cos(angle)
         north = center[1] + along * np.cos(angle) + across * np.sin(angle)
         points = np.stack((east.ravel(), north.ravel()), axis=-1)
-        due = drawn(obs, points, np.repeat(5.0 * w / 2 / 24, 24), roll)
+        due = drawn(obs, points, np.repeat(5.0 * w / 2 / 20, 20), roll)
         peak = max(peak, due.max())  # the second date brings it under the mask
         np.testing.assert_allclose(galaxy[FIELD], due, rtol=0, atol=2e-4 * peak)
 
@@ -277,26 +284,10 @@ def test_the_wings_of_a_star_hold_across_the_detector():
     moved = places(500.0 / DAY_S)[0] - places(0.0)[0]
     xy = jnp.asarray((np.array([6.5, -6.5]) * LOD + moved) * [-1, 1])
 
-    @eqx.filter_jit
-    def truth():
-        def at(one):
-            image = optics.columns(xy, None, one[None], detector.cells())
-            return image.weigh("node", jnp.ones(1))
-
-        total = jax.lax.map(lambda one: at(one).data, nm).sum(0) * 0.5
-        kind = eqx.filter_eval_shape(at, nm[0])
-        light = 1e6 * AREA_M2 * GAIN * QE * 1000.0
-        image = Image(
-            total * light,
-            jnp.zeros(total.shape, jnp.int32),
-            kind.grid,
-            (),
-            "density",
-            kind.cutoff,
-        )
-        return detector.gather(image).data
-
-    due = np.asarray(truth())
+    due = 0.0
+    for some in np.split(np.asarray(nm), 10):
+        due += bare(optics, detector, jnp.asarray(some), xy[None], jnp.array([1e6]))
+    due = np.asarray(due) * 0.5
     x, y = detector.charge_grid.coordinates()
     away = np.hypot(x - xy[0], y - xy[1]) / LOD
     for low, high in ((2, 8), (8, 14), (14, 20)):
@@ -400,6 +391,53 @@ def test_a_spectrum_is_not_measured_on_a_star_behind():
     assert not np.any(free.held)
 
 
+@vv.case("image-geometry", "code-verification")
+def test_a_star_that_the_optics_cannot_place_is_said_to_be_missing():
+    """Fails if a star out of reach of the optics is dark in silence.
+
+    It is 30 lambda/D away, and the toy places sources up to 6. By hand its light is 4
+    photons/s/m^2/nm in 20 nm on 28 m^2 for 1000 s, of which 0.4 are counted. The marks
+    reach the law, and stop nothing.
+    """
+    sky = eqx.tree_at(
+        lambda s: s.field_sources.east_arcsec, scene(stars=(4.0,)), jnp.array([0.53])
+    )
+    seen = collect(prepare({"a": sky}, camera(), visit()))
+    np.testing.assert_allclose(seen.missing_e[FIELD], 4 * 20 * 28 * 1000 * 0.4)
+    assert not np.any(seen.charge.data[FIELD])
+    words = np.asarray(law({"a": sky}, camera(), [visit()]).pixels.status)
+    assert np.all(words & SOURCE_LEFT_OUT) and not np.any(is_unknown(words))
+
+
+def test_an_exposure_knows_the_track_of_a_star_behind_its_target():
+    """Fails if the track has another date or telescope than the frame.
+
+    By hand the target goes one way and what is behind it the other. The track holds
+    the parallax of the date, so a place that was seen on it is a trial place plus the
+    track. A telescope that is nowhere, or not on that date, has no track.
+    """
+    empty, obs = {"a": scene(stars=())}, camera()
+    for day in (0.0, 120.0):
+        ready = prepare(empty, obs, visit(day=day))
+        trial = places(0.0) - np.array([0.05, 0.02])
+        due = places(day + 500.0 / DAY_S)
+        np.testing.assert_allclose(trial + ready.background_track(), due, atol=1e-12)
+    moved = ready.background_track(pm_mas_per_yr=(10.0, 0.0), parallax_mas=0.0)
+    still = np.asarray(ready.background_track())
+    own = [0.01 * (120.0 + 500.0 / DAY_S) / 365.25, 0.0]
+    np.testing.assert_allclose(moved - still, own, atol=1e-12)
+    with pytest.raises(ValueError, match="GeocentricObserver"):
+        prepare(empty, camera(observer=None), visit()).background_track()
+    days, there = jnp.arange(5.0), jnp.ones((5, 3))
+    short = PrecomputedObserver(days, there, epoch=Epoch(2466154.5))
+    late = prepare(empty, camera(observer=short), visit(day=9.0))
+    with pytest.raises(ValueError, match="outside the observer's trajectory"):
+        late.background_track()
+    dateless = prepare({"a": scene(stars=(), epoch=0.0)}, obs, visit())
+    with pytest.raises(ValueError, match="no date"):
+        dateless.background_track()
+
+
 def test_a_field_needs_a_place_and_a_date():
     """Fails if a parallax is made up, or if a scene without a field is refused."""
     one, sky = visit(), {"a": scene()}
@@ -418,20 +456,29 @@ def test_a_field_needs_a_place_and_a_date():
 
 
 @vv.case("joint-likelihood", "uncertainty-quantification")
-@pytest.mark.medium(reason="draw 400 visits of two exposures from the camera")
-@pytest.mark.parametrize("drift", [False, True])
+@pytest.mark.parametrize(
+    "drift",
+    [
+        pytest.param(False, marks=pytest.mark.medium(reason="400 visits drawn")),
+        pytest.param(True, marks=pytest.mark.slow(reason="400 visits in a drift")),
+    ],
+)
 def test_a_visit_quotes_the_right_errors_for_a_star_behind_a_planet(drift):
     """Fails if the law misses how the frames answer to the place or light of a star.
 
     The camera draws 400 visits of two dates. The law at the truth reads the light of
-    the planet, and the light and place of the first star. Each error over the quoted
-    one has a scatter of 1 +- 0.035, and four of them together a chi square of 4 +-
-    0.14. The bounds are four times that.
+    the planet, and the light and place of the star. Each error over the quoted one has
+    a scatter of 1 +- 0.035, and the four together a chi square of 4 +- 0.14. The bounds
+    are four times that.
     """
     # With a drift the toy adds up extended light point by point, so there is none.
     parts = dict(dust=False) if drift else dict(galaxy=0.2)
     sky = {"a": scene(stars=(0.1,), contrast=1e-4, **parts)}
-    obs, plan = camera(drift=drift), FramePlan(100.0, 5)
+    optics = ToyCoronagraph(
+        BAND, 6.0, 8.0 * LOD, stop=0.6, order=28, wavefront_nm=(0.0, 4.0, 6.0)
+    )
+    obs = camera(drift=drift, optics=optics, npix=12, order=2)
+    plan = FramePlan(100.0, 5)
     visits = [visit("first", plan=plan), visit("second", 40.0, 25.0, plan=plan)]
 
     def star(sky):
@@ -443,17 +490,21 @@ def test_a_visit_quotes_the_right_errors_for_a_star_behind_a_planet(drift):
         Shared("east", lambda sky, _: star(sky).east_arcsec, LOD),
         Shared("north", lambda sky, _: star(sky).north_arcsec, LOD),
     ]
-    joint = law(sky, obs, visits, settled(sky, obs, shared))
 
     @eqx.filter_jit
-    def score(key):
-        belief = joint.given(simulate(sky, obs, visits, key, windows=2))[0].belief
-        return belief.mean[:4], belief.root[:4] @ belief.root[:4].T
+    def scores(keys):
+        joint = law(sky, obs, visits, settled(sky, obs, shared))
 
-    keys = jax.random.split(jax.random.key(0), 400)
-    means, covariance = jax.lax.map(score, keys, batch_size=16)
+        def one(key):
+            frames = simulate(sky, obs, visits, key, windows=2)
+            belief = joint.given(frames)[0].belief
+            return belief.mean[:4], belief.root[:4] @ belief.root[:4].T
+
+        return *jax.lax.map(one, keys, batch_size=16), joint.belief.mean[:4]
+
+    means, covariance, truth = scores(jax.random.split(jax.random.key(0), 400))
     covariance = np.asarray(covariance[0])
-    away = np.asarray(means) - np.asarray(joint.belief.mean[:4])
+    away = np.asarray(means - truth)
     width = np.sqrt(np.diag(covariance))
     assert np.all(width[:2] < 0.2) and np.all(width[2:] < 0.2 * LOD)
     scatter = np.sqrt(np.mean((away / width) ** 2, axis=0))
