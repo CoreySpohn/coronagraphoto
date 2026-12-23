@@ -64,7 +64,7 @@ FAR_ERROR = 1e-3  # tol: physical, share of the dust or the galaxies in a pixel
 """How wrong the light of dust and galaxies from beyond the points of the optics may be,
 as a share of all their light in a pixel, before it carries ``SOURCE_LEFT_OUT``."""
 
-_WINGS_LOD = 3.0  # tol: physical, from where on the wings of an image fall evenly
+_CORE_LOD = 1.0  # tol: physical, radius of the core of an image, in lambda/D
 _NEGATIVE = 1e-3  # tol: physical, share of a star's light left out of its field
 
 _SIDES = -(12**-0.5), 12**-0.5
@@ -258,7 +258,18 @@ def _lay_points(instrument, grid) -> Lattice:
     return optics.lattice(PixelGrid.regular((1, 1), 2 * farthest, "arcsec"))
 
 
-def _extended(optics, nodes_nm, rest, lattice, near_end, spread) -> dict[str, Image]:
+def _draw_even(optics, nodes_nm, rest, lights) -> dict[str, Image]:
+    """Return the image of each even light by name, for the price of one of them."""
+    if not lights:
+        return {}
+    stack = jnp.stack(list(lights.values()))
+    images = jax.vmap(lambda light: optics.uniform(light, nodes_nm, *rest))(stack)
+    return {
+        name: jax.tree.map(lambda x, i=i: x[i], images) for i, name in enumerate(lights)
+    }
+
+
+def _draw_spread(optics, nodes_nm, rest, lattice, near_end, spread, skies):
     """Return the image of each part of the sky that is no point, with all of its light.
 
     The light on the points comes first. The light from beyond them is that of an even
@@ -269,10 +280,10 @@ def _extended(optics, nodes_nm, rest, lattice, near_end, spread) -> dict[str, Im
 
     ``spread`` holds, by name and with the nodes first, the light on the points, the
     mean brightness beyond them as each pixel sees it, and the doubt of that mean.
+    ``skies`` holds an even sky of the mean color of that brightness, and its image.
     """
     lights, means, doubts = map(jnp.stack, zip(*spread.values(), strict=True))
-    # One color for all pixels, that of the mean.
-    colors = jnp.mean(means, axis=(-2, -1))
+    colors = jnp.stack([color for color, _ in skies.values()])
     evens = colors[..., None, None] * even_flux(lattice)
 
     def on_points(light):
@@ -280,12 +291,10 @@ def _extended(optics, nodes_nm, rest, lattice, near_end, spread) -> dict[str, Im
 
     # What does not depend on the light is worked out once for all.
     images = jax.vmap(on_points)(jnp.concatenate([lights, evens]))
-    wholes = jax.vmap(lambda light: optics.uniform(light, nodes_nm, *rest))(colors)
 
-    def full(i):
+    def full(i, whole):
         here = jax.tree.map(lambda x: x[i], images)
         even = jax.tree.map(lambda x: x[i + len(spread)], images)
-        whole = jax.tree.map(lambda x: x[i], wholes)
         total = jnp.sum(colors[i])
         outside = (whole.data - even.data) / jnp.where(total == 0, 1.0, total)
         data = here.data + outside * jnp.sum(means[i], axis=0)
@@ -294,7 +303,7 @@ def _extended(optics, nodes_nm, rest, lattice, near_end, spread) -> dict[str, Im
         unsure = near_end | (wrong > FAR_ERROR * jnp.abs(data))
         return _mark(replace(here, data=data, status=words), unsure, SOURCE_LEFT_OUT)
 
-    return {name: full(i) for i, name in enumerate(spread)}
+    return {name: full(i, skies[name][1]) for i, name in enumerate(spread)}
 
 
 @eqx.filter_jit
@@ -369,7 +378,7 @@ def collect(
     (:class:`~optixstuff.far_sky.FarSky`). For dust that falls with the distance from
     the star a pixel is then right to about 1e-3 of the light of the dust in it. Where
     the estimate can be wrong by more than ``FAR_ERROR``, as beside a bright belt, and
-    within 3 lambda/D of the end of the points, a pixel carries ``SOURCE_LEFT_OUT``.
+    within 1 lambda/D of the end of the points, a pixel carries ``SOURCE_LEFT_OUT``.
     ``Instrument.sky_reach_arcsec`` moves the end of the points past such a belt.
     Galaxies are treated in the same way.
 
@@ -480,7 +489,7 @@ def collect(
             if instrument.pose is not None:
                 shift = instrument.pose.shift_arcsec
             x, y = x - shift[0], y - shift[1]
-            near_end = lattice.end_is_near(x, y, _WINGS_LOD * lod_arcsec)
+            near_end = lattice.end_is_near(x, y, _CORE_LOD * lod_arcsec)
             outside = beyond.places()
             passes = optics.far_transmission(*outside)
             for name, (on_points, brightness) in spread.items():
@@ -518,9 +527,17 @@ def collect(
                     return replace(image, status=words), lost
 
                 field = points(draw_marked, behind[1], slice(first_behind, None))
+            colors = {
+                name: jnp.mean(mean, axis=(-2, -1))
+                for name, (_, mean, _) in spread.items()
+            }
+            evens = {"local sky": even, "thermal": ahead, **colors}
+            evens = {name: one for name, one in evens.items() if one is not None}
+            drawn = _draw_even(optics, nodes_nm, rest, evens)
             if spread:
-                for name, image in _extended(
-                    optics, nodes_nm, rest, lattice, near_end, spread
+                skies = {name: (color, drawn[name]) for name, color in colors.items()}
+                for name, image in _draw_spread(
+                    optics, nodes_nm, rest, lattice, near_end, spread, skies
                 ).items():
                     image = _mark_blur(image, arc)
                     if name == "disk":
@@ -530,9 +547,9 @@ def collect(
                         words = field[0].status | image.status
                         field = replace(field[0], data=both, status=words), field[1]
             if even is not None:
-                local_sky = optics.uniform(even, nodes_nm, *rest), dark[1]
+                local_sky = drawn["local sky"], dark[1]
             if ahead is not None:
-                thermal = optics.uniform(ahead, nodes_nm, *rest), dark[1]
+                thermal = drawn["thermal"], dark[1]
             if after is not None:
                 # Light from behind the stop meets no optics, and is even.
                 glow = thermal[0].data + after.sum() * arcsec2rad**2

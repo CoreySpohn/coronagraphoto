@@ -77,33 +77,36 @@ def toy(period_lod=8.0, stop=0.6, order=110):
     return ToyCoronagraph(BAND, D, period_lod * LOD, stop=stop, order=order)
 
 
-def dust_on(optics, disk, width_lod=None, edge_lod=None, reach_lod=None):
+def dust_on(optics, disk, width_lod=None, rim_lod=None, reach_lod=None):
     """Return the charge of dust and of an even sky a tenth as bright, and the marks.
 
-    The detector is ``width_lod`` wide around the axis, or a window of 7 pixels in the
-    corner and one in the middle of a side of an array that ends at ``edge_lod``.
+    The detector is ``width_lod`` wide around the axis. Or it is a window in the corner
+    of an array that ends at ``rim_lod``, and a strip from its middle to the rim.
     """
     scene = eqx.tree_at(lambda s: s.disk, system(dust=True), disk)
-    corners = [None]
-    if edge_lod is not None:
-        side = 2 * round(edge_lod / PIXEL_LOD)
-        corners = [(side - 7, side - 7), (side // 2, side - 7), (0, side // 2)]
-    else:
-        side = round(width_lod / PIXEL_LOD)
+    side = round((width_lod or 2 * rim_lod) / PIXEL_LOD)
+    windows = [None]
+    if rim_lod is not None:
+        windows = [((side - 7, side - 7), (7, 7)), ((side // 2,) * 2, (2, side // 2))]
     parts = []
-    for corner in corners:
+    for window in windows:
         area = optics.open_area_m2() or 25.4
         obs = camera(optics, (side, side), PIXEL_LOD * LOD, area)
-        chip = obs.detectors["array"].hardware
-        if corner is not None:
-            chip = IntegratingDetector(chip, origin_yx=corner, shape=(7, 7))
+        if window is not None:
+            chip = obs.detectors["array"].hardware
+            chip = IntegratingDetector(chip, origin_yx=window[0], shape=window[1])
             obs = eqx.tree_at(lambda o: o.detectors["array"], obs, chip)
         if reach_lod is not None:
             band = replace(obs.instruments["band"], sky_reach_arcsec=reach_lod * LOD)
             obs = replace(obs, instruments={"band": band})
         light = expected({"a": scene}, obs, visit(20.0), nodes=1)[1].charge
-        parts.append((light.data[2], light.data[3], light.status[2]))
-    return [np.stack(one) for one in zip(*parts, strict=True)]
+        found = light.data[2], light.data[3], light.status[2]
+        parts.append([np.asarray(one) for one in found])
+    if len(parts) == 1:
+        return parts[0]
+    return [
+        np.concatenate([np.ravel(a) for a in one]) for one in zip(*parts, strict=True)
+    ]
 
 
 def wrong_and_marked(got, true):
@@ -134,19 +137,18 @@ def test_a_small_detector_sees_the_whole_sky(width_lod):
 
 
 @vv.case("image-radiometry", "code-verification")
-@pytest.mark.medium(reason="points up to 30 lambda/D for three windows of a detector")
+@pytest.mark.medium(reason="points up to 26 lambda/D for two windows of a detector")
 def test_the_rim_of_a_large_detector_sees_the_whole_sky():
     """Fails if pixels at the rim lose the dust just beyond it.
 
-    Windows in a corner and in the middle of two sides of a detector of 40 lambda/D.
+    A window in a corner of a detector of 20 lambda/D, and a strip from its middle to
+    the rim: the sky beyond looks brighter from the rim.
     """
-    optics = toy(order=140)
-    dust, sky, _ = dust_on(optics, EVEN, edge_lod=20.0)
-    np.testing.assert_allclose(dust, 10 * sky, rtol=1e-12)
-    true = dust_on(optics, SMOOTH["inclined"], edge_lod=20.0, reach_lod=34.0)
-    got = dust_on(optics, SMOOTH["inclined"], edge_lod=20.0)
+    optics = toy(order=112)
+    true = dust_on(optics, SMOOTH["inclined"], rim_lod=10.0, reach_lod=26.0)
+    got = dust_on(optics, SMOOTH["inclined"], rim_lod=10.0)
     error, marked = wrong_and_marked(got, true)
-    assert error.max() < 1e-3 and not marked.any()
+    assert error.max() < 5e-4 and not marked.any()
 
 
 @vv.case("image-radiometry", "code-verification")
@@ -171,10 +173,13 @@ def test_a_belt_beyond_the_points_is_marked_or_drawn():
 def test_optics_that_draw_no_farther_are_marked():
     """Fails if points that an optic cannot lay are missing in silence.
 
-    The room of this optic ends 2.3 lambda/D from the axis, inside the detector.
+    The room of this optic ends 2.3 lambda/D from the axis, inside the detector. Even
+    dust is right in every pixel, but one that looks past the end cannot know that.
     """
     _, _, words = dust_on(toy(order=28), SMOOTH["inclined"], 6.4)
     assert np.all(words & SOURCE_LEFT_OUT)
+    _, _, words = dust_on(toy(order=28), EVEN, 6.4)
+    assert np.all(words[[0, 0, -1, -1], [0, -1, 0, -1]] & SOURCE_LEFT_OUT)
 
 
 @vv.case("image-radiometry", "code-verification")
@@ -198,25 +203,28 @@ def test_a_live_optic_sees_the_whole_sky():
 
 
 @vv.case("image-radiometry", "code-verification")
+@pytest.mark.medium(reason="writes a package and reads two detectors through it")
 def test_a_table_sees_the_whole_sky_or_says_where_it_ends(tmp_path):
     """Fails if even dust is not the table's own even sky, or if its end is hidden.
 
-    The package passes 0.3 of the light and has sources up to 8 lambda/D along x and y,
-    as spots without wings. A detector of 4.8 lambda/D is well inside, and one of 16
+    The package passes 0.3 of the light and has sources up to 16 lambda/D along x and
+    y, as spots without wings. A detector of 3.2 lambda/D is well inside, and one of 20
     lambda/D is not.
     """
     frame = Frame(BAND.center_nm, D, "circumscribed")
-    grid = PixelGrid.focal(96, 0.25, frame)
+    grid = PixelGrid.focal(160, 0.25, frame)
     x, y = grid.coordinates()
-    places = np.array([(i, j) for i in range(9) for j in range(9)], dtype=float)
+    places = np.array(
+        [(i, j) for i in range(0, 17, 2) for j in range(0, 17, 2)], dtype=float
+    )
     spots = [np.exp(-((x - i) ** 2 + (y - j) ** 2) / 0.98) for i, j in places]
     write_synthetic_yip(
         tmp_path / "package",
         grid=grid,
         offsets_xy_lod=places,
         psfs=np.array(spots) * 0.3 * 0.25**2 / (0.98 * np.pi),
-        stellar=(np.array([0.0, 0.1]), np.full((2, 96, 96), 1e-12)),
-        sky=np.full((96, 96), 0.3),
+        stellar=(np.array([0.0, 0.1]), np.full((2, 160, 160), 1e-12)),
+        sky=np.full((160, 160), 0.3),
         headers=yip_header(
             grid,
             inscribed_diameter_m=D,
@@ -228,10 +236,10 @@ def test_a_table_sees_the_whole_sky_or_says_where_it_ends(tmp_path):
         ),
     )
     table = TableOptics(open_yip(str(tmp_path / "package")).prepare())
-    dust, sky, words = dust_on(table, EVEN, 4.8)
+    dust, sky, words = dust_on(table, EVEN, 3.2)
     np.testing.assert_allclose(dust, 10 * sky, rtol=1e-12)
     np.testing.assert_array_equal(words, 0)
-    _, _, words = dust_on(table, SMOOTH["inclined"], 16.0)
-    ended = np.asarray(words[0] & SOURCE_LEFT_OUT) != 0
+    _, _, words = dust_on(table, SMOOTH["inclined"], 20.0)
+    ended = (words & SOURCE_LEFT_OUT) != 0
     middle = ended.shape[0] // 2
     assert ended[[0, 0, -1, -1], [0, -1, 0, -1]].all() and not ended[middle, middle]
