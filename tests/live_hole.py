@@ -173,7 +173,7 @@ def turns(size_nm, times_s, seed=2):
     return size_nm * 2**0.5 * np.sin(turn + phase)
 
 
-def sky(planet=1e-8):
+def sky(planet=1e-8, star=1e6):
     """A star of the fifth magnitude, a point, and a planet at 4.5 lambda/D."""
     model = GridPhysicalModel(
         jnp.linspace(500, 600, 4),
@@ -183,7 +183,7 @@ def sky(planet=1e-8):
     )
     return {
         "a": Scene.from_classical(
-            FlatStar(1e6, 0.0),
+            FlatStar(star, 0.0),
             Planet(jnp.ones(1), model),
             star_mass_Msun=1.0,
             planet_mass_Msun=0.0,

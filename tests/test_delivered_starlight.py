@@ -97,20 +97,23 @@ def test_an_image_is_that_of_the_live_optic(live, delivery):
 
 
 @vv.case("delivered-starlight", "code-verification")
+@pytest.mark.medium(reason="the first image of a live optic, and of three kinds")
 def test_the_leak_of_the_table_does_not_count_twice(live, delivery):
     """Fails if starlight of the table is added to that of the delivery.
 
-    In a still hole, where the table's own is 3 percent of the light. The mean is right
-    to 1 percent, and each pixel to 2 percent of the mean.
+    In a still hole, with a table whose own starlight is much brighter there. The mean
+    is right to 1 percent, and each pixel to 5 percent of the mean.
     """
-    true, seen = (
+    flawed = optic(jnp.zeros(len(NAMES)).at[-1].set(0.3))
+    true, seen, table = (
         np.asarray(expected(SKY, observatory(optics), VISITS[0])[1].charge.data[0])[
             HOLE
         ]
-        for optics in (live, delivery[0])
+        for optics in (live, replace(delivery[0], rest=flawed), flawed)
     )
+    assert table.mean() > 100 * true.mean()
     np.testing.assert_allclose(seen.mean(), true.mean(), rtol=0.01)
-    np.testing.assert_allclose(seen, true, atol=0.15 * true.mean())
+    np.testing.assert_allclose(seen, true, atol=0.05 * true.mean())
 
 
 @vv.case("delivered-starlight", "code-verification")
@@ -119,19 +122,22 @@ def test_frames_are_those_of_the_live_optic(live, delivery):
     """Fails if the history does not move from window to window of a frame.
 
     One key, and a drift that nobody knows on top of the history. The two beat inside an
-    exposure, and on average that is lost.
+    exposure, which a mean over the exposure loses. The star is bright and the history
+    fast, so that this would be 67 times the noise in the worst pixel. It is 0.2.
     """
-    star, history = delivery
+    star, _ = delivery
+    bright = sky(star=2e7)
+    history = WavefrontHistory(DRIFT, TIMES_S, turns(0.03, 4 * TIMES_S), "linear")
     drift = Process(DRIFT, jnp.full(len(DRIFT), 0.03), jnp.full(len(DRIFT), 1000.0))
     exposures, key = VISITS[:1], jax.random.key(1)
     (true,), (seen,) = (
-        simulate(SKY, observatory(optics, history, drift), exposures, key, windows=4)
+        simulate(bright, observatory(optics, history, drift), exposures, key, windows=4)
         for optics in (live, star)
     )
     off = np.asarray(seen.data - true.data)[HOLE] / np.sqrt(true.data)[HOLE]
-    assert np.abs(off).max() < 0.5
+    assert np.abs(off).max() < 1
     alone, _ = take(
-        SKY, observatory(star, history, drift), exposures[0], key, windows=4
+        bright, observatory(star, history, drift), exposures[0], key, windows=4
     )
     np.testing.assert_array_equal(alone.data, seen.data)
 
@@ -166,13 +172,14 @@ def test_a_law_reads_a_planet_beside_a_known_history(live, delivery):
 
 
 @vv.case("delivered-starlight", "solution-verification")
-@pytest.mark.medium(reason="40 visits of three exposures")
+@pytest.mark.medium(reason="100 visits of three exposures")
 def test_a_history_that_errs_is_known_up_to_its_error(delivery):
     """Fails if an error of the history is not in the error of a planet.
 
     The run is wrong by 2 pm in each mode, which forgets in 5000 s, and the law is told
-    so. Real errors of the planet over the quoted ones, in 40 visits. A law that takes
-    the history for exact quotes errors four times too small.
+    so. Real errors of the planet over the quoted ones, in 100 visits: 1.06 in 700, and
+    0.86 to 1.21 in each hundred of them. A law that takes the history for exact quotes
+    errors that are too small by a factor of several.
     """
     star, history = delivery
     cheap = replace(star, rest=ToyCoronagraph(BAND, D, 12 * LOD, order=36))
@@ -192,7 +199,7 @@ def test_a_history_that_errs_is_known_up_to_its_error(delivery):
             [(b.mean[0] - 1) / jnp.sqrt(jnp.sum(b.root**2)) for b in beliefs]
         )
 
-    pulls = np.array([miss(laws, jax.random.key(seed)) for seed in range(40)])
+    pulls = np.array([miss(laws, jax.random.key(seed)) for seed in range(100)])
     told, not_told = np.sqrt(np.mean(pulls**2, axis=0))
     assert 0.75 < told < 1.3
     assert not_told > 3
