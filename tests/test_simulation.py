@@ -114,7 +114,7 @@ def test_node_yield_once(chromatic):
         import jax.numpy as jnp
 
         path = eqx.tree_at(
-            lambda p: p.instruments[0].detector._qe_values,
+            lambda p: p.instruments[0].detector._qe_curve.values,
             path,
             jnp.array([0.8, 0.8]),
         )
@@ -697,7 +697,7 @@ def test_expected_integrates_declared_response_kink():
         (TransmissiveElement(response),),
     )
     path = eqx.tree_at(
-        lambda p: p.instruments[0].detector._qe_values,
+        lambda p: p.instruments[0].detector._qe_curve.values,
         path,
         jnp.full(2, 0.8),
     )
