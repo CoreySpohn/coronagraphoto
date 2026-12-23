@@ -242,10 +242,12 @@ A run may also be wrong as a whole. A history has three numbers for that, `scale
 and `shift_s`, and a fit can free them like any other value:
 
 ```python notest
+from photomancy.records import Images
 from photomancy.visit_fit import Fit, Free, maximize
 
-free = [Free("scale of the run", lambda _, o: o.telescope.history.scale, sd=0.2)]
-best = maximize(Fit(sky, observatory, visit, frames, free))
+free = [Free("scale of the run", lambda _, seen_by: seen_by["here"].telescope.history.scale, 0.2)]
+images = Images("here", visit, frames)
+best = maximize(Fit(sky, {"here": observatory}, [images], free))
 ```
 
 ## What it does not know
