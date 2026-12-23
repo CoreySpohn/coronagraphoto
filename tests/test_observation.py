@@ -61,6 +61,7 @@ class Relay(AbstractOptics):
     support: Support | None
     inner_arcsec: float = eqx.field(static=True, default=0.0)
     cutoff: float = eqx.field(static=True, default=1.0)
+    diameter_m: None = None
 
     def lattice(self, grid):
         """A square of 0.2 arcsec for extended light, centered on the mask."""

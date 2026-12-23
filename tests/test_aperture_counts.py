@@ -96,6 +96,7 @@ class Spot(AbstractOptics):
     """
 
     support: None = None
+    diameter_m: None = None
     top: float = 0.6
     hole_lod: float = 1.5
     sigma_lod: float = 0.4
@@ -873,6 +874,7 @@ def test_an_earth_twin_by_hand():
 
     class Published(AbstractOptics):
         support: None = None
+        diameter_m: None = None
 
         def lattice(self, grid):
             points = PixelGrid.regular((61, 61), 0.004, "arcsec")

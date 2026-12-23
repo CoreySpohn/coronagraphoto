@@ -125,6 +125,10 @@ def star_field(
     2e-3 for the core of an open pupil. Diffusion, a coupling, a flat and a
     spectrograph are left out.
 
+    With ``Telescope.diameter_m`` the star lands and is as wide as the magnified sky
+    has it, and the field holds the light of that mirror. A field that was sensed with
+    probes instead belongs to the diameter that it was sensed with.
+
     Args:
         ready: The exposure as numbers. Its optics have to give ``fields``.
         names: Modes of the optics.
@@ -138,6 +142,8 @@ def star_field(
     light = sources(ready.scene, rule, ready.start_s, ready.stop_s)
     east_north = light.offset_arcsec[0]
     at = ready.pointing.at(0.5).detector_offsets_arcsec(*east_north, parity=-1)
+    at = ready.magnified(jnp.stack(at))
+    diameter_arcsec = ready.magnified(light.diameter_arcsec[0])
     rate = light.flux[0] * instrument.response(ready.telescope, ready.detector)
     rate = rate * rule.weights_nm * grid.pixel_area
     root = jnp.sqrt(rate / 4)[:, None, None, None]
@@ -153,8 +159,8 @@ def star_field(
 
         def at_place(shift):
             return instrument.optics.fields(
-                jnp.stack(at),
-                light.diameter_arcsec[0],
+                at,
+                diameter_arcsec,
                 rule.nodes_nm,
                 grid,
                 wavefront,
