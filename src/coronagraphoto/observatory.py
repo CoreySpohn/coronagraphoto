@@ -9,6 +9,7 @@ Every number that a fit may move is an array. Names, grids and bands are static.
 """
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 import equinox as eqx
@@ -41,6 +42,11 @@ def _is_none(x) -> bool:
     return x is None
 
 
+_AREA_ROOM = 0.1  # tol: physical, spiders, gaps and a soft edge between two areas
+_PIXEL_ROOM = 0.01  # tol: physical, a pixel size written with two or three digits
+_OUTSIDE_BAND = 0.01  # tol: physical, share of a filter that a rule may leave out
+
+
 def _require_type(name, value, kinds) -> None:
     """Refuse a part of another kind, in the words of the field that holds it."""
     if not isinstance(value, kinds):
@@ -55,7 +61,8 @@ class Telescope(eqx.Module):
 
     Attributes:
         area_m2: Open area of the entrance pupil, in m^2. The optics count a photon that
-            arrives on this area as one.
+            arrives on this area as one. An observatory refuses optics whose entrance
+            pupil has an open area that differs by over 10 percent.
         drift: How the wavefront moves by itself, as named modes in nm, or None for a
             telescope that holds still.
         pointing_error_mas: Where the star lands before the mask, minus where the
@@ -170,17 +177,22 @@ class Instrument(eqx.Module):
     Window of the detector       ``quantum_yield`` of the detector (its survival)
     Electrons per photon         ``quantum_yield`` of the detector
     Pixel to pixel differences   ``gather`` of the detector
+    Data lost to cosmic rays      ``cosmic_ray_survival``
     ============================ ====================================================
 
     A :class:`ZeroPoint` is a measurement of the area, the mirrors, the filter and the
     yield together. With one, neither ``area_m2`` nor ``quantum_yield`` is applied.
-    :meth:`response` is the product either way.
+    Cosmic rays are not in such a rate, so ``cosmic_ray_survival`` is applied either
+    way. :meth:`response` is the product.
 
     Attributes:
         optics: What makes an image of the sky.
         detector: Name of the detector that the light falls on. Instruments that name
             one detector take turns.
-        rule: Wavelength nodes and weights of the band. They are fixed.
+        rule: Wavelength nodes and weights of the band. A rule that says nothing about
+            their number (``BandRule.from_band`` without ``order``) gets the nodes
+            that its pixels need from the observatory, and is fixed from then on. It
+            has to cover a filter in ``gain`` whose curve ends at zero.
         gain: Fraction of the photons that mirrors and filter pass, against wavelength,
             or a measured zero point.
         pose: Where the detector sits behind the optics, or None. It is a calibration
@@ -196,6 +208,8 @@ class Instrument(eqx.Module):
             name of its own there that only this instrument lists, or its setting. An
             empty tuple says that the optics are exact. None says nothing, and then what
             depends on it refuses.
+        cosmic_ray_survival: Share of the light that is left when the data that cosmic
+            rays have hit are thrown away, between 0 and 1.
     """
 
     optics: AbstractOptics
@@ -206,6 +220,9 @@ class Instrument(eqx.Module):
     camera: AbstractCamera | None = None
     unknown: tuple[str, ...] | None = eqx.field(
         default=None, static=True, converter=optional(tuple), kw_only=True
+    )
+    cosmic_ray_survival: Array = eqx.field(
+        default=1.0, converter=as_float_leaf, kw_only=True
     )
 
     def __check_init__(self):
@@ -227,6 +244,10 @@ class Instrument(eqx.Module):
                 )
         else:
             require_range("the throughput in gain", self.gain.transmission, 0.0, 1.0)
+            _require_covered(self.rule.band, self.gain)
+        if self.cosmic_ray_survival.shape != ():
+            raise ValueError("cosmic_ray_survival must be one number")
+        require_range("cosmic_ray_survival", self.cosmic_ray_survival, 0.0, 1.0)
 
     def response(self, telescope: Telescope, detector: AbstractDetector) -> Array:
         """Return the electrons that a photon on each m^2 of the pupil gives.
@@ -242,10 +263,87 @@ class Instrument(eqx.Module):
         Returns:
             Electrons per photon/m^2 at each node of the rule, shape (Q,).
         """
+        kept = self.cosmic_ray_survival
         if isinstance(self.gain, ZeroPoint):
-            return self.gain.electrons_per_photon_m2(self.rule)
+            return kept * self.gain.electrons_per_photon_m2(self.rule)
         nodes = self.rule.nodes_nm
-        return telescope.area_m2 * self.gain(nodes) * detector.quantum_yield(nodes)
+        measured = self.gain(nodes) * detector.quantum_yield(nodes)
+        return kept * telescope.area_m2 * measured
+
+
+def _require_covered(band, gain: Transmission) -> None:
+    """Refuse a band that cuts off part of a filter.
+
+    A curve that ends at zero on both sides says where the filter is. One that does not,
+    such as that of a mirror, holds wherever it is read.
+    """
+    if not is_concrete(gain):
+        return
+    nm, passed = (np.asarray(x) for x in (gain.wavelength_nm, gain.transmission))
+    if passed[0] != 0 or passed[-1] != 0:
+        return
+    fine = np.union1d(np.linspace(nm[0], nm[-1], 2001), [band.low_nm, band.high_nm])
+    value = np.interp(fine, nm, passed)
+    middle = (fine[1:] + fine[:-1]) / 2
+    area = np.diff(fine) * (value[1:] + value[:-1]) / 2
+    outside = area[(middle < band.low_nm) | (middle > band.high_nm)].sum()
+    if outside > _OUTSIDE_BAND * area.sum():
+        raise ValueError(
+            f"the rule covers {band.low_nm:g} to {band.high_nm:g} nm, and "
+            f"{outside / area.sum():.0%} of the filter in gain is outside it"
+        )
+
+
+def _reach(instrument, detector):
+    """Give the rule of an instrument the nodes that the pixels of a detector need."""
+    if not isinstance(instrument, Instrument) or detector is None:
+        return instrument
+    optics, rule = instrument.optics, instrument.rule
+    if not isinstance(rule, BandRule) or not rule.open:
+        return instrument
+    lod_arcsec = None
+    if instrument.camera is None and optics.varies_with_wavelength:
+        lod_arcsec = optics.lod_arcsec(rule.band.center_nm)
+    if lod_arcsec is None:
+        return instrument
+    shift = 0.0, 0.0
+    if instrument.pose is not None:
+        shift = instrument.pose.shift_arcsec
+    with jax.ensure_compile_time_eval():
+        x, y = detector.cells().coordinates()
+        far = jnp.max(jnp.hypot(x - shift[0], y - shift[1]))
+    # Inside a program that moves the pixels, the far ones are marked and no more.
+    if not is_concrete(far):
+        return instrument
+    return replace(instrument, rule=rule.reaching(float(far) / lod_arcsec))
+
+
+def _require_area(name, telescope, instrument) -> None:
+    """Refuse an area of the telescope that is not that of the pupil of the optics."""
+    if isinstance(instrument.gain, ZeroPoint) or not is_concrete(telescope.area_m2):
+        return
+    open_m2 = instrument.optics.open_area_m2()
+    if open_m2 is None:
+        return
+    area = float(telescope.area_m2)
+    if abs(area / open_m2 - 1) > _AREA_ROOM:
+        raise ValueError(
+            f"the telescope has an area of {area:g} m2, and the entrance pupil of the "
+            f"optics of {name!r} is open over {open_m2:.3g} m2"
+        )
+
+
+def _require_pixels(name, camera, hardware) -> None:
+    """Refuse a spectrograph that is made for pixels of another size."""
+    wanted = getattr(camera, "pixel_um", None)
+    pitch = hardware.pixel_pitch_um
+    if wanted is None or pitch is None:
+        return
+    if any(abs(wanted / size - 1) > _PIXEL_ROOM for size in pitch):
+        raise ValueError(
+            f"the spectrograph of {name!r} is made for pixels of {wanted:g} um, and "
+            f"those of its detector are {pitch[0]:g} x {pitch[1]:g} um"
+        )
 
 
 class _Slot:
@@ -281,6 +379,14 @@ class Observatory(eqx.Module):
         default_factory=dict, converter=dict, kw_only=True
     )
 
+    def __post_init__(self):
+        """Choose the nodes of the rules that leave their number open."""
+        detectors = dict(self.detectors)
+        self.instruments = {
+            name: _reach(part, detectors.get(getattr(part, "detector", None)))
+            for name, part in dict(self.instruments).items()
+        }
+
     def __check_init__(self):
         """Refuse parts of another kind, and names or settings that lead nowhere."""
         _require_type("telescope", self.telescope, Telescope)
@@ -305,6 +411,12 @@ class Observatory(eqx.Module):
                 array = self.detectors[instrument.detector].hardware.grid
                 with jax.ensure_compile_time_eval():
                     instrument.camera.check_detector(array)
+                _require_pixels(
+                    name,
+                    instrument.camera,
+                    self.detectors[instrument.detector].hardware,
+                )
+            _require_area(name, self.telescope, instrument)
         for name, changed in self.settings.items():
             self._check_setting(name, changed)
 

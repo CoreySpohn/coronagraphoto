@@ -11,6 +11,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from coronachrome.lenslets import LensletSpectrograph
 from astropy.io import fits
 from chargedup import IntegratingDetector as Hardware
 from chargedup.integration import IntegratingDetector
@@ -54,6 +55,12 @@ class Spot(AbstractOptics):
         data = self.passed * jnp.exp(-square / (2 * width**2)) / (2 * np.pi * width**2)
         # A Gaussian has no edge in frequency; at this one it is down by 1e-15.
         return Image(data, 0, grid, (), "density", 8.3 / (2 * np.pi * width))
+
+
+class Sized(Spot):
+    """A spot of a telescope of 6 m, whose lambda/D therefore is known."""
+
+    diameter_m: float = eqx.field(static=True, default=6.0)
 
 
 def sensor(**changes):
@@ -115,9 +122,13 @@ class Target(eqx.Module):
 
     flux: jax.Array = eqx.field(converter=jnp.asarray, default=1e3)
     epoch: Epoch = eqx.field(static=True, default=Epoch())
+    disk: None = None
+    local_zodi: None = None
+    dust_free: bool = eqx.field(static=True, default=True)
 
 
-SKY = {"star": Target(), "reference": Target(2e3)}
+DATED = Epoch(2460000.5, scale="tdb")
+SKY = {"star": Target(epoch=DATED), "reference": Target(2e3, epoch=DATED)}
 
 
 def exposure(identity="a", **changes):
@@ -433,7 +444,7 @@ def test_a_schedule_refuses_what_the_observatory_cannot_do(observatory):
     ):
         with pytest.raises(ValueError, match=words):
             check_exposures(SKY, observatory, exposures)
-    other = {**SKY, "reference": Target(epoch=Epoch(2460000.5))}
+    other = {**SKY, "reference": Target(epoch=Epoch(2460001.5, scale="tdb"))}
     pair = [exposure(), exposure("r", target="reference", instrument="side")]
     check_exposures(SKY, observatory, pair)
     with pytest.raises(ValueError, match="different epochs"):
@@ -602,3 +613,84 @@ def test_new_names_and_values_do_not_compile_again(observatory):
     mapped = jax.vmap(rate)(stacked)
     np.testing.assert_allclose(mapped, list(size.values()), rtol=1e-14)
     assert len(traces) == 1
+
+
+@pytest.mark.parametrize(
+    ("scene", "changes", "why"),
+    [
+        (Target(dust_free=False), {}, "has no disk and no local zodi"),
+        (Target(), {"start": "2024-01-01T00:00:00Z"}, "has none to count from"),
+        (Target(), {"slew_kick_nm": Gaussian(["tip"], [1.0], [[1.0]])}, "no drift"),
+    ],
+)
+def test_what_was_left_out_is_refused(observatory, scene, changes, why):
+    """Fails if missing dust, a missing date or a missing drift gives an answer."""
+    still = Observatory(Telescope(20.0), observatory.detectors, {"blue": camera()})
+    with pytest.raises(ValueError, match=why):
+        prepare({"star": scene}, still, exposure(**changes))
+
+
+def test_two_statements_of_one_fact_have_to_agree():
+    """Fails if a filter or an area that another part contradicts is taken."""
+    wide = Transmission([490.0, 500.0, 520.0, 530.0], [0.0, 0.5, 0.5, 0.0])
+    with pytest.raises(ValueError, match="of the filter in gain is outside"):
+        camera(gain=wide)
+    camera(gain=wide, rule=BandRule.from_band(Band(490.0, 530.0)))
+
+
+def test_a_spectrograph_is_made_for_the_pixels_of_its_detector():
+    """Fails if two sizes of one pixel are taken."""
+    lenses = LensletSpectrograph(
+        Band(540.0, 560.0),
+        5,
+        0.08,
+        400.0,
+        0.3,
+        jnp.array([2000.0, 0.0]),
+        550.0,
+        8.0,
+        10.0,
+        samples=8,
+    )
+    band = Band(540.0, 560.0)
+    part = camera(
+        camera=lenses,
+        rule=lenses.rule(band),
+        gain=Transmission([540.0, 560.0], [0.5, 0.5]),
+    )
+    chip = sensor(
+        pixel_scale_arcsec=lenses.pixel_arcsec,
+        shape=(301, 301),
+        pixel_pitch_um=(20.0, 20.0),
+    )
+    with pytest.raises(ValueError, match="made for pixels of 10 um"):
+        Observatory(Telescope(20.0), {"chip": chip}, {"blue": part})
+
+
+def test_cosmic_rays_are_lost_beside_a_measured_rate_too():
+    """Fails if a zero point drops the loss to cosmic rays, or it is applied twice."""
+    flat = Transmission([500.0, 520.0], [7.0, 7.0])
+    for gain in (camera().gain, ZeroPoint(1e8, flat, None)):
+        whole = camera(gain=gain).response(Telescope(20.0), sensor())
+        kept = camera(gain=gain, cosmic_ray_survival=0.75)
+        np.testing.assert_allclose(
+            kept.response(Telescope(20.0), sensor()), 0.75 * whole, rtol=1e-12
+        )
+
+
+@pytest.mark.parametrize(("order", "marked"), [(None, False), (2, True)])
+def test_the_rule_reaches_the_pixels_or_they_are_marked(order, marked):
+    """Fails if pixels beyond what the nodes hold carry no mark, or get no nodes."""
+    wide = Band(480.0, 620.0)
+    rule = BandRule.from_band(wide, order=order)
+    gain = Transmission([480.0, 620.0], [0.5, 0.5])
+    part = camera(optics=Sized(jnp.asarray(0.6)), rule=rule, gain=gain)
+    made = Observatory(Telescope(20.0), {"chip": sensor()}, {"blue": part})
+    rule = made.instruments["blue"].rule
+    ready = prepare({"star": Target()}, made, exposure())
+    cells = ready.detector.charge_grid
+    x, y = cells.coordinates()
+    lod = made.instruments["blue"].optics.lod_arcsec(wide.center_nm)
+    far = np.hypot(x, y) > rule.held_lod() * lod
+    assert far.any() == marked
+    assert (rule.nodes_nm.size > 4) != marked

@@ -113,7 +113,7 @@ def star_field(
     ``StarField.linearize`` takes it. The function takes coefficients ``(M,)`` in nm and
     returns ``(C, ny, nx)`` in roots of electrons per second: the sum of the squares,
     times the live time of the exposure, is the charge that
-    :func:`~coronagraphoto.observation.collect` gives the star.
+    :func:`~coronagraphoto.observation.collect` gives the star for that wavefront.
 
     **The coefficients are the whole of a mode**, as ``StarField.at`` takes them: what
     the exposure commands in a mode of ``names`` is not added to them. Other modes of

@@ -10,11 +10,12 @@
 
 Not in the answers: planet light lost to the subtraction, slews, dark-hole digging and
 thermal light. A "dQE" of 0.75 from a yield code already holds both cosmic rays
-(``survival_fraction``) and a counting detector's threshold.
+(``cosmic_ray_survival`` of the instrument) and a counting detector's threshold.
 """
 
 import math
 from dataclasses import replace
+from typing import Any
 
 import equinox as eqx
 import jax
@@ -40,8 +41,8 @@ from optixstuff.light import BandRule, Pose, Wavefront
 from skyscapes.disk import AYOExozodi
 from skyscapes.light import background, sources
 
-from coronagraphoto.exposure import PreparedExposure
-from coronagraphoto.observation import COMPONENTS, collect
+from coronagraphoto.exposure import PreparedExposure, _refuse_if
+from coronagraphoto.observation import COMPONENTS, _wavefront, collect
 
 __all__ = [
     "BACKGROUND",
@@ -56,6 +57,8 @@ BACKGROUND = (*COMPONENTS, "dark")
 """The order of the parts of a background."""
 
 _MOST_MOVED = 0.5  # tol: physical, path in radii that loses 1 percent of the light
+_DIAMETER_ROOM = 0.05  # tol: physical, two ways to measure the diameter of one pupil
+_SAME = 1e-6  # tol: algorithm, roundoff between two computations of one value
 
 
 class Subtraction(eqx.Module):
@@ -87,14 +90,15 @@ class Subtraction(eqx.Module):
             the starlight changes for another reason than the wavefront, near the mask
             above all. A contrast that stays is
             ``contrast * (here.response[0] @ star_flux) / here.background[0, 0]``.
-        disk_residual: The same for the light of the disk.
+        disk_residual: The same for the light of the disk. No default: 0 says that a
+            disk is taken away without any error.
         rolls: Equal rolls of this star in the visit, 1 for none.
         reference_share: Share of the visit on a reference star, below 1.
         basis: Where the numbers come from, for a person to read.
     """
 
     star_residual: Array = eqx.field(converter=as_float_leaf, kw_only=True)
-    disk_residual: Array = eqx.field(converter=as_float_leaf, kw_only=True, default=0.0)
+    disk_residual: Array = eqx.field(converter=as_float_leaf, kw_only=True)
     rolls: int = eqx.field(static=True, kw_only=True)
     reference_share: Array = eqx.field(converter=as_float_leaf, kw_only=True)
     basis: str = eqx.field(static=True, kw_only=True)
@@ -185,7 +189,8 @@ class Counts(eqx.Module):
 
         The inverse of :meth:`snr`: time that collects light, of which the star gets
         ``1 - reference_share``. It is infinite if no time does, see :meth:`reason`, and
-        NaN if the sum is unknown or ``snr`` is not above 0.
+        NaN if the sum is unknown or ``snr`` is not above 0. Where it is infinite
+        its slope is zero, so an optimizer starts from :meth:`snr` at a fixed time.
         """
         signal, noise, lasting = self._rates(flux)
         room = signal**2 - snr**2 * lasting
@@ -226,6 +231,8 @@ class Background(eqx.Module):
         light: Electrons in the pixels by ``BACKGROUND``, shape (5, y, x).
         local_sky: Photons/s/m^2/nm/sr of the local sky at the nodes, shape (Q,).
         round_dust: Whether the dust is known to look the same at every roll.
+        made_of: Optics, wavefront, pixels and pose of the image, which a table of
+            the planet's light has to share.
     """
 
     parts: Array
@@ -246,6 +253,7 @@ class Background(eqx.Module):
     light_words: Array
     local_sky: Array
     plan: FramePlan
+    made_of: Any
     round_dust: bool = eqx.field(static=True)
 
     def revisit(self, roll_deg: ArrayLike, local_sky: ArrayLike) -> "Background":
@@ -313,9 +321,10 @@ class Background(eqx.Module):
         faint: at ``x`` electrons its counts are about ``x / 3`` too many.
 
         Args:
-            table: From :func:`reduce_to_apertures` for the same optics, pixels and
-                mirror command. **Nothing notices a table of others,** apart from its
-                wavelengths.
+            table: From :func:`reduce_to_apertures` for the same optics, pixels, pose,
+                drift and mirror command. A table of others is refused. One that was
+                built by hand, without ``made_of``, is checked for its wavelengths
+                only.
             offset_arcsec: Place of the planet east and north of the star, shape (2,).
             subtraction: No default: it would promise that every planet can be seen.
 
@@ -330,7 +339,16 @@ class Background(eqx.Module):
         """
         if not np.array_equal(table.nodes_nm, self.rule.nodes_nm):
             raise ValueError("the table holds for other wavelengths than the exposure")
-        x, y = self.pointing.detector_offsets_arcsec(*as_float_leaf(offset_arcsec), -1)
+        offset_arcsec = as_float_leaf(offset_arcsec)
+        if table.made_of is not None:
+            offset_arcsec = _refuse_if(
+                _differs(table.made_of, self.made_of),
+                offset_arcsec,
+                "the table was made with other optics, pixels, pose, drift or command "
+                "than this background: make it with reduce_to_apertures from an "
+                "exposure with the same instrument and settings",
+            )
+        x, y = self.pointing.detector_offsets_arcsec(*offset_arcsec, -1)
         place = jnp.stack((x, y))
         throughput, status = table.at(place)
         throughput = throughput.reshape(2, -1)
@@ -434,6 +452,7 @@ def _collect_background(ready, planet, wavefront, time_bins) -> Background:
         light_words=words,
         local_sky=background(scene, rule, middle),
         plan=plan,
+        made_of=_made_of(ready, wavefront),
         round_dust=scene.disk is None or isinstance(scene.disk, AYOExozodi),
     )
 
@@ -473,12 +492,14 @@ def reduce_to_apertures(
     ready: PreparedExposure,
     aperture: Circular | IdealCircle,
     offsets: PixelGrid,
+    wavefront: Wavefront | None = None,
     *,
     batch_size: int = 16,
 ) -> ApertureTable:
     """Work out what an aperture collects from a planet, at a lattice of places.
 
-    The table holds this exposure's optics settings, mirror command and pixels.
+    The table holds this exposure's optics settings, drift, mirror command, pose and
+    pixels.
 
     Args:
         ready: An exposure as numbers, for its hardware.
@@ -487,13 +508,18 @@ def reduce_to_apertures(
             defines lambda/D. Its outer ring only serves the interpolation, its best
             place defines what is hidden, and
             :meth:`~optixstuff.aperture_table.ApertureTable.at` says how fine it is.
+            The diameter of its frame has to be that of the optics, or smaller for an
+            inscribed one.
+        wavefront: As for :func:`~coronagraphoto.observation.collect`.
         batch_size: Places worked out at a time. More take more memory.
     """
     if ready.instrument.camera is not None:
         raise ValueError("a circle on the frame of a spectrograph is no aperture")
     instrument, detector, frame = ready.instrument, ready.detector, offsets.frame
+    _require_diameter(instrument.optics, frame)
     nodes_nm, grid = instrument.rule.nodes_nm, detector.cells()
-    rest = jnp.asarray(nodes_nm), grid, ready.command, instrument.pose
+    added = _wavefront(ready, wavefront)
+    rest = jnp.asarray(nodes_nm), grid, added, instrument.pose
     ideal = isinstance(aperture, IdealCircle)
     shift = 0.0 if instrument.pose is None else instrument.pose.shift_arcsec
 
@@ -513,7 +539,56 @@ def reduce_to_apertures(
     throughput, status = jax.lax.map(at_place, places, batch_size=batch_size)
     throughput = throughput.reshape(*offsets.shape, *throughput.shape[1:])
     throughput, status = jnp.moveaxis(throughput, 2, 0), status.reshape(offsets.shape)
-    return ApertureTable(offsets, nodes_nm, throughput, status, aperture)
+    made_of = _made_of(ready, wavefront)
+    return ApertureTable(offsets, nodes_nm, throughput, status, aperture, made_of)
+
+
+def _made_of(ready, wavefront) -> tuple:
+    """Return all that the light of a source at a place depends on.
+
+    A wavefront stands as its mean and its covariance: a scatter has many roots.
+    """
+    detector, instrument = ready.detector, ready.instrument
+    added = _wavefront(ready, wavefront)
+    if added is not None and added.names:
+        spread = added.spread_nm
+        covariance = None if spread is None else spread @ spread.T
+        added = added.names, added.mean_nm, covariance
+    else:
+        added = None
+    grid = detector.charge_grid
+    center = tuple(n // 2 for n in grid.shape)
+    pixels = grid, detector.charge_weights(jnp.ones((1, 1)), center)
+    return instrument.optics, added, pixels, instrument.pose
+
+
+def _differs(one, other):
+    """Say whether two trees differ: a bool, or an array inside a program."""
+    a, first = jax.tree.flatten(one)
+    b, second = jax.tree.flatten(other)
+    if first != second or any(jnp.shape(x) != jnp.shape(y) for x, y in zip(a, b, strict=True)):
+        return True
+    differs = False
+    for x, y in zip(a, b, strict=True):
+        if x is not y:
+            close = jnp.isclose(x, y, rtol=_SAME, atol=0, equal_nan=True)
+            differs = differs | ~jnp.all(close)
+    return differs
+
+
+def _require_diameter(optics, frame) -> None:
+    """Refuse a lattice whose lambda/D is not that of the optics."""
+    nm = frame.reference_wavelength_nm
+    own = optics.lod_arcsec(nm)
+    if own is None:
+        return
+    ratio = float(frame.lod_to_arcsec(nm)) / own
+    larger = ratio > 1 + _DIAMETER_ROOM and frame.diameter_convention != "inscribed"
+    if larger or ratio < 1 - _DIAMETER_ROOM:
+        raise ValueError(
+            f"the frame of the lattice has a lambda/D of {ratio:.3g} times that of "
+            "the optics: give it the diameter of this telescope"
+        )
 
 
 def _weigh_pixels(aperture, frame, detector, center_arcsec):

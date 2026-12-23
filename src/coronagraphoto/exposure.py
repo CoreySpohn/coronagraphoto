@@ -18,6 +18,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from chargedup.integration import AbstractDetector
+from hwoutils.constants import MJD_ZERO_JD
 from hwoutils.epoch import Epoch, as_time, read_date, seconds_between
 from hwoutils.leaves import (
     as_float_leaf,
@@ -32,7 +33,7 @@ from hwoutils.status import NONFINITE, as_status
 from jaxtyping import Array, ArrayLike
 from optixstuff import FramePlan, Pointing
 from optixstuff.light import Wavefront
-from priorities import Gaussian
+from priorities import Gaussian, Process
 
 from coronagraphoto.observatory import (
     Instrument,
@@ -192,6 +193,45 @@ class PreparedExposure(eqx.Module):
     slew_kick_nm: Gaussian | None
     noise: Callable | None
 
+    def predicted_wavefront(self) -> Wavefront | None:
+        """Return what the drift of the telescope is expected to add in this exposure.
+
+        It is the mean and the scatter over the exposure of a drift that nothing is
+        known about, after the kick of the slew if there was one. Without a kick they
+        are those of the drift at any instant, whatever the length. None for a
+        telescope without a drift.
+        """
+        drift = self.telescope.drift
+        if drift is None or not drift.names:
+            return None
+        belief = drift.stationary()
+        if self.slew_kick_nm is None:
+            return Wavefront(belief.names, belief.mean, belief.root)
+        belief = drift.kick(belief, self.slew_kick_nm)
+        length_s = self.stop_s - self.start_s
+        ahead = drift.advance(belief, 0.0, length_s, "window")
+        here = ahead.select([f"window:{name}" for name in drift.names])
+        here = Gaussian(drift.names, here.mean, here.root)
+        return _over_window(drift, here, belief, length_s)
+
+
+def _over_window(drift: Process, mean: Gaussian, first: Gaussian, length_s):
+    """Return the wavefront of a window, as an optic takes it.
+
+    Args:
+        drift: The drift.
+        mean: What is believed about the mean of each mode over the window.
+        first: What is believed about the modes when the window opens.
+        length_s: Length of the window.
+
+    Returns:
+        The mean, and the scatter within the window together with that of its mean.
+    """
+    # An optic pays for each column of a root.
+    root = jnp.hstack((mean.root, drift.spread(first, length_s)))
+    root = Gaussian(drift.names, mean.mean, root).select(drift.names).root
+    return Wavefront(drift.names, mean.mean, root)
+
 
 def prepare(
     sky: Mapping[str, Any], observatory: Observatory, exposure: Exposure
@@ -214,7 +254,10 @@ def prepare(
         The exposure as numbers.
 
     Raises:
-        ValueError: If the target is not in the sky, or for a reason of
+        ValueError: If the target is not in the sky, if its scene has no disk or no
+            local zodi and does not say ``dust_free``, if the start is a date and the
+            scene has none to count from, if the exposure has a slew and the telescope
+            no drift that it could kick, or for a reason of
             :meth:`Observatory.configured`.
     """
     if exposure.target not in sky:
@@ -224,8 +267,21 @@ def prepare(
         )
     scene = sky[exposure.target]
     telescope, detector, instrument = observatory.configured(exposure)
+    _require_dust(scene, exposure.target)
+    if exposure.slew_kick_nm is not None and telescope.drift is None:
+        raise ValueError(
+            f"the exposure {exposure.identity!r} follows a slew, and the telescope has "
+            "no drift that a slew could kick"
+        )
     start = exposure.start_s
     if start is None:
+        # Days from the scene's epoch to 1858: positive for an epoch before that.
+        if float(scene.epoch.days(jd=MJD_ZERO_JD)) > 0:
+            raise ValueError(
+                f"the exposure {exposure.identity!r} starts at a date, and the scene "
+                f"of {exposure.target!r} has none to count from. Give the scene an "
+                "epoch, or the exposure a start_s"
+            )
         start = as_float_leaf(seconds_between(scene.epoch, exposure.start))
     clock = detector.hardware
     span = exposure.plan.collection_span_s(
@@ -247,6 +303,18 @@ def prepare(
         exposure.slew_kick_nm,
         exposure.noise,
     )
+
+
+def _require_dust(scene, target) -> None:
+    """Refuse a scene that leaves dust out without saying that it means to."""
+    parts = ("disk", scene.disk), ("local zodi", scene.local_zodi)
+    missing = [name for name, part in parts if part is None]
+    if missing and not scene.dust_free:
+        raise ValueError(
+            f"the scene of {target!r} has no {' and no '.join(missing)}. Dust is most "
+            "of the background of a small planet: give it, or make the scene with "
+            "dust_free=True to say that none is meant"
+        )
 
 
 def check_exposures(

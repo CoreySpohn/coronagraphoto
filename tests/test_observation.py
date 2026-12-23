@@ -114,6 +114,7 @@ def system(axes=(1.0,), valid=None, dust=False):
         M0_rad=0.0,
         valid=valid,
         disk=GradientDisk(jnp.array(1.0), jnp.array(0.0)) if dust else None,
+        dust_free=True,
         local_zodi=PrecomputedZodi(
             [3200, 3400], jnp.full(2, 5 / arcsec2rad**2), held="linear"
         )

@@ -481,7 +481,7 @@ def make_system(
         M0_rad=xp.zeros(1),
         epoch_d=epoch_d,
         disk=disk,
-        **scene_kwargs,
+        **{"dust_free": True, **scene_kwargs},
     )
 
 

@@ -53,6 +53,7 @@ def system(star=3e4, contrast=2e-5):
         W_rad=0.0,
         w_rad=0.0,
         M0_rad=0.0,
+        dust_free=True,
     )
 
 

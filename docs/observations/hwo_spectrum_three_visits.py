@@ -41,6 +41,7 @@ sky = {
         W_rad=0.0,
         w_rad=0.0,
         M0_rad=0.0,
+        dust_free=True,  # the planet's own spectrum: no exozodi and no local zodi
     )
 }
 
