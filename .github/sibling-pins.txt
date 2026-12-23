@@ -1,12 +1,12 @@
 # Unreleased sibling libraries, applied as uv overrides in the same resolve.
 # Each pins the sibling's release head; delete a pin once PyPI carries that version.
 hwoutils @ git+https://github.com/CoreySpohn/hwoutils@20da6d99ed0e698b1da626392c7fa1cc5dd145b5
-orbix @ git+https://github.com/CoreySpohn/orbix@665c046e3f9939c85fd39d9e95ff7441f8ce34dc
-optixstuff @ git+https://github.com/CoreySpohn/optixstuff@a4941b3a80f16eb6b2745606ab6edc19024903c7
-yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@905c702efe2362eaddafe5d9f13c0d324c711fe5
-skyscapes @ git+https://github.com/CoreySpohn/skyscapes@307e1860e0c65910d6bee59a5b0f0aa7fce4ae7b
-jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@3f324c482a67d7b1bc18344d517fe3f9ed756e0c
-physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@2bc77bd00795064d0341ec099d5e26bc042cb3d7
-chargedup @ git+https://github.com/CoreySpohn/chargedup@d29fd48cbcd6eac23847b7f85d3a7e3d704c541f
-sinchole @ git+https://github.com/CoreySpohn/sinchole@bb21f012f20d553eeab6027b03b60cb361e85e87
-priorities @ git+https://github.com/CoreySpohn/priorities@5659160a2cd6838a3e03b1e5a7c2d0c492fa7148
+orbix @ git+https://github.com/CoreySpohn/orbix@65e3405719b3452fdf5366d889c61da6781fd27d
+optixstuff @ git+https://github.com/CoreySpohn/optixstuff@62523e99847220b22857e442804b4b22f868088e
+yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@fbbe4f47ca820d0d81420da288b6372f5269acef
+skyscapes @ git+https://github.com/CoreySpohn/skyscapes@77c3fcacf8643c3fbc8346e7f440641a57aeb384
+jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@47bebe3a522aa81ec9504eba2342a10541a3a36a
+physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@b806294886fb53bd034f640a0023b9ab2ec2defb
+chargedup @ git+https://github.com/CoreySpohn/chargedup@d20204a2998a27a39f9345a701b6dc7616942914
+sinchole @ git+https://github.com/CoreySpohn/sinchole@f9ec5d06f73b5c589e000d449a6bec2b9b251fef
+priorities @ git+https://github.com/CoreySpohn/priorities@8cf32130777d65796da63db263e0c9531476418e

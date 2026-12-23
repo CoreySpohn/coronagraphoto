@@ -236,6 +236,9 @@ def test_calls_that_make_no_sense_are_refused():
     imaginary = eqx.tree_at(lambda s: s["a"].star.flux_scale, SKY, jnp.array(1j))
     with pytest.raises(TypeError, match="real numbers"):
         settled(imaginary, observatory, [star])
+    none = eqx.tree_at(lambda s: s["a"].star.flux_scale, SKY, jnp.zeros(0))
+    with pytest.raises(ValueError, match="without entries"):
+        settled(none, observatory, [star])
     width = Shared("width", lambda _, o: o.telescope.drift.sigma, 1.0)
     refused("free value", state=settled(SKY, observatory, [width]))
     early = (FOUR[0], visit("two", 900.0, 110))
