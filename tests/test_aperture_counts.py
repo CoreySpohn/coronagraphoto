@@ -86,6 +86,8 @@ PERFECT = Subtraction(
     basis="nothing is left, to test the photon noise",
 )
 FLUX = jnp.array([3e-3, 2e-3])
+EVEN_ZODI = 0.83
+"""Photons/s/m^2/nm/arcsec^2 of one zodi at 0.7 AU, from a star of 3e6 at 10 pc."""
 
 
 class Spot(AbstractOptics):
@@ -103,8 +105,11 @@ class Spot(AbstractOptics):
     sigma_lod: float = 0.4
 
     def lattice(self, grid):
-        """Few points for extended light, because each one is an image."""
-        points = PixelGrid.regular((21, 21), 0.8 * LOD, "arcsec")
+        """Few points for extended light, because each one is an image.
+
+        They end past the samples of the largest detector here by the core of an image.
+        """
+        points = PixelGrid.regular((25, 25), 0.8 * LOD, "arcsec")
         return Lattice(points, 0.5 / LOD, half=None)
 
     def columns(
@@ -130,9 +135,19 @@ class Spot(AbstractOptics):
 
 
 def scene(
-    axes_AU=(0.36, 0.55), diameter_lod=0.13, valid=None, dust=3.0, star=3e6, **where
+    axes_AU=(0.36, 0.55),
+    diameter_lod=0.13,
+    valid=None,
+    dust=3.0,
+    star=3e6,
+    falling=False,
+    **where,
 ):
-    """Planets on tilted circles about a star at 10 pc, dust and local sky."""
+    """Planets on tilted circles about a star at 10 pc, dust and local sky.
+
+    The dust is as bright everywhere as so many zodis are at 0.7 AU, because the points
+    of the spot are too few for more. With ``falling`` it falls from the star outward.
+    """
     count, span = len(axes_AU), [450.0, 600.0]
     model = GridPhysicalModel(
         jnp.linspace(*span, 4),
@@ -153,7 +168,9 @@ def scene(
         w_rad=0.0,
         M0_rad=5.2,
         valid=valid,
-        disk=AYOExozodi(dust, inner_radius_AU=0.1),
+        disk=AYOExozodi(dust, inner_radius_AU=0.1)
+        if falling
+        else GaussianDust(EVEN_ZODI * jnp.asarray(dust), 1e3),
         dust_free=True,
         **{
             "local_zodi": PrecomputedZodi(
@@ -777,8 +794,8 @@ def test_a_planet_that_is_not_seen_says_why():
 @pytest.mark.medium(reason="a wide table of an ideal circle behind a high-order mask")
 def test_a_planet_behind_the_mask_is_hidden():
     """Fails if a bright star near the mask turns a hidden planet into a faint one."""
-    sky = scene(valid=jnp.zeros(2, bool), diameter_lod=0.1)
-    optics = ToyCoronagraph(BAND, 6.5, 12 * LOD, stop=0.75, order=48)
+    sky = scene(valid=jnp.zeros(2, bool), diameter_lod=0.1, falling=True)
+    optics = ToyCoronagraph(BAND, 6.5, 12 * LOD, stop=0.75, order=74)
     ready = ready_for(camera(optics), sky)
     wide = PixelGrid.regular((15, 15), 0.5 * LOD, "arcsec", frame=FRAME)
     table = reduce_to_apertures(ready, IdealCircle(0.7), wide)
@@ -878,7 +895,7 @@ def test_an_earth_twin_by_hand():
         diameter_m: None = None
 
         def lattice(self, grid):
-            points = PixelGrid.regular((61, 61), 0.004, "arcsec")
+            points = PixelGrid.regular((75, 75), 0.004, "arcsec")
             return Lattice(points, 100.0, half=None)
 
         def columns(self, offset, diameter, nodes, grid, wavefront=None, pose=None):
@@ -962,6 +979,7 @@ def test_one_image_serves_other_dates_and_rolls(kind):
     toy = ToyCoronagraph(BAND, 6.5, 12 * LOD, stop=0.75, order=36)
     cam = camera(toy, CHIPS[kind]())
     sky = scene(
+        falling=True,
         diameter_lod=0.1,
         valid=jnp.zeros(2, bool),
         local_zodi=LeinertZodi(),
@@ -1009,7 +1027,7 @@ def test_one_image_serves_other_dates_and_rolls(kind):
 
 def test_a_survey_maps_the_dates_of_one_image():
     """Fails if a date needs a program of its own, or if mapping changes a number."""
-    sky = scene(valid=jnp.zeros(2, bool))
+    sky = scene(valid=jnp.zeros(2, bool), falling=True)  # one image needs round dust
     ready = ready_for(sky=sky)
     around = collect_background(ready)
     table = reduce_to_apertures(ready, CIRCLE, lattice())
