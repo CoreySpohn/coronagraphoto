@@ -304,7 +304,7 @@ def test_coupled_window():
     obs = eqx.tree_at(lambda o: o.detectors["array"], obs, chip)
     image, collected = expected({"a": system()}, obs, visit())
     charge = collected.charge
-    assert charge.data.shape == (4, 5, 5) and image.data.shape == (3, 3)
+    assert charge.data.shape == (5, 5, 5) and image.data.shape == (3, 3)
     total = 0.08065008 + 0.2016252 + 0.26
     np.testing.assert_allclose(charge.data[1], 0.2016252, rtol=float(ulps(128, 1.0)))
     np.testing.assert_allclose(image.data, total + 7, rtol=float(ulps(128, 1.0)))
@@ -432,7 +432,7 @@ def test_a_law_reads_the_charge_of_mapped_exposures():
 
     def moments(ready, drift_nm):
         drift = Wavefront(("defocus", "tip"), drift_nm)
-        total = collect(ready, drift).charge.weigh("component", jnp.ones(4))
+        total = collect(ready, drift).charge.weigh("component", jnp.ones(5))
         variance = ready.detector.variance(total.data, ready.plan)
         return jnp.stack((read(ready, total).data, variance))
 

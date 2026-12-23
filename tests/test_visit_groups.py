@@ -171,7 +171,7 @@ def dense(observatory, exposures, images):
         )
         ready = prepare(sky, o, exposure)
         light = collect(ready, Wavefront(MODES, nm, spread))
-        charge = light.charge.weigh("component", jnp.ones(4))
+        charge = light.charge.weigh("component", jnp.ones(5))
         return read(ready, charge).data, (charge.data, light.starlight_e)
 
     mean, rows, noise, light = [], [], [], []
