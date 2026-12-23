@@ -49,6 +49,8 @@ LONGEST_PATH = 1.0  # tol: physical, path in units of the resolution
 units of the shortest wavelength over the diameter, above which the light carries
 ``BLUR_LEFT_OUT``."""
 
+_NEGATIVE = 1e-3  # tol: physical, share of a star's light left out of its field
+
 _SIDES = -(12**-0.5), 12**-0.5
 """Light that is even along a path has the mean and the spread of two places: the
 middle, plus and minus the path over the root of twelve."""
@@ -96,11 +98,41 @@ def _sum(function, inputs):
     return jax.lax.scan(step, zero, inputs)[0]
 
 
-def _glow(surfaces, nodes_nm):
+def _glow(surfaces, passband):
     """Return the radiance of warm surfaces together, or None without any."""
     if not surfaces:
         return None
-    return sum(one.photon_radiance(nodes_nm) for one in surfaces.values())
+
+    def radiance(wavelength_nm):
+        return sum(one.photon_radiance(wavelength_nm) for one in surfaces.values())
+
+    return passband.moments(radiance)
+
+
+def positive_light(light: Array) -> Array:
+    """Return the light of a star at the nodes for a field, which is the root of it.
+
+    The light of whole spectra can be negative at a node, and only an image adds that
+    up. Where a fit has moved a filter it happens at nodes with next to no light, and
+    those count as dark. A star with much of its light in one line is refused.
+
+    Args:
+        light: Light of the star at each node, with the weight of the node in it.
+
+    Raises:
+        RuntimeError: If over 0.1 percent of the light is negative.
+    """
+    whole = jnp.sum(light)
+    light = eqx.error_if(
+        light,
+        -jnp.sum(jnp.minimum(light, 0.0)) > _NEGATIVE * whole,
+        "a line holds so much of the light of this star that its image is no sum of "
+        "positive images at the nodes, and its field has no root: give the rule of the "
+        "instrument another number of nodes, make the observatory anew if its filter "
+        "has moved, or take an image",
+    )
+    # A root has no finite slope at zero.
+    return jnp.maximum(light, 1e-12 * whole)
 
 
 def _wavefront(ready, wavefront):
@@ -275,10 +307,10 @@ def collect(
     few = rule if nodes is None else optics.coarse(rule, nodes)
     grid = detector.cells() if camera is None else camera.cells()
     rest = grid, wavefront, instrument.pose
-    response = instrument.response(ready.telescope, detector)
+    response, passband = instrument.response(ready.telescope, detector), ready.passband
     turn_rad = _turn_rad(ready.pointing, time_bins)
-    ahead = _glow(ready.telescope.warm_surfaces, rule.nodes_nm)
-    behind = _glow(instrument.warm_surfaces, rule.nodes_nm)
+    ahead = _glow(ready.telescope.warm_surfaces, passband)
+    behind = _glow(instrument.warm_surfaces, passband)
 
     def electrons(flux):
         # The sky and the losses are cheap and stay on the full rule. Only the optics
@@ -301,7 +333,7 @@ def collect(
             ready.start_s + (i + part) / time_bins * (ready.stop_s - ready.start_s)
             for part in (0, 0.5, 1)
         )
-        sky = sources(scene, rule, start, stop)
+        sky = sources(scene, passband, start, stop)
         moved = sky.ends_arcsec[:, 1] - sky.ends_arcsec[:, 0]
         path = jnp.hypot(*moved.T) + jnp.hypot(*sky.offset_arcsec.T) * turn_rad
         path = ready.magnified(path)
@@ -313,7 +345,9 @@ def collect(
             lattice = optics.lattice(grid)
             seen = views[:1] if ready.pointing.roll_stop_deg is None else views
             flux = [
-                lattice_flux(scene, rule, middle, lattice, view, ready.magnification)
+                lattice_flux(
+                    scene, passband, middle, lattice, view, ready.magnification
+                )
                 for view in seen
             ]
             flux = sum(flux) / len(flux)
@@ -332,7 +366,7 @@ def collect(
         # Light per solid angle: the drawing holds that of s^-2 as much sky.
         per_angle = ready.magnified(1.0) ** 2
         if scene.local_zodi is not None:
-            even = electrons(background(scene, rule, middle)) / per_angle
+            even = electrons(background(scene, passband, middle)) / per_angle
 
         def through_optics(nodes_nm, counts, dust, even, ahead, behind):
             """Return the image of each component, summed over some of the nodes."""
@@ -387,7 +421,7 @@ def collect(
     light, missing_e, starlight_e = _sum(in_bin, jnp.arange(time_bins))
     charge = detector.gather(light)
     # The star keeps its place on the detector while the roll turns about it.
-    star = sources(scene, rule, ready.start_s, ready.stop_s).offset_arcsec[0]
+    star = sources(scene, passband, ready.start_s, ready.stop_s).offset_arcsec[0]
     star = ready.pointing.at(0.5).detector_offsets_arcsec(*star, parity=-1)
     star = ready.magnified(jnp.stack(star))
     charge = _mark_beyond(ready, charge, star)
@@ -501,8 +535,8 @@ def source_response(
     ready = prepare(sky, observatory, exposure)
     if not ready.detector.gaussian_reads:
         raise ValueError("the record of this detector is not linear in the light")
-    rule, scene = ready.instrument.rule, ready.scene
-    seen = sources(scene, rule, ready.start_s, ready.stop_s)
+    passband, scene = ready.passband, ready.scene
+    seen = sources(scene, passband, ready.start_s, ready.stop_s)
     if planet is None:
         offset, moved = jnp.asarray(offset_arcsec), None
         held = jnp.zeros_like(seen.flux[0])
@@ -534,7 +568,7 @@ def source_response(
     names = [f"{exposure.target}.{COMPONENTS[i]}" for i in at]
     return SourceResponse(
         image,
-        rule,
+        passband,
         jnp.stack([ready.start_s, ready.stop_s]),
         exposure.identity,
         exposure.target,

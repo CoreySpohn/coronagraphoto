@@ -109,7 +109,7 @@ def hole(unknown=HOLE, sigma_nm=0.3, star=2e3, planet=1e-4, **parts):
         optic_with(round_stop(0.38)),
         "array",
         BandRule.from_band(BAND, order=1),
-        Transmission([3300, 3310], [0.5, 0.5]),
+        Transmission([3300, 3303, 3306, 3310], [0.2, 0.9, 0.3, 0.6]),
         unknown=known,
     )
     return {"a": system(star, planet)}, Observatory(

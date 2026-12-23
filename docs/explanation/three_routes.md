@@ -204,7 +204,7 @@ ideal = read_table(IdealCircle(radius_lod))
 per_flux = around.per_flux  # electrons per unit flux with nothing lost
 def fluxes(one):
     """Flux of the star and the planet at the wavelengths of an exposure."""
-    return light.sources(one.scene, one.instrument.rule, one.start_s, one.stop_s).flux
+    return light.sources(one.scene, one.passband, one.start_s, one.stop_s).flux
 
 
 star_flux = fluxes(ready)[0]

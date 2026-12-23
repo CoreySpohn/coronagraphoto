@@ -23,6 +23,7 @@ from optixstuff.light import BandRule, Image, Lattice, Pose, Wavefront
 from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, Transmission
 from priorities import Gaussian, Process
+from skyscapes.light import sources
 from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import FlatStar, Planet, Scene
 
@@ -33,6 +34,7 @@ from coronagraphoto.observatory import Instrument, Observatory, Telescope, ZeroP
 EXAMPLES = Path(__file__).parents[1] / "docs" / "observations"
 BAND = Band(500.0, 520.0)
 RULE = BandRule.from_band(BAND)
+BAND_NM, FLAT = [400.0, 600.0], np.full((1, 2, 2), 1e-9)
 PLAN = FramePlan(frame_time_s=10.0, n_frames=3)
 SHIFT = "pose.shift_arcsec"
 
@@ -233,6 +235,137 @@ def test_any_rule_counts_the_calibrated_rate():
         np.testing.assert_allclose(rate, 3.0, rtol=1e-14)
     with pytest.raises(ValueError, match="calibrated rate is that of the whole band"):
         camera(gain=measured, rule=BandRule.from_band(Band(500.0, 510.0)))
+
+    def reference(nm):
+        return jy_to_photons_per_nm_per_m2(1.0, nm)
+
+    def tilted(nm):
+        return (nm - 500.0) * reference(nm)
+
+    # A node has the light about it, and not the value of a rippled curve there.
+    held = (RIPPLES_NM >= 500.0) & (RIPPLES_NM <= 520.0)
+    ripples = Transmission(RIPPLES_NM[held], RIPPLES[held])
+    part = one(gain=ZeroPoint(3.0, ripples, None)).instruments["blue"]
+    weights = part.rule.weights_nm * part.response(Telescope(1.0), sensor())
+    whole = [
+        through(RIPPLES_NM, RIPPLES, f, qe=1 + 0 * QE) for f in (tilted, reference)
+    ]
+    due = 3.0 * whole[0] / whole[1]
+    np.testing.assert_allclose(weights @ tilted(part.rule.nodes_nm), due, rtol=1e-6)
+
+
+QE_NM, QE = np.array([480.0, 505.0, 512.0, 540.0]), np.array([0.9, 0.4, 0.7, 0.2])
+RIPPLES_NM = np.linspace(498.0, 522.0, 49)
+RIPPLES = np.where(abs(RIPPLES_NM - 509) < 7, 0.5 + 0.3 * np.sin(4 * RIPPLES_NM), 0.0)
+
+
+def one(**changes):
+    """One instrument behind a filter with ripples, on a chip whose yield bends."""
+    parts = {"gain": Transmission(RIPPLES_NM, RIPPLES), "pose": None}
+    chip = sensor(qe=None, qe_curve=(QE_NM, QE))
+    made = camera(**{**parts, **changes})
+    return Observatory(Telescope(20.0), {"chip": chip}, {"blue": made})
+
+
+def through(gain_nm, gain, spectrum=lambda nm: 1.0, qe=None):
+    """Electrons of a flux by an integral on the cells between all bends, NumPy only."""
+    edges = np.unique([500.0, 520.0, *gain_nm, *QE_NM])
+    edges = edges[(edges >= 500.0) & (edges <= 520.0)]
+    unit, weight = np.polynomial.legendre.leggauss(8)
+    half = np.diff(edges)[:, None] / 2
+    nm = edges[:-1, None] + half * (unit + 1)
+    qe = QE if qe is None else qe
+    passed = np.interp(nm, gain_nm, gain) * np.interp(nm, QE_NM, qe) * 0.9
+    return np.sum(half * weight * passed * spectrum(nm)) * 20.0
+
+
+def test_the_whole_of_filter_and_detector_is_in_the_response():
+    """Fails if a curve is read at the nodes, or if nodes follow a curve in a fit.
+
+    The nodes go where light passes and stay there while a program moves the filter,
+    and the light is that of the moved one. A new filter moves them, another scale of
+    the same one does not.
+    """
+    here = one()
+    part = here.instruments["blue"]
+    nodes = part.rule.nodes_nm
+    assert np.all(np.interp(nodes, RIPPLES_NM, RIPPLES) > 0)
+    assert np.any(np.interp(RULE.nodes_nm, RIPPLES_NM, RIPPLES) == 0)
+
+    @jax.jit
+    def electrons(gain):
+        moved = eqx.tree_at(lambda i: i.gain.transmission, part, gain)
+        again = Observatory(here.telescope, here.detectors, {"blue": moved})
+        moved = again.instruments["blue"]
+        np.testing.assert_array_equal(moved.rule.nodes_nm, nodes)
+        response = moved.response(here.telescope, here.detectors["chip"])
+        return moved.rule.weights_nm @ response
+
+    for gain in (RIPPLES, np.roll(RIPPLES, 3), 0.5 * RIPPLES):
+        due = through(RIPPLES_NM, gain)
+        np.testing.assert_allclose(electrons(gain), due, rtol=1e-12)
+    other = np.where(RIPPLES_NM > 512, 0.5, 0.0) * (RIPPLES_NM < 519)
+    for gain, same in ((0.5 * RIPPLES, True), (other, False)):
+        rule = one(gain=Transmission(RIPPLES_NM, gain)).instruments["blue"].rule
+        assert (rule == part.rule) == same
+        again = replace(part, gain=Transmission(RIPPLES_NM, gain), detector="chip")
+        again = Observatory(here.telescope, here.detectors, {"blue": again})
+        np.testing.assert_allclose(
+            again.instruments["blue"].rule.nodes_nm, rule.nodes_nm
+        )
+
+
+@pytest.mark.parametrize("kind", ["ripples", "flat", "traced", "spectrograph"])
+def test_a_sky_is_read_with_the_passband_and_not_the_rule(kind):
+    """Fails if the rule of an instrument passes for an ideal filter, moved or not."""
+    band, parts = RULE, {}
+    if kind == "flat":
+        parts = {"gain": Transmission([500.0, 520.0], [0.5, 0.5])}
+    if kind == "spectrograph":
+        lenses = LensletSpectrograph(
+            BAND, 3, 0.02, 60.0, 0.5, [40.0, 0.0], 510.0, 10.0, 13.0
+        )
+        band, parts = lenses.rule(BAND), {"camera": lenses}
+    star = Scene.from_classical(
+        FlatStar(1e3),
+        Planet([1.0], GridPhysicalModel(BAND_NM, [0.0, 180.0], FLAT, held="linear")),
+        dist_pc=10.0,
+        star_mass_Msun=1.0,
+        planet_mass_Msun=0.0,
+        a_AU=1.0,
+        e=0.0,
+        i_rad=0.0,
+        W_rad=0.0,
+        w_rad=0.0,
+        M0_rad=0.0,
+        dust_free=True,
+    )
+
+    def read(gain):
+        part = camera(**{"gain": Transmission(RIPPLES_NM, gain), "rule": band, **parts})
+        if kind != "spectrograph":
+            chip = {"chip": sensor(qe=None, qe_curve=(QE_NM, QE))}
+            part = Observatory(Telescope(20.0), chip, {"blue": part})
+            part = part.instruments["blue"]
+        with pytest.raises(ValueError, match=r"ready\.passband"):
+            sources(star, part.rule, 0.0, 1.0)
+        assert part.rule.of_instrument and not band.of_instrument
+        return sources(star, part.passband(sensor()), 0.0, 1.0).flux[0]
+
+    read = jax.jit(read) if kind == "traced" else read
+    np.testing.assert_allclose(read(RIPPLES), 1e3, rtol=1e-12)
+
+
+def test_bare_nodes_are_refused_where_a_curve_is_too_rough():
+    """Fails if nodes given by hand lose light without a word, or are moved."""
+    nodes, weights = RULE.nodes_nm, RULE.weights_nm
+    bare = BandRule(nodes, weights, BAND)
+    with pytest.raises(ValueError, match="bare nodes of 'blue' count"):
+        one(rule=bare)
+    smooth = Transmission(QE_NM, np.array([0.5, 0.5, 0.5, 0.5]))
+    chip = {"chip": sensor()}
+    kept = Observatory(Telescope(20.0), chip, {"blue": camera(rule=bare, gain=smooth)})
+    np.testing.assert_array_equal(kept.instruments["blue"].rule.nodes_nm, nodes)
 
 
 def test_a_setting_equals_writing_the_leaf_by_hand(observatory):
