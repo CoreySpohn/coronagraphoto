@@ -19,8 +19,7 @@ equation, and then checks the time against simulated noisy images.
 
 The same system as before is rebuilt in the folded cell below: the Sun-like star and
 Earth-like planet at 10 pc, the EAC1 coronagraph, a 64 by 64 detector with 10 mas pixels, a
-525 to 575 nm band, and the planet observed on day 40.6. The [jaxedith tutorials](https://jaxedith.readthedocs.io/en/latest/tutorials/exposure_time.html) observe
-the planet on day 0 instead, where it is farther from the star in lambda/D.
+525 to 575 nm band, and the planet observed on day 40.6.
 
 ```{code-cell} ipython3
 :tags: [hide-input]
@@ -111,7 +110,6 @@ sampling = cp.build_sampling(observatory, exposure, scene=scene)
 
 The planet's electron rate in the aperture, $p$, is a product of factors, each of which can be
 read from an object built earlier. The symbols are the ones of
-[jaxedith](https://jaxedith.readthedocs.io/en/latest/explanation/conventions.html) and
 [optixstuff](https://optixstuff.readthedocs.io/en/latest/explanation/exposure_time.html):
 
 - $F$, the star's photon flux density at the observer, in photons/s/m$^2$/nm,
@@ -440,7 +438,7 @@ n_var = float(var.n_pix[0])
 dark = float(detector.dark_current_e_per_pixel_s)
 cic = float(detector.clock_induced_charge_e_per_pixel_frame)
 dark_and_cic = n_var * (dark + cic / frame_time_s)  # per second, per aperture
-residual = 1 / 30  # speckle residual fraction, the optixstuff and jaxedith value
+residual = 1 / 30  # speckle residual fraction, the optixstuff value
 
 def time_by_hand(m, target=7.0):
     b = float(var.planet[0]) + m * (
@@ -485,14 +483,13 @@ library adds is the detector's statistics for $b$ and the bookkeeping for many p
 The time is continuous; a real exposure is a whole number of frames.
 
 The frame time of 100 s is a choice. The photon-counting convention of AYO and pyEDITH picks the frame
-time so that a pixel holds a fixed small number of electrons per frame, and
-{func}`jaxedith.photon_counting_frame_time` implements it. The cell below reads that frame time from the same
-rates and recomputes the exposure time.
+time so that a pixel holds a fixed small number of electrons per frame: one over 6.73 times the electrons per
+second in a pixel of the aperture, all sources together. The cell below reads that frame time from the same
+electron rates and recomputes the exposure time.
 
 ```{code-cell} ipython3
-import jaxedith
-
-pc_frame_s = float(jaxedith.photon_counting_frame_time(rates, detector)[0])
+per_pixel_e_s = float(np.ravel(electrons.total()[0] / electrons.n_pix)[0])
+pc_frame_s = 1 / (6.73 * per_pixel_e_s)
 pc_result = ox.exposure_time(
     electrons, detector, 7.0, frame_time_s=pc_frame_s, post_processing=post_processing
 )
@@ -502,14 +499,6 @@ print(f"photon-counting frame time {pc_frame_s:.1f} s gives {float(pc_result.tim
 
 The frame time barely moves the answer here, because dark current and clock-induced charge are small beside the
 sky and the leakage, so the 100 s frames used for the images are a fair choice for the time as well.
-
-The [jaxedith tutorial](https://jaxedith.readthedocs.io/en/latest/tutorials/exposure_time.html) works the
-same calculation for a system with an exozodi, a flat toy leakage curve, the planet at day 0 (a larger
-separation than here) and the photon-counting frame time, and finds a much longer time. Most of the difference is the exozodi, which carries
-most of the variance there and is absent here. The toy leakage, which is larger than this
-coronagraph's, comes next. Counting the aperture with squared pixel weights in the variance (an ideal aperture
-in jaxedith has variance equal to the mean) also shortens the time here, and the planet's rate, the zodi
-and the frame time matter least.
 
 ```{code-cell} ipython3
 no_reference = ox.PostProcessing(residual, 0.0, background_variance_factor=1.0)
@@ -609,9 +598,7 @@ way to test the answer: simulate noisy images and measure the scatter.
 The next page, [per-source records](per_source_records.md), opens the electron rates
 themselves: what each source field holds and how the fields are produced. To compute
 times for every planet of a scene at every time of a season, see
-[exposure times for a scene](../how-to/exposure_times_for_a_scene.md). The analytic
-calculator [jaxedith](https://jaxedith.readthedocs.io/en/latest/) computes the same
-rates from radial curves without an image; its
-[conventions page](https://jaxedith.readthedocs.io/en/latest/explanation/conventions.html) lists
-the terms and the settings of each community code, and the
-[three routes page](../explanation/three_routes.md) compares all three on one instrument.
+[exposure times for a scene](../how-to/exposure_times_for_a_scene.md).
+[jaxedith](https://jaxedith.readthedocs.io/en/latest/) asks the same question of the numbers that a
+paper states about a coronagraph, and the
+[three routes page](../explanation/three_routes.md) sets that beside the image and the table.

@@ -48,10 +48,10 @@ An observation is described by five objects, each with one owner.
 
 ## What happens at one wavelength node
 
-The symbols are those of [jaxedith](https://jaxedith.readthedocs.io/en/latest/explanation/conventions.html):
+In the symbols below,
 $A$ is the collecting area and $T$ the throughput of the optics, without the detector; $F$ and $P$ are
 the star's and planet's photon flux densities; $L_\mathrm{zodi}$ and $L_\mathrm{disk}$ are the zodi and
-disk photon radiances; $\Omega_\mathrm{pix}$ is the solid angle of one pixel (in jaxedith, $\Omega$ is the solid angle of the whole aperture). One node is, for each source:
+disk photon radiances; $\Omega_\mathrm{pix}$ is the solid angle of one pixel. One node is, for each source:
 
 - `planet`: $A\,T\,P \times$ the fraction of the planet's light that the coronagraph delivers to
   each pixel (its point-spread function at the planet's position), summed over the scene's planets.
@@ -215,8 +215,7 @@ share one statistical model. See
 [aperture rates and exposure time](exposure_time).
 
 To see the objects built step by step, start with the [first image tutorial](../tutorials/first_image).
-The exposure-time calculator that shares these records is [jaxedith](https://jaxedith.readthedocs.io/en/latest/),
-and its equations are in
+The equations that turn these records into an exposure time are in
 [optixstuff](https://optixstuff.readthedocs.io/en/latest/explanation/exposure_time.html).
 
 ## Reference: support, field sources and conventions

@@ -23,8 +23,8 @@ and survival fraction, and returns the result as the shared `optixstuff.Rates` a
 The tutorials build one system throughout, the same one used by
 [orbix](https://orbix.readthedocs.io/en/latest/) and [skyscapes](https://skyscapes.readthedocs.io/en/latest/):
 a Sun-like star at 10 pc with an Earth-like planet at 1 AU (eccentricity 0.0167, inclination 60 degrees),
-with no exozodi (the per-source page adds one disk), seen through the public EAC1 AAVC coronagraph on a 7.2 m telescope. The exposure-time calculation built on
-the same pieces is in [jaxedith](https://jaxedith.readthedocs.io/en/latest/), and the equations behind S/N and
+with no exozodi (the per-source page adds one disk), seen through the public EAC1 AAVC coronagraph on a 7.2 m telescope. Counts from the published numbers
+of a coronagraph are in [jaxedith](https://jaxedith.readthedocs.io/en/latest/), and the equations behind S/N and
 exposure time are explained in
 [optixstuff](https://optixstuff.readthedocs.io/en/latest/explanation/exposure_time.html).
 
