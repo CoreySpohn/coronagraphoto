@@ -73,8 +73,8 @@ def take(
             An exposure with a traced start stands for many frames of a compiled loop
             and needs one that changes with the frame, such as a row of
             :func:`read_keys`.
-        slewed_nm: What is left of earlier kicks in each drifting mode when the exposure
-            starts, or None for nothing.
+        slewed_nm: What is left of earlier kicks in each drifting state when the
+            exposure starts, in the order of ``drift.states``, or None for nothing.
         windows: As for :func:`~coronagraphoto.frames.simulate`.
         time_bins: As there.
 
@@ -93,7 +93,7 @@ def take(
             )
         read_key = _named_key(reads, exposure.identity)
     if slewed_nm is None:
-        slewed_nm = jnp.zeros(len(drift.names))
+        slewed_nm = jnp.zeros(len(drift.states))
     if ready.slew_kick_nm is not None:
         slewed_nm = _slew(drift, slewed_nm, ready.slew_kick_nm, kicks, ready.start_s)
     path = drift.path(path_key)

@@ -51,6 +51,7 @@ from hwoutils.numerics import roundoff
 from hwoutils.precision import float_dtype
 from hwoutils.status import is_unknown
 from jax import Array
+from jax.scipy.linalg import block_diag
 from jax.typing import ArrayLike
 from optixstuff.light import Wavefront
 from priorities import (
@@ -167,9 +168,9 @@ class State(eqx.Module):
         clock_s: Time up to which it holds, in seconds from ``epoch``, or None before
             the first exposure.
         epoch: Day zero of the scenes seen so far, or None before the first exposure.
-        predicted: The drifting modes at that time as they were predicted **without any
-            data**, in nm. A law is expanded about its mean, and averages over its
-            width, unless told otherwise.
+        predicted: The drifting states at that time (``Process.states``) as they were
+            predicted **without any data**, in nm. A law is expanded about its mean,
+            and averages over its width, unless told otherwise.
         belief: What is known now, data included: the shared values and the drifting
             modes, as values and not as departures from a point.
         shared: The shared values.
@@ -247,9 +248,9 @@ def settled(
         for one, value in zip(shared, values, strict=True)
     ]
     belief = Gaussian(
-        (*_names_of(shared, values), *drift.names),
+        (*_names_of(shared, values), *drift.states),
         jnp.concatenate((*(value.ravel() for value in values), still.mean)),
-        jnp.diag(jnp.concatenate((*widths, drift.sigma))),
+        block_diag(jnp.diag(jnp.concatenate((jnp.zeros(0), *widths))), still.root),
     )
     return State(clock_s, None, still, belief, shared, drift)
 
@@ -259,8 +260,9 @@ class FrameLaw(eqx.Module):
 
     Attributes:
         pixels: The law of the data ``(exposure, y, x)``. Its unknowns are values: the
-            shared ones, the modes at the end, and the mean of each mode in the window
-            of exposure ``i``, called ``"i:mode"`` by its place in the call. So its
+            shared ones, the drifting states at the end, and the mean of each state in
+            the window of exposure ``i`` by its place in the call, called ``"i:mode"``
+            or ``"i:mode:lead"``. So its
             ``mean`` is the line continued to where all of them are zero. What the law
             expects is ``pixels.center``. With more than one group of pixels it is a
             ``priorities.GroupedLaw``, and its data, draws, ``center`` and images are
@@ -483,14 +485,14 @@ def _through(drift: Process, state, edges_s, cluster) -> Gaussian:
         ``i`` appended as ``"i:mode"``.
     """
     lengths_s, size = jnp.diff(edges_s), len(state.names)
-    names = [f"{i}:{name}" for i in cluster.members for name in drift.names]
+    names = [f"{i}:{name}" for i in cluster.members for name in drift.states]
     ahead = state
     for k, length_s in enumerate(lengths_s):
         ahead = drift.advance(ahead, 0.0, length_s, f"piece {k}")
     covers = [[a <= k < b for k in range(len(lengths_s))] for a, b in cluster.spans]
     weight = np.array(covers) * lengths_s
     weight = weight / weight.sum(axis=1, keepdims=True)
-    average = jnp.kron(weight, jnp.eye(len(drift.names)))
+    average = jnp.kron(weight, jnp.eye(len(drift.states)))
     mean, root = (
         jnp.concatenate((x[:size], average @ x[size:]))
         for x in (ahead.mean, ahead.root)
@@ -511,7 +513,7 @@ def _forecast(
         of the scatter about it. Then the modes at the end without data, the belief
         about the shared values, the modes and the window means, and the end.
     """
-    modes, kept = drift.names, belief.names
+    states, kept = drift.states, belief.names
     wavefronts = {}
 
     def wait(state, gap_s, kick):
@@ -527,16 +529,16 @@ def _forecast(
         start, belief = (wait(x, gap_s, kick) for x in (predicted, belief))
         ahead, belief = (_through(drift, x, edges_s, cluster) for x in (start, belief))
         # Rounded starts may leave an earlier stop last.
-        predicted, clock_s = ahead.select(modes), jnp.maximum(clock_s, edges_s[-1])
+        predicted, clock_s = ahead.select(states), jnp.maximum(clock_s, edges_s[-1])
         point = ahead if about is None else about
         for i, (opens, _) in zip(cluster.members, cluster.spans, strict=True):
             start_s, stop_s = windows[i]
-            here = first = _rename(point, [f"{i}:{name}" for name in modes], modes)
+            here = first = _rename(point, [f"{i}:{name}" for name in states], states)
             if about is None:
                 first = start if opens == 0 else wait(start, start_s - edges_s[0], None)
             wavefronts[i] = _over_window(drift, here, first, stop_s - start_s)
     places = range(len(windows))
-    means = tuple(f"{i}:{name}" for i in places for name in modes)
+    means = tuple(f"{i}:{name}" for i in places for name in states)
     belief = belief.select((*kept, *means))
     return [wavefronts[i] for i in places], predicted, belief, clock_s
 
@@ -726,8 +728,9 @@ def law(
         state: The state in which they find the observatory, or None for one that has
             settled and has no shared values. It has to come from the same drift.
         image: Star image that some of the exposures share, or several, or None.
-        about: Belief about the mean of each mode in each window, ``"identity:mode"`` in
-            nm, from a score of these exposures or of more, or None.
+        about: Belief about the mean of each drifting state in each window,
+            ``"identity:state"`` in nm, from a score of these exposures or of more, or
+            None.
         noise_charge: Charge at which the noise is formed, as ``FrameLaw.charge``.
         nodes: As for :func:`~coronagraphoto.observation.collect`.
         time_bins: As there.
@@ -749,7 +752,8 @@ def law(
         "the state was made with another drift than that of this telescope. Make it "
         "anew with settled, and score all exposures again",
     )
-    modes, kept = drift.names, (*_names_of(shared, copies), *drift.names)
+    modes, states = drift.names, drift.states
+    kept = (*_names_of(shared, copies), *states)
     images = _images_of(image, exposures)
     _check_call(prepared, state)
     detectors = _detectors_of(observatory, exposures)
@@ -768,10 +772,10 @@ def law(
     before = replace(state, clock_s=clock_s, epoch=prepared[0].scene.epoch)
 
     windows = [(one.start_s, one.stop_s) for one in prepared]
-    means = [f"{name}:{mode}" for name in names for mode in modes]
+    means = [f"{name}:{state}" for name in names for state in states]
     if about is not None:
         # A program must not know identities, or each new one compiles another.
-        places = [f"{i}:{mode}" for i in range(len(exposures)) for mode in modes]
+        places = [f"{i}:{state}" for i in range(len(exposures)) for state in states]
         about = _rename(about, means, places)
     wavefronts, predicted, belief, end_s = _forecast(
         drift,
@@ -816,7 +820,8 @@ def law(
         window = wavefronts[i] if modes else None
         cases.append(_Case(parts, numbers, window, tuple(at for at, _ in found)))
         idle = widest[len(reads[i]) :]  # their columns are zero
-        own = range(len(kept) + i * len(modes), len(kept) + (i + 1) * len(modes))
+        first = len(kept) + i * len(states)
+        own = range(first, first + len(modes))  # the camera sees no lead of a drive
         reads[i] += [*idle, *(own if drift_slopes else ())]
 
     options = dict(nodes=nodes, time_bins=time_bins)

@@ -78,8 +78,9 @@ class Exposure(eqx.Module):
         command: Known wavefront that a mirror adds during this exposure, by mode, or
             None. It is the whole of it: it does not add to that of earlier exposures.
             It adds to the optics' own wavefront and to a drift, mode by mode.
-        slew_kick_nm: What a slew just before this exposure did to the drifting modes,
-            as a belief, or None without a slew. Exposures that start together, on
+        slew_kick_nm: What a slew just before this exposure did to the drifting states
+            (``Process.states``: the modes, the leads of their drives, or both), as a
+            belief, or None without a slew. Exposures that start together, on
             different detectors, share one kick, which acts at the first of their
             starts. Give it to any of them, or to each the same. No slew happens while
             a detector exposes. Starts that agree within their rounding are together.
@@ -204,9 +205,10 @@ class PreparedExposure(eqx.Module):
         drift = self.telescope.drift
         if drift is None or not drift.names:
             return None
-        belief = drift.stationary()
         if self.slew_kick_nm is None:
-            return Wavefront(belief.names, belief.mean, belief.root)
+            still = jnp.zeros_like(drift.sigma)
+            return Wavefront(drift.names, still, jnp.diag(drift.sigma))
+        belief = drift.stationary()
         belief = drift.kick(belief, self.slew_kick_nm)
         length_s = self.stop_s - self.start_s
         ahead = drift.advance(belief, 0.0, length_s, "window")
@@ -220,17 +222,20 @@ def _over_window(drift: Process, mean: Gaussian, first: Gaussian, length_s):
 
     Args:
         drift: The drift.
-        mean: What is believed about the mean of each mode over the window.
-        first: What is believed about the modes when the window opens.
+        mean: What is believed about the mean of each state over the window, the modes
+            first, as in ``drift.states``.
+        first: What is believed about the states when the window opens.
         length_s: Length of the window.
 
     Returns:
         The mean, and the scatter within the window together with that of its mean.
     """
     # An optic pays for each column of a root.
-    root = jnp.hstack((mean.root, drift.spread(first, length_s)))
-    root = Gaussian(drift.names, mean.mean, root).select(drift.names).root
-    return Wavefront(drift.names, mean.mean, root)
+    seen = len(drift.names)  # the camera sees no lead of a drive
+    here = mean.mean[:seen]
+    root = jnp.hstack((mean.root[:seen], drift.spread(first, length_s)))
+    root = Gaussian(drift.names, here, root).select(drift.names).root
+    return Wavefront(drift.names, here, root)
 
 
 def prepare(

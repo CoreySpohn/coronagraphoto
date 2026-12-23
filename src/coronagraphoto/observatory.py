@@ -65,7 +65,8 @@ class Telescope(eqx.Module):
             arrives on this area as one. An observatory refuses optics whose entrance
             pupil has an open area that differs by over 10 percent.
         drift: How the wavefront moves by itself, as named modes in nm, or None for a
-            telescope that holds still.
+            telescope that holds still. With a settling time a mode follows what drives
+            it, such as heat, with a delay, and moves smoothly over short times.
         pointing_error_mas: Where the star lands before the mask, minus where the
             pointing of the exposure puts it: (x, y) on the detector's axes, shape (2,).
             It is one value for as long as the star is not placed again, so each
