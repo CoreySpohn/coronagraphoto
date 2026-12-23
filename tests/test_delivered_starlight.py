@@ -97,6 +97,31 @@ def test_an_image_is_that_of_the_live_optic(live, delivery):
 
 
 @vv.case("delivered-starlight", "code-verification")
+@pytest.mark.medium(reason="16 images of a live optic")
+def test_an_image_is_the_mean_of_its_instants(live, delivery):
+    """Fails if a mean over the exposure is anything but the mean of the light in it.
+
+    The truth is the live optic at each sample of the run, without a history, and the
+    light on a line from one sample to the next.
+    """
+    star, history = delivery
+    exposure = visit("even", 600.0)
+    instants = history.nm[(TIMES_S >= 600.0) & (TIMES_S <= 3600.0)]
+    share = np.full(16, 1 / 15)
+    share[[0, -1]] /= 2
+
+    still = prepare(SKY, observatory(live), exposure)
+    moving = prepare(SKY, observatory(star, history), exposure)
+
+    def at(nm):
+        return collect(still, Wavefront(DRIFT, nm)).total().data
+
+    true = np.tensordot(share, np.asarray(jax.lax.map(at, instants)), 1)[HOLE]
+    seen = np.asarray(collect(moving).total().data)[HOLE]
+    assert (np.abs(seen - true) / np.sqrt(true)).max() < 0.1
+
+
+@vv.case("delivered-starlight", "code-verification")
 @pytest.mark.medium(reason="the first image of a live optic, and of three kinds")
 def test_the_leak_of_the_table_does_not_count_twice(live, delivery):
     """Fails if starlight of the table is added to that of the delivery.
