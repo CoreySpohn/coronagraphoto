@@ -15,6 +15,7 @@ All four are made from the same electrons, so they agree with each other. Everyt
 written in JAX: it is compiled, can be mapped over many cases, and has derivatives.
 
 ```python notest
+# A sketch: the first tutorial builds the sky, the observatory and the exposure.
 from coronagraphoto import expected, simulate
 
 image, light = expected(sky, observatory, exposure)

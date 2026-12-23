@@ -125,7 +125,7 @@ Starlight and a planet differ by a factor of $10^{10}$, and dates need microseco
 decades. So the records take numbers of 64 bits and refuse others. Switch them on before
 anything else:
 
-```python notest
+```python
 import jax
 
 jax.config.update("jax_enable_x64", True)
