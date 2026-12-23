@@ -174,8 +174,8 @@ class PreparedExposure(eqx.Module):
             name of its detector, which is the one above.
         start_s: Start of the first frame, in seconds from ``scene.epoch``.
         stop_s: End of the light of the last frame.
-        pointing: Roll, and where the star lands behind the mask: the commanded offset
-            plus the telescope's pointing error.
+        pointing: Roll, and where the star lands behind the mask: what was commanded
+            plus the telescope's errors of both.
         plan: Frames taken.
         command: Known wavefront that a mirror adds, or None.
         slew_kick_nm: What a slew did to the drifting modes, or None.
@@ -326,6 +326,14 @@ def prepare(
     offset_mas = telescope.pointing_error_mas
     if exposure.pointing.offset_mas is not None:
         offset_mas = offset_mas + exposure.pointing.offset_mas
+    error_deg = telescope.roll_error_deg
+    stop_deg = exposure.pointing.roll_stop_deg
+    pointing = replace(
+        exposure.pointing,
+        roll_deg=exposure.pointing.roll_deg + error_deg,
+        roll_stop_deg=None if stop_deg is None else stop_deg + error_deg,
+        offset_mas=offset_mas,
+    )
     return PreparedExposure(
         scene,
         telescope,
@@ -333,7 +341,7 @@ def prepare(
         replace(instrument, detector=""),
         start,
         start + span,
-        replace(exposure.pointing, offset_mas=offset_mas),
+        pointing,
         exposure.plan,
         exposure.command,
         exposure.slew_kick_nm,

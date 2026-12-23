@@ -1027,6 +1027,19 @@ def test_a_survey_maps_the_dates_of_one_image():
     )
 
 
+def test_a_roll_error_stays_with_the_image_at_another_roll():
+    """Fails if a revisit takes the commanded roll for the true one."""
+    cam = camera()
+    off = replace(cam, telescope=replace(cam.telescope, roll_error_deg=0.2))
+    sky = tilted_dust()
+    alone = scene(valid=jnp.zeros(2, bool))
+    none = background(alone, RULE, 0.0)
+    tilted = eqx.tree_at(lambda s: s.disk, alone, sky)
+    around = collect_background(ready_for(cam=off, sky=tilted))
+    again = around.revisit(ROLL, none)
+    assert again.pointing.roll_deg == ROLL + 0.2 == around.pointing.roll_deg
+
+
 def tilted_dust():
     """A sheet of dust that is brighter east of the star than north of it."""
     grid = PixelGrid.regular((9, 9), LOD, "arcsec", orientation=SkyOrientation(0.0, -1))
