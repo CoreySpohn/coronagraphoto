@@ -35,7 +35,14 @@ from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import FlatStar, Planet, PrecomputedZodi, Scene
 
 from coronagraphoto.exposure import Exposure, prepare
-from coronagraphoto.observation import collect, expected, read, source_response
+from coronagraphoto.observation import (
+    collect,
+    detector_places,
+    expected,
+    place_responses,
+    read,
+    source_response,
+)
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
 
 pytestmark = pytest.mark.float64_only(reason="coadded light and window derivatives")
@@ -785,6 +792,35 @@ def test_the_response_to_a_source_is_the_planet_in_the_frame(through, moves):
         due = ready.detector.hardware.ipc.couple(one)
         assert jnp.max(due) > 0
         np.testing.assert_allclose(level, due, atol=1e-12 * jnp.max(due))
+
+
+@vv.case("image-radiometry", "code-verification")
+@pytest.mark.parametrize("turns", [False, True], ids=["held", "turning"])
+def test_places_on_the_detector_are_the_places_of_the_response(turns):
+    """Fails if a table of places is turned, mirrored or shifted against the sky."""
+    toy = ToyCoronagraph(BAND, 6.5, 1.4, stop=0.6, order=24)
+    obs, sky = camera(toy, (9, 9), 0.022), {"a": system()}
+    pointing = Pointing(35.0, offset_mas=[8.0, -5.0])
+    exposure = visit(pointing)
+    if turns:
+        turning = Pointing(20.0, offset_mas=[8.0, -5.0], roll_stop_deg=60.0)
+        exposure = visit(turning, -12 * d2s, FramePlan(24 * d2s, 1))
+    ready = prepare(sky, obs, exposure)
+    spectrum = sources(
+        ready.scene, ready.instrument.rule, ready.start_s, ready.stop_s
+    ).flux[1]
+    offsets = np.array([[0.05, -0.12], [-0.09, 0.03]])
+    places = detector_places(ready, offsets)
+    assert places.shape == (2 if turns else 1, 2, 2)
+    drawn, cutoff = place_responses(ready, places.reshape(-1, 2), spectrum)
+    drawn = drawn.data.reshape(*places.shape[:2], *ready.detector.grid.shape)
+    assert drawn.shape[1] == 2 and cutoff > 0
+    for i, offset in enumerate(offsets):
+        found = source_response(sky, obs, exposure, offset_arcsec=offset)
+        due = found.image.weigh("node", spectrum).data
+        np.testing.assert_allclose(
+            drawn[:, i].mean(axis=0), due, rtol=0, atol=1e-12 * jnp.max(due)
+        )
 
 
 def test_a_spectrograph_is_refused_where_it_would_mislead():
