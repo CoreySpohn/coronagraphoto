@@ -110,6 +110,7 @@ def test_planet_beyond_the_hull_leaves_the_inner_planet_untouched(tmp_path):
                         jnp.array([400.0, 500.0, 600.0, 700.0]),
                         jnp.array([0.0, 90.0, 180.0]),
                         jnp.full((len(separations), 4, 3), 1e-10),
+                        held="linear",
                     ),
                 ),
             ),

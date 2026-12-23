@@ -130,6 +130,7 @@ def scene(
         jnp.linspace(*span, 4),
         jnp.array([0.0, 90, 180]),
         jnp.full((count, 4, 3), 2e-9),
+        held="linear",
     )
     return Scene.from_classical(
         FlatStar(star, diameter_lod * LOD),
@@ -146,7 +147,9 @@ def scene(
         valid=valid,
         disk=AYOExozodi(dust, inner_radius_AU=0.1),
         **{
-            "local_zodi": PrecomputedZodi(span, jnp.full(2, 0.3 / arcsec2rad**2)),
+            "local_zodi": PrecomputedZodi(
+                span, jnp.full(2, 0.3 / arcsec2rad**2), held="linear"
+            ),
             **where,
         },
     )
@@ -845,7 +848,9 @@ def test_an_earth_twin_by_hand():
     frame = Frame(500.0, 6.5, "inscribed")
     grid = PixelGrid.regular((5, 5), 0.002, "arcsec", center=(-35.0, 2.0), frame=frame)
     span = [440.0, 560.0]
-    glow = PrecomputedZodi(span, jnp.full(2, 4.74e-6 * 1e4 / arcsec2rad**2))
+    glow = PrecomputedZodi(
+        span, jnp.full(2, 4.74e-6 * 1e4 / arcsec2rad**2), held="linear"
+    )
     star = scene((1.0,), 0.05, valid=jnp.zeros(1, bool), star=71.5e4)
     dust = GaussianDust(jnp.array(5.28e-5 * 1e4), 1e3)
     star = eqx.tree_at(lambda s: (s.local_zodi, s.disk), star, (glow, dust))

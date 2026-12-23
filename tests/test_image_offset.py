@@ -200,7 +200,7 @@ def _full_render(path):
         5e-9 * coro.grid.pixel_area * (1 + 0.5 * jnp.cos(0.7 * x) * jnp.cos(0.5 * y)),
     )
     path = with_instrument(path, coronagraph=coro, speckle=speckle)
-    sky = PrecomputedZodi(jnp.array([500.0, 600.0]), jnp.full(2, 1e12))
+    sky = PrecomputedZodi(jnp.array([500.0, 600.0]), jnp.full(2, 1e12), held="linear")
     system = make_system(smooth_planet=True, contrast=1e-10)
     quadrature = Quadrature.build(
         (Band(549.5, 550.5),), system, path.select("imager"), speckle, order=1

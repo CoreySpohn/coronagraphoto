@@ -97,6 +97,7 @@ def system(axes=(1.0,), valid=None, dust=False):
         jnp.linspace(3200, 3400, 4),
         jnp.array([0.0, 90, 180]),
         jnp.full((count, 4, 3), 0.001),
+        held="linear",
     )
     return Scene.from_classical(
         FlatStar(100.0, 0.001),
@@ -112,7 +113,9 @@ def system(axes=(1.0,), valid=None, dust=False):
         M0_rad=0.0,
         valid=valid,
         disk=GradientDisk(jnp.array(1.0), jnp.array(0.0)) if dust else None,
-        local_zodi=PrecomputedZodi([3200, 3400], jnp.full(2, 5 / arcsec2rad**2))
+        local_zodi=PrecomputedZodi(
+            [3200, 3400], jnp.full(2, 5 / arcsec2rad**2), held="linear"
+        )
         if dust
         else None,
     )
@@ -191,7 +194,7 @@ def test_condense_after_spectral_losses():
     Its centroid sees 0.32 transmission. The band midpoint sees no line.
     """
     zodi = PrecomputedZodi(
-        [3300, 3302, 3304, 3310], jnp.array([0, 5, 0, 0]) / arcsec2rad**2
+        [3300, 3302, 3304, 3310], jnp.array([0, 5, 0, 0]) / arcsec2rad**2, held="linear"
     )
     sky = {"a": eqx.tree_at(lambda s: s.local_zodi, system(dust=True), zodi)}
     obs = eqx.tree_at(
@@ -762,18 +765,29 @@ def test_the_response_to_a_source_is_the_planet_in_the_frame(through, moves):
         exposure = visit(turning, -12 * d2s, FramePlan(24 * d2s, 1))
     ready = prepare({"a": system()}, obs, exposure)
     seen = sources(ready.scene, ready.instrument.rule, ready.start_s, ready.stop_s)
-    moved = seen.ends_arcsec[1, 1] - seen.ends_arcsec[1, 0] if moves else None
-    response = source_response(ready, seen.offset_arcsec[1], moved)
+    found = source_response({"a": system()}, obs, exposure, planet=0)
+    np.testing.assert_array_equal(found.held, seen.flux[1])
+    np.testing.assert_array_equal(found.star, seen.flux[0])
+    response = found.image
     planet = response.weigh("node", seen.flux[1])
     charge = collect(ready).charge
     due = ready.detector.hardware.ipc.couple(charge.data[1])
     assert response.axes == ("node",) and planet.grid == ready.detector.grid
     np.testing.assert_allclose(planet.data, due, atol=1e-12 * jnp.max(due))
     np.testing.assert_array_equal(planet.status, charge.status[1])
+    # The dust and the sky come as levels, each with the record of all of it.
+    dusty = {"a": system(dust=True)}
+    levels = source_response(dusty, obs, exposure, planet=0).levels
+    assert list(levels) == ["a.disk", "a.local_sky"] and found.levels == {}
+    charge = collect(prepare(dusty, obs, exposure)).charge
+    for level, one in zip(levels.values(), charge.data[2:], strict=True):
+        due = ready.detector.hardware.ipc.couple(one)
+        assert jnp.max(due) > 0
+        np.testing.assert_allclose(level, due, atol=1e-12 * jnp.max(due))
 
 
 def test_a_spectrograph_is_refused_where_it_would_mislead():
-    """Fails if few nodes, a rule with gaps or a counting detector go through."""
+    """Fails if few nodes, gaps, a counting detector or a known planet go through."""
     obs, sky = dispersed(), {"a": system()}
     with pytest.raises(ValueError, match="all nodes"):
         expected(sky, obs, visit(), nodes=1)
@@ -784,7 +798,15 @@ def test_a_spectrograph_is_refused_where_it_would_mislead():
     with pytest.raises(TypeError, match="camera"):
         Instrument(band.optics, "array", RULE, band.gain, camera=band.optics)
     with pytest.raises(ValueError, match="not linear in the light"):
-        source_response(prepare(sky, counting(obs), visit()), jnp.array([0.0, 0.1]))
+        source_response(sky, counting(obs), visit(), offset_arcsec=[0.0, 0.1])
+    # A law of the sky holds the light of its planet, so only its change is left there.
+    ready = prepare(sky, obs, visit())
+    seen = sources(ready.scene, ready.instrument.rule, ready.start_s, ready.stop_s)
+    at = seen.offset_arcsec[1] + 1e-3
+    with pytest.raises(ValueError, match="planet 0 of the scene is within a pixel"):
+        source_response(sky, obs, visit(), offset_arcsec=at)
+    found = source_response(sky, obs, visit(), offset_arcsec=-at)
+    assert not found.held.any() and found.image.data.any()
     assert "through ToySpectrograph" in str(obs)
 
 

@@ -39,6 +39,7 @@ def system(star=3e4, contrast=2e-5):
         jnp.linspace(3200, 3400, 4),
         jnp.array([0.0, 90, 180]),
         jnp.full((1, 4, 3), contrast),
+        held="linear",
     )
     return Scene.from_classical(
         FlatStar(star, 0.001),
