@@ -295,8 +295,7 @@ in `build_exposure`; the [image orientation page](image_orientation) draws the c
 
 ## S/N and exposure time
 
-The reduction belongs to optixstuff, which the jaxedith analytic path also
-ends at (the [jaxedith docs](https://jaxedith.readthedocs.io/en/latest/) build its calculator on the same equations); [how an exposure time is computed](https://optixstuff.readthedocs.io/en/latest/explanation/exposure_time.html) follows both roads. In short:
+The reduction belongs to optixstuff; [how an exposure time is computed](https://optixstuff.readthedocs.io/en/latest/explanation/exposure_time.html) follows it. In short:
 
 `snr(rates, detector, time_s, frame_time_s=..., post_processing=...)` and
 `exposure_time(rates, detector, target_snr, frame_time_s=..., post_processing=...)`

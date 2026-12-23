@@ -90,7 +90,7 @@ pip install coronagraphoto yippy eyepiece hwostyle zodi jaxedith matplotlib
 ```
 
 `yippy` supplies the public coronagraph (`fetch_yip("eac1_aavc_2d")`), `eyepiece` and `hwostyle` the
-figures, `zodi` the disk amplitude of the per-source tutorial, and `jaxedith` the third route of
+figures, `zodi` the disk amplitude of the per-source tutorial, and `jaxedith` the published route of
 the three-routes page. Each page downloads its public data on first use.
 
 ## Verifying the install

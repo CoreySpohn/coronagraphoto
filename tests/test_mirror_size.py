@@ -20,7 +20,7 @@ from optixstuff.aperture_table import IdealCircle
 from optixstuff.apertures import Circular
 from optixstuff.grids import Frame, PixelGrid, SkyOrientation
 from optixstuff.light import BandRule, Image, Lattice
-from optixstuff.optics import AbstractOptics
+from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, Transmission
 from optixstuff.toy_optics import ToyCoronagraph
 from optixstuff.warm_surface import WarmSurface
@@ -236,7 +236,7 @@ class Even(AbstractOptics):
     """A spot that lets through the same share everywhere, and an even sky in full."""
 
     diameter_m: float = eqx.field(static=True, default=D0)
-    support: None = None
+    support: Support = Support(1e9, "all of the plane")
     passed: float = 0.6
 
     @property

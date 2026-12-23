@@ -161,7 +161,7 @@ def _collect_in_windows(item, modes, time_bins):
     def in_window(nm):
         wavefront = Wavefront(modes, nm) if modes else None
         light = collect(ready, wavefront, time_bins=time_bins)
-        charge = light.charge.weigh("component", jnp.ones(len(light.missing_e)))
+        charge = light.total()
         return charge.data, charge.status, light.starlight_e
 
     charge, words, starlight_e = jax.lax.map(in_window, wavefronts_nm)
