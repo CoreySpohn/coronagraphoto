@@ -690,7 +690,7 @@ def test_a_dispersed_frame_holds_the_light_of_its_image():
     """
     record, light = expected({"a": system(dust=True)}, dispersed(), visit())
     per_pixel = np.array([0.08065008, 0.2016252, 4.032504, 0.9073134])
-    due = per_pixel * 25 * 0.05**2 / 0.063**2
+    due = np.append(per_pixel, 0) * 25 * 0.05**2 / 0.063**2  # nothing is warm
     found = light.charge.data.sum((1, 2))
     np.testing.assert_allclose(found, due, rtol=1e-5)
     np.testing.assert_allclose(record.data.sum(), due.sum() + 3.26 * 4800, rtol=1e-5)
