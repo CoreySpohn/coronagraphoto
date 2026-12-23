@@ -24,9 +24,9 @@ observatory = Observatory(
     },
     instruments={
         "imager": Instrument(
-            # An order of 128 reaches the edges of the array.
+            # An order of 136 reaches the edges of the array.
             optics=ToyCoronagraph(
-                VISIBLE, diameter_m=7.2, period_arcsec=0.3, order=128
+                VISIBLE, diameter_m=7.2, period_arcsec=0.3, order=136
             ),
             detector="visible",
             rule=BandRule.from_band(VISIBLE),
