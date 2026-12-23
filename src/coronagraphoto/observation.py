@@ -137,15 +137,20 @@ def positive_light(light: Array) -> Array:
 
 
 def _wavefront(ready, wavefront):
-    """Return what a drift and the command of the exposure add to the optics.
+    """Return what a drift, a history and the command of the exposure add to the optics.
 
     A wavefront that is given takes the place of the predicted one.
     """
     if wavefront is None:
         wavefront = ready.predicted_wavefront()
-    if ready.command is None or wavefront is None:
-        return ready.command if wavefront is None else wavefront
-    return wavefront + ready.command
+    return _both(wavefront, ready.known_wavefront())
+
+
+def _both(one, other):
+    """Add two wavefronts, either of which may be None."""
+    if one is None or other is None:
+        return other if one is None else one
+    return one + other
 
 
 def _mark(image: Image, where, word) -> Image:
@@ -303,9 +308,9 @@ def collect(
         wavefront: What a drift adds to the optics during this exposure. None takes
             what the telescope predicts, mean and scatter, with the kick of the slew
             (:meth:`~coronagraphoto.exposure.PreparedExposure.predicted_wavefront`).
-            One that is given takes its place. The command of the exposure is added
-            here, and the optics add their own. Optics that cannot take a wavefront
-            refuse a telescope with a drift.
+            One that is given takes its place. The command of the exposure and the
+            history of the telescope are added here, and the optics add their own.
+            Optics that cannot take a wavefront refuse a telescope with a drift.
         nodes: Number of wavelength nodes for the optics, for the preconditioner of a
             solver and never for a number that is reported. None takes the full rule.
             An instrument with a spectrograph needs all of them, because few nodes are

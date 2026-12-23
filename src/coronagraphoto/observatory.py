@@ -32,6 +32,7 @@ from hwoutils.leaves import (
 from hwoutils.precision import require_float64
 from jaxtyping import Array
 from optixstuff.camera import AbstractCamera
+from optixstuff.history import WavefrontHistory
 from optixstuff.light import BandRule, Passband, Pose
 from optixstuff.optics import AbstractOptics
 from optixstuff.spectral import Transmission
@@ -70,6 +71,11 @@ class Telescope(eqx.Module):
         drift: How the wavefront moves by itself, as named modes in nm, or None for a
             telescope that holds still. With a settling time a mode follows what drives
             it, such as heat, with a delay, and moves smoothly over short times.
+        history: What the wavefront is known to have done, as somebody worked it out: a
+            thermal run, a loop, a walk that was drawn before. None is for a telescope
+            of which nothing is known. The command of an exposure and the drift add to
+            it, mode by mode, and ``drift`` is what is not known about it, such as the
+            error of the run. The optics of every instrument have to answer its modes.
         pointing_error_mas: Where the star lands before the mask, minus where the
             pointing of the exposure puts it: (x, y) on the detector's axes, shape (2,).
             It is one value for as long as the star is not placed again, so each
@@ -134,11 +140,13 @@ class Telescope(eqx.Module):
         default=0.0, converter=as_float_leaf, kw_only=True
     )
     observer: AbstractObserver | None = eqx.field(default=None, kw_only=True)
+    history: WavefrontHistory | None = eqx.field(default=None, kw_only=True)
 
     def __check_init__(self):
         """Refuse a mirror that collects nothing, and parts of another kind."""
         _require_type("drift", self.drift, (Process, type(None)))
         _require_type("observer", self.observer, (AbstractObserver, type(None)))
+        _require_type("history", self.history, (WavefrontHistory, type(None)))
         for name, one in self.unknown.items():
             _require_type(f"unknown[{name!r}]", one, WavefrontError)
         for name, one in self.warm_surfaces.items():
@@ -164,6 +172,7 @@ class Telescope(eqx.Module):
             self.roll_error_deg,
             self.warm_surfaces,
             self.observer,
+            self.history,
         )
 
 
@@ -822,6 +831,8 @@ class Observatory(eqx.Module):
         else:
             area = f"{float(area):g} m2" if is_concrete(area) else "traced area"
         moves = f"drift in {', '.join(drift.names)}" if drift else "no drift"
+        if (history := self.telescope.history) is not None:
+            moves += f", a known history of {len(history.names)} modes"
         lines = [f"telescope: {area}, {moves}{_warm(self.telescope)}"]
         for name, detector in self.detectors.items():
             ny, nx = detector.grid.shape

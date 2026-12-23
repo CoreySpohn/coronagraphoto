@@ -117,8 +117,9 @@ def star_field(
     :func:`~coronagraphoto.observation.collect` gives the star for that wavefront.
 
     **The coefficients are the whole of a mode**, as ``StarField.at`` takes them: what
-    the exposure commands in a mode of ``names`` is not added to them. Other modes of
-    its command stay as they are.
+    the exposure commands in a mode of ``names``, and what the history of the telescope
+    has in one, is not added to them. Other modes stay as the command has them, plus the
+    mean of the history over the exposure.
 
     The copies are the wavelengths, the copies of the optics, and four places in a
     pixel, which integrate the light over it by the rule of Gauss. With pixels of 0.45
@@ -136,7 +137,7 @@ def star_field(
     """
     names, instrument, grid = tuple(names), ready.instrument, ready.detector.grid
     rule, rest = instrument.rule, None
-    if (held := ready.command) is not None:
+    if (held := ready.known_wavefront()) is not None:
         rows = [i for i, name in enumerate(held.names) if name not in names]
         others = [held.names[i] for i in rows]
         rest = Wavefront(others, held.mean_nm[np.array(rows, dtype=int)])

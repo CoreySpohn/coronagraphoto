@@ -570,6 +570,14 @@ def _check(exposures, ready, state, drift) -> None:
             )
         if one.slew_kick_nm is not None:
             raise ValueError("light that a slew adds is not in this law")
+        if one.telescope.history is not None:
+            raise ValueError(
+                "this law takes one wavefront for each exposure, and the telescope has "
+                "a history that moves inside it. Score whole frames with visit.law, "
+                "which follows it. Or, where it hardly moves inside an exposure, take "
+                "it off the telescope and put its mean into Exposure.command, from "
+                "history.over(start_s, stop_s).mean_nm"
+            )
         if one.instrument.camera is not None:
             raise ValueError("this law holds images, and not spectra")
         if not one.detector.gaussian_reads:

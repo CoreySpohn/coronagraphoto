@@ -20,8 +20,8 @@ from priorities import Process
 from skyscapes.scene import Scene
 
 from coronagraphoto.exposure import Exposure, Frame, _detectors_of, prepare_all
-from coronagraphoto.frames import _draw, _named_key
-from coronagraphoto.observation import collect
+from coronagraphoto.frames import _draw, _named_key, _split_history
+from coronagraphoto.observation import _both, collect
 from coronagraphoto.observatory import Observatory
 from coronagraphoto.visit import _drift_of, _on_each_detector
 
@@ -166,13 +166,15 @@ def _remember(key, flow, noise, shape) -> Array:
 
 def _collect_disturbed(item, modes):
     """Return the charge of an exposure while its errors move, and its status."""
-    ready, moved_nm, errors = item
+    whole, moved_nm, errors = item
+    ready, past = _split_history(whole, len(moved_nm))
 
     def in_window(window):
-        nm, (path_nm, log_amplitude) = window
+        nm, known, (path_nm, log_amplitude) = window
         optics = ready.instrument.optics.with_errors(path_nm, log_amplitude)
         disturbed = replace(ready, instrument=replace(ready.instrument, optics=optics))
-        light = collect(disturbed, Wavefront(modes, nm) if modes else None).charge
+        wavefront = _both(Wavefront(modes, nm) if modes else None, known)
+        light = collect(disturbed, wavefront).charge
         star = light.data[0]
         if ready.telescope.diameter_m is not None:
             # The area is that of the design. Errors on the pupil are not another share
@@ -184,6 +186,6 @@ def _collect_disturbed(item, modes):
             star = star * (design / errored)
         return star, jnp.bitwise_or.reduce(light.status, axis=0)
 
-    star, words = jax.lax.map(in_window, (moved_nm, errors))
-    calm = collect(ready).charge.data[1:].sum(axis=0)
+    star, words = jax.lax.map(in_window, (moved_nm, past, errors))
+    calm = collect(whole).charge.data[1:].sum(axis=0)
     return star.mean(axis=0) + calm, jnp.bitwise_or.reduce(words, axis=0)

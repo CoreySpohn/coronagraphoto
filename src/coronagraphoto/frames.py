@@ -12,7 +12,7 @@ from optixstuff.light import Image, Wavefront
 from skyscapes.scene import Scene
 
 from coronagraphoto.exposure import Exposure, Frame, _detectors_of, prepare_all
-from coronagraphoto.observation import collect, read
+from coronagraphoto.observation import _both, collect, read
 from coronagraphoto.observatory import Observatory
 from coronagraphoto.visit import (
     StarImage,
@@ -37,10 +37,10 @@ def simulate(
 ) -> tuple[Frame, ...]:
     """Draw records from the camera, and not from the law of a visit.
 
-    Nothing here is linearized. One history of the drift runs through all exposures of
-    all detectors, on top of what is left of each slew, which acts once. Every exposure
-    is the mean of its images in short windows, and its detector draws one read of that
-    charge.
+    Nothing here is linearized. One path of the drift runs through all exposures of all
+    detectors, on top of the known history of the telescope and of what is left of each
+    slew, which acts once. Every exposure is the mean of its images in short windows,
+    and its detector draws one read of that charge.
 
     The sky and the observatory are the truth. To draw a shared value, fill the drawn
     one in.
@@ -57,7 +57,8 @@ def simulate(
             one by one with one key. Two slews that end in one second are drawn alike.
         image: Star image that exposures share, or several, each drawn once, or None.
         windows: Parts of an exposure in which the wavefront holds still. The scatter of
-            the drift inside one of them is missing from the light.
+            the drift inside one of them is missing from the light. That of the history
+            is there.
         time_bins: As for :func:`~coronagraphoto.observation.collect`, in each window.
     """
     exposures = tuple(exposures)
@@ -145,6 +146,21 @@ def _in_windows(drift, path, slewed_nm, since_s, ready, windows) -> Array:
     return jax.vmap(mean_nm)(edges_s[:-1], edges_s[1:])
 
 
+def _split_history(ready, windows):
+    """Take the history off an exposure, and give it for equal parts of the time.
+
+    Returns:
+        The exposure of a telescope without one, and the wavefronts with the windows
+        first, or None.
+    """
+    telescope = ready.telescope
+    if telescope.history is None:
+        return ready, None
+    edges_s = jnp.linspace(ready.start_s, ready.stop_s, windows + 1)
+    past = jax.vmap(telescope.history.over)(edges_s[:-1], edges_s[1:])
+    return replace(ready, telescope=replace(telescope, history=None)), past
+
+
 def _draw(identity, ready, charge, words, key) -> Frame:
     """Read the charge of an exposure once."""
     detector, plan = ready.detector, ready.plan
@@ -157,13 +173,15 @@ def _draw(identity, ready, charge, words, key) -> Frame:
 def _collect_in_windows(item, modes, time_bins):
     """Return the charge of an exposure while its wavefront moves, and its status."""
     ready, wavefronts_nm, pattern = item
+    ready, past = _split_history(ready, len(wavefronts_nm))
 
-    def in_window(nm):
-        wavefront = Wavefront(modes, nm) if modes else None
+    def in_window(window):
+        nm, known = window
+        wavefront = _both(Wavefront(modes, nm) if modes else None, known)
         light = collect(ready, wavefront, time_bins=time_bins)
         charge = light.total()
         return charge.data, charge.status, light.starlight_e
 
-    charge, words, starlight_e = jax.lax.map(in_window, wavefronts_nm)
+    charge, words, starlight_e = jax.lax.map(in_window, (wavefronts_nm, past))
     words = jnp.bitwise_or.reduce(words, axis=0)
     return charge.mean(axis=0) + starlight_e[0] * pattern, words
