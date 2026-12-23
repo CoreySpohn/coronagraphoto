@@ -1144,6 +1144,7 @@ def star_only(**where):
         planet_mass_Msun=(),
         dist_pc=10.0,
         **orbit,
+        dust_free=True,
         **where,
     )
 
