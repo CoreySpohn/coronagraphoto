@@ -225,9 +225,9 @@ def test_a_history_that_errs_is_known_up_to_its_error(delivery):
     """Fails if an error of the history is not in the error of a planet.
 
     The run is wrong by 2 pm in each mode, which forgets in 5000 s, and the law is told
-    so. Real errors of the planet over the quoted ones, in 100 visits: 1.06 in 700, and
-    0.86 to 1.21 in each hundred of them. A law that takes the history for exact quotes
-    errors that are too small by a factor of several.
+    so. Real errors of the planet over the quoted ones: 1.05 in 1900 visits, about which
+    a hundred of them scatter by 0.07. These hundred give 1.21. A law that takes the
+    history for exact quotes errors that are too small by a factor of several.
     """
     star, history = delivery
     cheap = replace(star, rest=ToyCoronagraph(BAND, D, 12 * LOD, order=36))

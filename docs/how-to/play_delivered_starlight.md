@@ -331,7 +331,7 @@ except ValueError as reason:
     print(str(reason)[:95], "...")
 ```
 
-## Three deliveries, and how to write them down
+## Other deliveries, and how to write them down
 
 **A linear model of an observatory, for a data challenge.** Its makers send a field, a response per
 nm of each segment, and the path errors of a run. That is the first example of this page. One
@@ -351,6 +351,18 @@ print(f"{play(star, loop).sum() / stars[1].sum():.2f} of the starlight of the op
 
 **A video of the total light of a dark hole**, such as a run of a thermal model without its fields.
 That is `star_from_series(..., images=video, held="bins")` above.
+
+**A linear model that holds the dark hole only.** Then say which samples of the grid are known,
+and list those alone, row by row, in the last axis of the field and of the response:
+
+```python notest
+star = DeliveredStar(package, grid=samples, known=dark_hole, field=listed, response=listed_slopes, ...)
+```
+
+A pixel that would need a sample from outside of the hole is marked as unknown. It takes about two
+samples and four pixels from the edge of the hole until the first pixel is known, so ask for a
+wider region than the one that you look at. The files of `hwo_sim` have this form, with contrast
+as their unit, and `tiptilt.hwo_sim_star` reads them.
 
 ## A telescope that moves in time, before any optic
 
