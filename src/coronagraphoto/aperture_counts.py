@@ -235,6 +235,8 @@ class Background(eqx.Module):
         round_dust: Whether the dust is known to look the same at every roll.
         made_of: Optics, wavefront, pixels and pose of the image, which a table of
             the planet's light has to share.
+        magnification: The telescope's diameter over the one that the optics are drawn
+            for, or None.
     """
 
     parts: Array
@@ -256,6 +258,7 @@ class Background(eqx.Module):
     local_sky: Array
     plan: FramePlan
     made_of: Any
+    magnification: Array | None
     round_dust: bool = eqx.field(static=True)
 
     def revisit(self, roll_deg: ArrayLike, local_sky: ArrayLike) -> "Background":
@@ -326,8 +329,10 @@ class Background(eqx.Module):
             table: From :func:`reduce_to_apertures` for the same optics, pixels, pose,
                 drift and mirror command. A table of others is refused. One that was
                 built by hand, without ``made_of``, is checked for its wavelengths
-                only.
-            offset_arcsec: Place of the planet east and north of the star, shape (2,).
+                and for the diameter of its frame only. A table is in the drawing of
+                the optics, so one serves every ``Telescope.diameter_m``.
+            offset_arcsec: Place of the planet east and north of the star on the sky,
+                shape (2,).
             subtraction: No default: it would promise that every planet can be seen.
 
         Returns:
@@ -341,6 +346,8 @@ class Background(eqx.Module):
         """
         if not np.array_equal(table.nodes_nm, self.rule.nodes_nm):
             raise ValueError("the table holds for other wavelengths than the exposure")
+        _require_diameter(self.made_of[0], table.offsets_arcsec.frame)
+        size = 1.0 if self.magnification is None else self.magnification
         offset_arcsec = as_float_leaf(offset_arcsec)
         if table.made_of is not None:
             offset_arcsec = _refuse_if(
@@ -351,7 +358,7 @@ class Background(eqx.Module):
                 "exposure with the same instrument and settings",
             )
         x, y = self.pointing.detector_offsets_arcsec(*offset_arcsec, -1)
-        place = jnp.stack((x, y))
+        place = size * jnp.stack((x, y))
         throughput, status = table.at(place)
         throughput = throughput.reshape(2, -1)
         ideal = isinstance(table.aperture, IdealCircle)
@@ -375,7 +382,8 @@ class Background(eqx.Module):
         status = status | _marks_under(self.words, at, on)
         radius = table.aperture.radius_lod
         radius = radius * frame.lod_to_arcsec(frame.reference_wavelength_nm)
-        status |= jnp.where(self.moved_arcsec > _MOST_MOVED * radius, BLUR_LEFT_OUT, 0)
+        moved = size * self.moved_arcsec
+        status |= jnp.where(moved > _MOST_MOVED * radius, BLUR_LEFT_OUT, 0)
         # No value where the status is unknown, so that derivatives stay finite.
         known = ~is_unknown(status)
         values = (background, response, read, reference + read[1])
@@ -455,6 +463,7 @@ def _collect_background(ready, planet, wavefront, time_bins) -> Background:
         local_sky=background(scene, rule, middle),
         plan=plan,
         made_of=_made_of(ready, wavefront),
+        magnification=ready.magnification,
         round_dust=scene.disk is None or isinstance(scene.disk, AYOExozodi),
     )
 
@@ -512,7 +521,8 @@ def reduce_to_apertures(
             place defines what is hidden, and
             :meth:`~optixstuff.aperture_table.ApertureTable.at` says how fine it is.
             The diameter of its frame has to be that of the optics, or smaller for an
-            inscribed one.
+            inscribed one. Places and frame are in the drawing of the optics, so
+            ``Telescope.diameter_m`` does not enter.
         wavefront: As for :func:`~coronagraphoto.observation.collect`.
         batch_size: Places worked out at a time. More take more memory.
     """

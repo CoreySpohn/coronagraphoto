@@ -260,3 +260,153 @@ For planets that are not in a scene (a population drawn from priors),
 {func}`coronagraphoto.aperture_rates` takes an east and a north offset and either a planet
 photon flux density or a contrast, and maps under `jax.vmap` the same way; see the
 [aperture tables page](../explanation/exposure_time.md).
+
+## A study of mirror sizes
+
+`Telescope.diameter_m` makes the diameter of the mirror a number like any other: it can
+be mapped over and differentiated, and one optic, detector, aperture table and compiled
+program serve every size. **The design grows with the mirror, pixels included.** A mirror
+s times as wide as the optics are drawn for (`AbstractOptics.diameter_m`) sees every angle
+on the sky s times as large in that drawing and collects s squared times the light. Masks,
+stops, wavefronts in nm, pixels and their noise stay as they are, the field of view is
+fixed in lambda/D, and a pixel sees 1/s of its angle on the sky. Pixels of a fixed angle,
+a mask of a fixed size, or segments and gaps of a fixed size are another optic.
+
+The area is not typed: it is the `open_share` of the optics times the disk of the
+diameter. This study uses the small toy coronagraph, drawn for 6.5 m, and an Earth twin
+at 10 pc, 0.1 arcsec from its star.
+
+```{code-cell} ipython3
+from chargedup import IntegratingDetector as Hardware
+from chargedup.integration import IntegratingDetector
+from hwoutils.constants import arcsec2rad
+from hwoutils.conversions import lambda_d_to_arcsec
+from optixstuff.grids import Frame, PixelGrid
+from optixstuff.light import BandRule
+from optixstuff.spectral import Transmission
+from optixstuff.toy_optics import ToyCoronagraph
+from skyscapes.physical_model import GridPhysicalModel
+from skyscapes.scene import FlatStar, PrecomputedZodi
+
+from coronagraphoto.aperture_counts import (
+    Subtraction,
+    collect_background,
+    reduce_to_apertures,
+)
+from coronagraphoto.exposure import Exposure, prepare
+from coronagraphoto.observation import detector_places
+from coronagraphoto.observatory import Instrument, Observatory, Telescope
+
+band = Band(525.0, 575.0)
+drawn_m = 6.5
+lod = float(lambda_d_to_arcsec(1.0, 550.0, drawn_m))
+twin = Planet(
+    [1.0],
+    GridPhysicalModel(
+        [500.0, 600.0], [0.0, 180.0], np.full((1, 2, 2), 2e-10), held="linear"
+    ),
+)
+sky = {
+    "star": Scene.from_classical(
+        FlatStar(1e8),
+        twin,
+        dist_pc=10.0,
+        star_mass_Msun=1.0,
+        planet_mass_Msun=Mearth2kg / Msun2kg,
+        a_AU=1.0,
+        e=0.0,
+        i_rad=0.0,
+        W_rad=np.pi / 2,  # east of the star
+        w_rad=0.0,
+        M0_rad=0.0,
+        dust_free=True,
+        local_zodi=PrecomputedZodi(
+            [500.0, 600.0], np.full(2, 1e-3 / arcsec2rad**2), held="linear"
+        ),
+    )
+}
+camera = Instrument(
+    ToyCoronagraph(band, diameter_m=drawn_m, period_arcsec=0.6, order=64),
+    "camera",
+    BandRule.from_band(band),
+    Transmission([525.0, 575.0], [0.3, 0.3]),
+)
+chip = IntegratingDetector(
+    Hardware(
+        pixel_scale_arcsec=0.45 * lod,
+        shape=(61, 61),
+        qe=0.9,
+        dark_current_e_per_pixel_s=3e-5,
+        read_noise_e_rms=1.0,
+    )
+)
+study = Observatory(Telescope(diameter_m=drawn_m), {"camera": chip}, {"cam": camera})
+visit = Exposure(
+    "one",
+    target="star",
+    instrument="cam",
+    start_s=0.0,
+    pointing=ox.Pointing(180.0),
+    plan=FramePlan(100.0, 36),
+)
+subtraction = Subtraction(
+    star_residual=0.0,
+    disk_residual=0.0,
+    rolls=2,
+    reference_share=0.0,
+    basis="photon and read noise only",
+)
+sizes_m = jnp.linspace(5.0, 11.0, 13)
+```
+
+The table is in the drawing of the optics, where a planet at a fixed place on the sky
+moves outward as the mirror grows. So the lattice covers its places at all sizes, and the
+table is made once.
+
+```{code-cell} ipython3
+ready = prepare(sky, study, visit)
+offset = jnp.array([0.1, 0.0])  # east and north of the star, on the sky
+x, y = np.asarray(detector_places(ready, offset))[0]
+step = chip.cells().basis[0][0] / 4
+first, last = (x * sizes_m[i] / drawn_m for i in (0, -1))
+count = int(np.ceil(float(last - first) / step)) + 5
+places = PixelGrid.regular(
+    (9, count),
+    step,
+    "arcsec",
+    center=(2 - float(first) / step, 4 - float(y) / step),
+    frame=Frame(550.0, drawn_m, "circumscribed"),
+)
+table = reduce_to_apertures(ready, Circular(0.7), places)
+
+
+def time_s(diameter_m):
+    """Time to a signal to noise ratio of 7 for one diameter."""
+    telescope = eqx.tree_at(lambda t: t.diameter_m, study.telescope, diameter_m)
+    one = prepare(sky, eqx.tree_at(lambda o: o.telescope, study, telescope), visit)
+    around = collect_background(one, 0)
+    here = around.counts(table, around.offset_arcsec, subtraction)
+    return here.visit_time_s(around.flux, 7.0)
+
+
+times_s = jax.jit(jax.vmap(time_s))(sizes_m)
+slope = jax.grad(time_s)(drawn_m)
+print(f"at 6.5 m: {time_s(drawn_m) / 3600:.3g} h")
+print(f"d ln(time) / d ln(diameter) at 6.5 m: {slope * drawn_m / time_s(drawn_m):.2f}")
+```
+
+```{code-cell} ipython3
+fig, ax = plt.subplots(figsize=(4.6, 3.0), layout="constrained")
+ax.loglog(sizes_m, times_s / 3600, "o-", ms=3, color="0.15")
+ax.set_xlabel("Diameter [m]")
+ax.set_ylabel("Time to S/N = 7 [hours]")
+plt.show()
+```
+
+Far from a mask the time falls between the second and the fourth power of the diameter:
+the planet gives s squared times the photons, and the light of the sky in the aperture does
+not change. This planet is near the inner edge of the toy mask, where a wider mirror also
+moves it out in lambda/D to where more of its light passes, so the time falls much faster.
+A diameter changes what a mirror sees and collects
+and nothing else: it says nothing about what such a mirror costs or whether its stability
+is the same.

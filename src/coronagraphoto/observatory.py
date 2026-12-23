@@ -8,6 +8,7 @@ instrument, and what was commanded on the :class:`~coronagraphoto.exposure.Expos
 Every number that a fit may move is an array. Names, grids and bands are static.
 """
 
+import math
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
@@ -45,6 +46,7 @@ def _is_none(x) -> bool:
 
 _AREA_ROOM = 0.1  # tol: physical, spiders, gaps and a soft edge between two areas
 _PIXEL_ROOM = 0.01  # tol: physical, a pixel size written with two or three digits
+_SIZE_ROOM = 0.01  # tol: physical, one diameter written with two or three digits
 _OUTSIDE_BAND = 0.01  # tol: physical, share of a filter that a rule may leave out
 
 
@@ -61,9 +63,10 @@ class Telescope(eqx.Module):
     """What all instruments share.
 
     Attributes:
-        area_m2: Open area of the entrance pupil, in m^2. The optics count a photon that
-            arrives on this area as one. An observatory refuses optics whose entrance
-            pupil has an open area that differs by over 10 percent.
+        area_m2: Open area of the entrance pupil, in m^2, or None with a
+            ``diameter_m``. The optics count a photon that arrives on this area as one.
+            An observatory refuses optics whose entrance pupil has an open area that
+            differs by over 10 percent.
         drift: How the wavefront moves by itself, as named modes in nm, or None for a
             telescope that holds still.
         pointing_error_mas: Where the star lands before the mask, minus where the
@@ -77,10 +80,32 @@ class Telescope(eqx.Module):
             anything else that shines into the beam. Its light passes mask and stops as
             an even sky does, and then all losses of an instrument, so its emissivity is
             counted ahead of those losses.
+        diameter_m: Diameter of the mirror in m, or None for the one that the optics of
+            each instrument are drawn for (``AbstractOptics.diameter_m``). It is a
+            number that can be varied and differentiated: **the design grows with the
+            mirror, pixels included.** A mirror s times as wide as a drawing sees
+            every angle on the sky s times as large in that drawing, and collects s^2
+            times the light, so one optic, table and compiled program serve every
+            size. Masks, stops, wavefronts and drifts in nm, pixels and their noise do
+            not change, the field of view is fixed in lambda/D and so shrinks on the
+            sky, and a pixel of a mirror s times as wide sees 1/s of the drawn angle.
+            Pixels of a fixed angle, a mask of a fixed size in um at another focal
+            ratio, and segments and gaps of a fixed size are another drawing: another
+            optic. Errors in ``unknown`` keep their spectrum in cycles per meter, so
+            a wider mirror has more ripples across it.
+
+            The area is then made: the ``open_share`` of the optics times pi/4 D^2,
+            and ``area_m2`` is None. Only for optics that do not say their open share
+            does ``area_m2`` have to be given, and it is the area of the mirror **as
+            drawn**, which is scaled by s^2. A measured :class:`ZeroPoint` is that of
+            the mirror as drawn too, and is scaled by s^2.
     """
 
-    area_m2: Array = eqx.field(converter=as_float_leaf)
+    area_m2: Array | None = eqx.field(default=None, converter=optional(as_float_leaf))
     drift: Process | None = None
+    diameter_m: Array | None = eqx.field(
+        default=None, converter=optional(as_float_leaf), kw_only=True
+    )
     pointing_error_mas: Array = eqx.field(
         default=(0.0, 0.0), converter=as_float_leaf, kw_only=True
     )
@@ -92,20 +117,28 @@ class Telescope(eqx.Module):
     )
 
     def __check_init__(self):
-        """Refuse an area that collects nothing, and parts of another kind."""
+        """Refuse a mirror that collects nothing, and parts of another kind."""
         _require_type("drift", self.drift, (Process, type(None)))
         for name, one in self.unknown.items():
             _require_type(f"unknown[{name!r}]", one, WavefrontError)
         for name, one in self.warm_surfaces.items():
             _require_type(f"warm_surfaces[{name!r}]", one, WarmSurface)
-        if self.area_m2.shape != ():
-            raise ValueError("area_m2 must be one number")
-        require_range("area_m2", self.area_m2, 0.0, open_low=True)
+        if self.area_m2 is None and self.diameter_m is None:
+            raise ValueError("a telescope needs area_m2 or diameter_m")
+        for name in ("area_m2", "diameter_m"):
+            if (value := getattr(self, name)) is not None:
+                if value.shape != ():
+                    raise ValueError(f"{name} must be one number")
+                require_range(name, value, 0.0, open_low=True)
         if self.pointing_error_mas.shape != (2,):
             raise ValueError("pointing_error_mas must have shape (2,): (x, y)")
         require_range("pointing_error_mas", self.pointing_error_mas)
         require_float64(
-            "a telescope", self.area_m2, self.pointing_error_mas, self.warm_surfaces
+            "a telescope",
+            self.area_m2,
+            self.diameter_m,
+            self.pointing_error_mas,
+            self.warm_surfaces,
         )
 
 
@@ -182,7 +215,7 @@ class Instrument(eqx.Module):
     ============================ ====================================================
     Loss                         Where it is counted
     ============================ ====================================================
-    Collecting area              ``Telescope.area_m2``
+    Collecting area              ``Telescope``: ``area_m2`` or ``diameter_m``
     Focal mask and pupil stops   ``optics``: 1 is a photon on the entrance pupil
     Mirrors, filter and prism    ``gain``, as a ``Transmission``
     Light beside the lenslets    ``camera``
@@ -194,6 +227,7 @@ class Instrument(eqx.Module):
 
     A :class:`ZeroPoint` is a measurement of the area, the mirrors, the filter and the
     yield together. With one, neither ``area_m2`` nor ``quantum_yield`` is applied.
+    It was measured with the mirror as drawn: ``Telescope.diameter_m`` scales it.
     Cosmic rays are not in such a rate, so ``cosmic_ray_survival`` is applied either
     way. :meth:`response` is the product.
 
@@ -290,10 +324,32 @@ class Instrument(eqx.Module):
         """
         kept = self.cosmic_ray_survival
         if isinstance(self.gain, ZeroPoint):
+            if telescope.diameter_m is not None:
+                kept = kept * (telescope.diameter_m / self.optics.diameter_m) ** 2
             return kept * self.gain.electrons_per_photon_m2(self.rule)
         nodes = self.rule.nodes_nm
         measured = self.gain(nodes) * detector.quantum_yield(nodes)
-        return kept * telescope.area_m2 * measured
+        return kept * self.collecting_area_m2(telescope) * measured
+
+    def collecting_area_m2(self, telescope: Telescope) -> Array:
+        """Return the open area in m^2 that collects light for this instrument.
+
+        Args:
+            telescope: The telescope that feeds this instrument. Without a
+                ``diameter_m`` its ``area_m2`` is the answer.
+
+        Returns:
+            With a ``diameter_m``, the open share of the optics times the disk of that
+            diameter, or ``area_m2`` of the mirror as drawn times the square of the
+            diameter over the drawn one, for optics that do not say their share.
+        """
+        diameter = telescope.diameter_m
+        if diameter is None:
+            return telescope.area_m2
+        share = self.optics.open_share
+        if share is None:
+            return telescope.area_m2 * (diameter / self.optics.diameter_m) ** 2
+        return share * math.pi / 4 * diameter**2
 
 
 def _require_covered(band, gain: Transmission) -> None:
@@ -345,16 +401,59 @@ def _reach(instrument, detector):
 
 def _require_area(name, telescope, instrument) -> None:
     """Refuse an area of the telescope that is not that of the pupil of the optics."""
-    if isinstance(instrument.gain, ZeroPoint) or not is_concrete(telescope.area_m2):
+    area_m2 = telescope.area_m2
+    if area_m2 is None or isinstance(instrument.gain, ZeroPoint):
+        return
+    if not is_concrete(area_m2):
         return
     open_m2 = instrument.optics.open_area_m2()
     if open_m2 is None:
         return
-    area = float(telescope.area_m2)
+    area = float(area_m2)
     if abs(area / open_m2 - 1) > _AREA_ROOM:
         raise ValueError(
             f"the telescope has an area of {area:g} m2, and the entrance pupil of the "
             f"optics of {name!r} is open over {open_m2:.3g} m2"
+        )
+
+
+def _require_sizes(telescope, instruments) -> None:
+    """Refuse optics, and an area, that do not fit the way the mirror's size is said."""
+    drawn = {name: part.optics.diameter_m for name, part in instruments.items()}
+    if telescope.diameter_m is None:
+        known = [size for size in drawn.values() if size is not None]
+        if known and max(known) > (1 + _SIZE_ROOM) * min(known):
+            raise ValueError(
+                f"the optics are drawn for mirrors of different sizes, {drawn} m, and "
+                "there is one mirror: say its size in Telescope.diameter_m, and each "
+                "drawing is magnified to it"
+            )
+        return
+    silent = [name for name, size in drawn.items() if size is None]
+    if silent:
+        raise ValueError(
+            f"the optics of {silent} do not say what diameter they are drawn for, so "
+            "Telescope.diameter_m cannot magnify them"
+        )
+    need = [
+        name
+        for name, part in instruments.items()
+        if not isinstance(part.gain, ZeroPoint) and part.optics.open_share is None
+    ]
+    if telescope.area_m2 is None:
+        if need:
+            raise ValueError(
+                f"the optics of {need} do not say their open share: give area_m2 too, "
+                "the open area of the mirror as they are drawn"
+            )
+    elif not need:
+        raise ValueError(
+            "area_m2 stands beside diameter_m, which makes the area: leave area_m2 out"
+        )
+    elif len({drawn[name] for name in need}) > 1:
+        raise ValueError(
+            f"area_m2 is that of the mirror as drawn, and the optics of {need} are "
+            "drawn for different sizes"
         )
 
 
@@ -441,6 +540,8 @@ class Observatory(eqx.Module):
                     instrument.camera,
                     self.detectors[instrument.detector].hardware,
                 )
+        _require_sizes(self.telescope, self.instruments)
+        for name, instrument in self.instruments.items():
             _require_area(name, self.telescope, instrument)
         for name, changed in self.settings.items():
             self._check_setting(name, changed)
@@ -601,7 +702,12 @@ class Observatory(eqx.Module):
     def __str__(self) -> str:
         """Describe the parts in one line each."""
         drift, area = self.telescope.drift, self.telescope.area_m2
-        area = f"{float(area):g} m2" if is_concrete(area) else "traced area"
+        diameter = self.telescope.diameter_m
+        if diameter is not None:
+            size = is_concrete(diameter)
+            area = f"{float(diameter):g} m wide" if size else "traced diameter"
+        else:
+            area = f"{float(area):g} m2" if is_concrete(area) else "traced area"
         moves = f"drift in {', '.join(drift.names)}" if drift else "no drift"
         lines = [f"telescope: {area}, {moves}{_warm(self.telescope)}"]
         for name, detector in self.detectors.items():

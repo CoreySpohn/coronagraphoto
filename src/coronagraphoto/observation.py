@@ -18,6 +18,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import arcsec2rad
+from hwoutils.leaves import is_concrete
 from hwoutils.status import BLUR_LEFT_OUT, PIXEL_UNKNOWN, SOURCE_LEFT_OUT
 from jax import Array
 from optixstuff import Pointing
@@ -151,18 +152,19 @@ def _turn_rad(pointing, time_bins=1):
     return jnp.radians(jnp.abs(turn_deg)) / time_bins
 
 
-def _follow(pointing, offset_arcsec, moved_arcsec, i=0, time_bins=1):
+def _follow(ready, offset_arcsec, moved_arcsec, i=0, time_bins=1):
     """Return the pointing at two instants of a time bin, and where sources are then.
 
-    Offsets and ways are (east, north) from the star, shape (..., 2), and the places are
-    on the detector.
+    Offsets and ways are (east, north) from the star on the sky, shape (..., 2), and the
+    places are on the detector, in the drawing of the optics.
     """
+    pointing = ready.pointing
     views = [pointing.at((i + 0.5 + side) / time_bins) for side in _SIDES]
     places = []
     for view, side in zip(views, _SIDES, strict=True):
         xy = offset_arcsec + side * moved_arcsec
         places.append(view.detector_offsets_arcsec(*xy.T, parity=-1))
-    return views, [jnp.stack(place, axis=-1) for place in places]
+    return views, [ready.magnified(jnp.stack(place, axis=-1)) for place in places]
 
 
 def _draw(optics, node, offset, diameter, path, rest) -> tuple[Image, Array]:
@@ -208,13 +210,21 @@ def collect(
     observatory adds nodes for its pixels to a rule that says nothing about their
     number, so this happens to a rule with a given one.
 
+    **A diameter** (``Telescope.diameter_m``) magnifies the sky in front of the drawing
+    of the optics: places of star and planets, their way in the exposure, the star's
+    diameter and the pointing times s, the light of the disk, of the local sky and of
+    warm parts per solid angle over s^2, and the area times s^2. The image is in the
+    drawing: a pixel of a mirror s times as wide sees 1/s of its angle on the sky.
+
     **Warm parts** of the telescope shine as an even sky: mask and stops act on their
     light. Those of the instrument sit behind the stop, and their light is even over the
     detector: a pixel of solid angle W gets their radiance times A W times
     ``instrument.response``, with A the open area of the whole pupil, whatever the
     optics are. This takes the parts to fill the beam of the whole pupil and no more:
     behind a cold stop that leaves 0.8 of that area in view, give 0.8 of the
-    emissivity. Neither light turns with the roll or changes with the date.
+    emissivity. Neither light turns with the roll or changes with the date. Neither
+    depends on ``Telescope.diameter_m``: a pixel of the drawing collects over an area
+    that grows as fast as its solid angle shrinks.
 
     **A spectrograph** takes the light of the optics one wavelength at a time, all
     components together, and the frame is the sum of what it puts on the detector. A
@@ -290,13 +300,18 @@ def collect(
         sky = sources(scene, rule, start, stop)
         moved = sky.ends_arcsec[:, 1] - sky.ends_arcsec[:, 0]
         path = jnp.hypot(*moved.T) + jnp.hypot(*sky.offset_arcsec.T) * turn_rad
-        views, places = _follow(ready.pointing, sky.offset_arcsec, moved, i, time_bins)
+        path = ready.magnified(path)
+        diameter_arcsec = ready.magnified(sky.diameter_arcsec[0])
+        views, places = _follow(ready, sky.offset_arcsec, moved, i, time_bins)
         counts, center = electrons(sky.flux), places[0][0]
         dust = even = None
         if scene.disk is not None:
             lattice = optics.lattice(grid)
             seen = views[:1] if ready.pointing.roll_stop_deg is None else views
-            flux = [lattice_flux(scene, rule, middle, lattice, view) for view in seen]
+            flux = [
+                lattice_flux(scene, rule, middle, lattice, view, ready.magnification)
+                for view in seen
+            ]
             flux = sum(flux) / len(flux)
             dust = jnp.moveaxis(electrons(jnp.moveaxis(flux, 0, -1)), -1, 0)
             # A sample that looks past the room of the lattice has got no dust there.
@@ -310,13 +325,15 @@ def collect(
             beyond = (jnp.abs(i - (nx - 1) / 2) * across > lattice.room_arcsec) | (
                 jnp.abs(j - (ny - 1) / 2) * up > lattice.room_arcsec
             )
+        # Light per solid angle: the drawing holds that of s^-2 as much sky.
+        per_angle = ready.magnified(1.0) ** 2
         if scene.local_zodi is not None:
-            even = electrons(background(scene, rule, middle))
+            even = electrons(background(scene, rule, middle)) / per_angle
 
         def through_optics(nodes_nm, counts, dust, even, ahead, behind):
             """Return the image of each component, summed over some of the nodes."""
             one = partial(draw, nodes_nm)
-            star = one((True, center, sky.diameter_arcsec[0], counts[:, 0], path[0]))
+            star = one((True, center, diameter_arcsec, counts[:, 0], path[0]))
             planets = disk = local_sky = thermal = dark = jax.tree.map(
                 jnp.zeros_like, star
             )
@@ -353,7 +370,9 @@ def collect(
             image, missing = through_optics(*jax.tree.map(lambda x: x[None], node))
             return camera.disperse(image, node[0], detector.cells()), missing
 
-        warm = [None if x is None else electrons(x) for x in (ahead, behind)]
+        warm = [
+            None if x is None else electrons(x) / per_angle for x in (ahead, behind)
+        ]
         parts = jnp.asarray(few.nodes_nm), counts.T, dust, even, *warm
         if camera is None:
             light, missing = through_optics(*parts)
@@ -366,6 +385,7 @@ def collect(
     # The star keeps its place on the detector while the roll turns about it.
     star = sources(scene, rule, ready.start_s, ready.stop_s).offset_arcsec[0]
     star = ready.pointing.at(0.5).detector_offsets_arcsec(*star, parity=-1)
+    star = ready.magnified(jnp.stack(star))
     charge = _mark_beyond(ready, charge, star)
     return Collected(charge, starlight_e, missing_e)
 
@@ -485,11 +505,14 @@ def source_response(
         apart = jnp.hypot(*(seen.offset_arcsec[1:] - offset).T)
         radius = _closest_arcsec(ready, offset, wavefront)
         near = scene.valid & (apart < radius)
-        if near.any():
+        why = "of this place, and a law of this sky holds its light: give planet, or "
+        why += "take it out"
+        if not is_concrete(near):
+            offset = eqx.error_if(offset, near.any(), f"a planet is within reach {why}")
+        elif near.any():
             raise ValueError(
-                f"planet {near.argmax()} of the scene is within {radius:.3g} arcsec of "
-                "this place, and a law of this sky holds its light: give planet, or "
-                "take it out"
+                f"planet {near.argmax()} of the scene is within {radius:.3g} arcsec "
+                f"{why}"
             )
     else:
         if not 0 <= planet < scene.n_planets or not scene.valid[planet]:
@@ -518,14 +541,15 @@ def source_response(
 
 
 def _closest_arcsec(ready, offset, wavefront):
-    """Return how close two sources may stand and still be told apart.
+    """Return how close two sources may stand on the sky and still be told apart.
 
     It is one over the cutoff of the optic's image, a wavelength over the diameter at
     the blue end of the band, and never less than a pixel.
     """
     cutoff = _cutoff(ready, offset, wavefront)
     pixel = float(ready.detector.hardware.pixel_scale_arcsec)
-    return pixel if cutoff is None else max(pixel, 1 / cutoff)
+    drawn = pixel if cutoff is None else max(pixel, 1 / cutoff)
+    return drawn / ready.magnified(1.0)
 
 
 def _cutoff(ready, offset, wavefront):
@@ -548,12 +572,12 @@ def detector_places(ready: PreparedExposure, offset_arcsec) -> Array:
         offset_arcsec: Positions (east, north) from the star, shape (..., 2).
 
     Returns:
-        Positions (x, y) from the optical axis along the detector's axes, in arcsec,
-        shape (K, ..., 2). K is 1, or 2 under a turning roll, where each holds half of
-        the light.
+        Positions (x, y) from the optical axis along the detector's axes, in arcsec of
+        the drawing of the optics, shape (K, ..., 2). K is 1, or 2 under a turning
+        roll, where each holds half of the light.
     """
     offset = jnp.asarray(offset_arcsec)
-    _, places = _follow(ready.pointing, offset, jnp.zeros_like(offset))
+    _, places = _follow(ready, offset, jnp.zeros_like(offset))
     if ready.pointing.roll_stop_deg is None:
         places = places[:1]
     return jnp.stack(places)
@@ -571,7 +595,7 @@ def place_responses(
     Args:
         ready: The exposure as numbers. Its pointing is not read.
         places_arcsec: Positions (x, y) from the optical axis along the detector's
-            axes, in arcsec, shape (S, 2).
+            axes, in arcsec of the drawing of the optics, shape (S, 2).
         spectrum: Flux of the source in photons/s/m^2/nm at the nodes of the
             instrument's rule, shape (Q,).
         batch_size: Places that are drawn side by side.
@@ -590,7 +614,7 @@ def place_responses(
 
     def at(place):
         # At roll zero, +x of the detector is west and +y is north.
-        offset = place * jnp.array([-1.0, 1.0])
+        offset = place * jnp.array([-1.0, 1.0]) / upright.magnified(1.0)
         image, _ = _response(upright, offset, None, None, ())
         return image.weigh("node", jnp.asarray(spectrum))
 
@@ -608,7 +632,8 @@ def _response(ready, offset, moved_arcsec, wavefront, components):
     each = instrument.response(ready.telescope, detector) * rule.weights_nm
     moved = jnp.zeros(2) if moved_arcsec is None else moved_arcsec
     path = jnp.hypot(*moved) + jnp.hypot(*offset) * _turn_rad(ready.pointing)
-    _, places = _follow(ready.pointing, offset, moved)
+    path = ready.magnified(path)
+    _, places = _follow(ready, offset, moved)
     if moved_arcsec is None and ready.pointing.roll_stop_deg is None:
         places = places[:1]
 

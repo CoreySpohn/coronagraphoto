@@ -42,6 +42,7 @@ class Spot(AbstractOptics):
 
     passed: jax.Array
     support: Support | None = None
+    diameter_m: None = None
 
     def lattice(self, grid):
         """Take extended light on the samples themselves."""

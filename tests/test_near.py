@@ -24,8 +24,9 @@ from physicaloptix.path import OpticalPath, Stage
 from priorities import Process
 
 from coronagraphoto.disturbed import simulate_disturbed
-from coronagraphoto.exposure import Frame
+from coronagraphoto.exposure import Frame, prepare
 from coronagraphoto.near import law_near
+from coronagraphoto.night import star_field
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
 from coronagraphoto.visit import Shared, law, settled
 from tests.test_visit import system, visit
@@ -67,7 +68,7 @@ def round_stop(radius):
     return (r < 0.5) / (1 + np.exp(96 * (r - radius)))
 
 
-def optic_with(stop):
+def optic_with(stop, diameter_m=D):
     """A vortex behind a round pupil, and two modes that drift."""
     pupil = PixelGrid.pupil(N)
     x, y = (np.asarray(axis) for axis in pupil.coordinates())
@@ -80,7 +81,7 @@ def optic_with(stop):
         Field(jnp.asarray(round_stop(0.47), complex), pupil, PlaneKind.PUPIL),
         OpticalPath(stages),
         BAND,
-        D,
+        diameter_m,
         ModeBasis(maps, jnp.zeros(2), names=("a", "b")),
         batch_size=8,
     )
@@ -88,11 +89,11 @@ def optic_with(stop):
 
 def camera(n=13, **parts):
     """A detector with pixels of 0.45 lambda/D."""
-    parts = {"qe": 0.8, "read_noise_e_rms": 1.0, **parts}
+    parts = {"pixel_scale_arcsec": 0.45 * LOD, "qe": 0.8, **parts}
+    parts = {"read_noise_e_rms": 1.0, **parts}
     return IntegratingDetector(
         Hardware(
             shape=(n, n),
-            pixel_scale_arcsec=0.45 * LOD,
             dark_current_e_per_pixel_s=1e-3,
             **parts,
         )
@@ -360,3 +361,41 @@ def test_a_state_that_has_seen_frames_is_refused():
     state = dataclasses.replace(state, belief=moved)
     with pytest.raises(ValueError, match="has seen frames"):
         law_near(sky, observatory, ROLLS, PLACE, state)
+
+
+def of_size(size_m, built):
+    """The telescope with its errors at another size, built for it or magnified."""
+    sky, observatory = hole()
+    telescope, chip = observatory.telescope, observatory.detectors["array"]
+    optic = observatory.instruments["band"].optics
+    if built:
+        optic = optic_with(round_stop(0.38), size_m)
+        angle = chip.hardware.grid.basis[0][0] * D / size_m
+        chip = camera(pixel_scale_arcsec=angle)
+        area = optic.open_share * np.pi / 4 * size_m**2
+        telescope = dataclasses.replace(telescope, area_m2=area)
+    else:
+        telescope = dataclasses.replace(telescope, area_m2=None, diameter_m=size_m)
+    band = dataclasses.replace(observatory.instruments["band"], optics=optic)
+    return sky, Observatory(telescope, {"array": chip}, {"band": band})
+
+
+@pytest.mark.slow(reason="a law near the planet and drawn frames of two telescopes")
+def test_another_size_of_mirror_is_a_telescope_built_for_it():
+    """Fails if the errors on the pupil, the planet or the star ignore the diameter.
+
+    The errors have their spectrum in cycles per meter, so a mirror of 8 m holds more
+    ripples than its drawing of 6.5 m. The law, the drawn frames and the field of the
+    star have to be those of a telescope built for 8 m.
+    """
+    size_m, out = 8.0, []
+    for built in (True, False):
+        sky, observatory = of_size(size_m, built)
+        near = near_planet(sky, observatory)
+        frames = simulate_disturbed(sky, observatory, ROLLS, jax.random.key(1))
+        ready = prepare(sky, observatory, ROLLS[0])
+        field = star_field(ready, ("a",))(jnp.array([2.0]))
+        out.append((near.mean, near.covariance(), frames[0].data, field))
+    for name, want, got in zip(("mean", "law", "frames", "field"), *out, strict=True):
+        atol = 1e-9 * np.abs(np.asarray(want)).max()
+        np.testing.assert_allclose(got, want, rtol=0, atol=atol, err_msg=name)
