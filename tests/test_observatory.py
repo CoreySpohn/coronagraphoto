@@ -17,14 +17,17 @@ from chargedup.integration import IntegratingDetector
 from coronachrome.lenslets import LensletSpectrograph
 from hwoutils.conversions import jy_to_photons_per_nm_per_m2
 from hwoutils.epoch import Epoch
-from hwoutils.status import NONFINITE, REJECTED, is_unknown
+from hwoutils.status import NONFINITE, PIXEL_UNKNOWN, REJECTED, is_unknown
 from optixstuff import FramePlan, Pointing
 from optixstuff.light import BandRule, Image, Lattice, Pose, Wavefront
 from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, Transmission
 from priorities import Gaussian, Process
+from skyscapes.physical_model import GridPhysicalModel
+from skyscapes.scene import FlatStar, Planet, Scene
 
 from coronagraphoto.exposure import Exposure, Frame, check_exposures, prepare
+from coronagraphoto.observation import collect
 from coronagraphoto.observatory import Instrument, Observatory, Telescope, ZeroPoint
 
 EXAMPLES = Path(__file__).parents[1] / "docs" / "observations"
@@ -688,10 +691,29 @@ def test_the_rule_reaches_the_pixels_or_they_are_marked(order, marked):
     part = camera(optics=Sized(jnp.asarray(0.6)), rule=rule, gain=gain)
     made = Observatory(Telescope(20.0), {"chip": sensor()}, {"blue": part})
     rule = made.instruments["blue"].rule
-    ready = prepare({"star": Target()}, made, exposure())
-    cells = ready.detector.charge_grid
-    x, y = cells.coordinates()
+    model = GridPhysicalModel(
+        [480.0, 620.0], [0.0, 180.0], np.full((1, 2, 2), 1e-3), held="linear"
+    )
+    scene = Scene.from_classical(
+        FlatStar(100.0),
+        Planet([1.0], model),
+        star_mass_Msun=1.0,
+        planet_mass_Msun=0.0,
+        dist_pc=10.0,
+        a_AU=1e-6,  # the planet is on the star, so one place says what is far
+        e=0.0,
+        i_rad=0.0,
+        W_rad=0.0,
+        w_rad=0.0,
+        M0_rad=0.0,
+        dust_free=True,
+    )
+    ready = prepare({"star": scene}, made, exposure(start_s=0.0))
+    x, y = ready.detector.charge_grid.coordinates()
     lod = made.instruments["blue"].optics.lod_arcsec(wide.center_nm)
     far = np.hypot(x, y) > rule.held_lod() * lod
+    words = np.asarray(collect(ready).charge.status)
+    unknown = np.any((words & PIXEL_UNKNOWN) != 0, axis=0)
+    np.testing.assert_array_equal(unknown, far)
     assert far.any() == marked
     assert (rule.nodes_nm.size > 4) != marked

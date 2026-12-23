@@ -54,6 +54,7 @@ sky = {
         W_rad=np.pi / 2,  # east of the star, where this mask passes light
         w_rad=0.0,
         M0_rad=0.0,
+        dust_free=True,  # no exozodi around this star
         local_zodi=PrecomputedZodi(
             [1750.0, 1850.0], np.full(2, 3e-4 / arcsec2rad**2), held="linear"
         ),
@@ -97,7 +98,11 @@ places = PixelGrid.regular(
 )
 # No light that stays after the subtraction: this is the time that photons set.
 photons_only = Subtraction(
-    star_residual=0.0, rolls=1, reference_share=0.0, basis="nothing stays"
+    star_residual=0.0,
+    disk_residual=0.0,
+    rolls=1,
+    reference_share=0.0,
+    basis="nothing stays",
 )
 # The planet starts 0.2 arcsec east of the star, which the detector sees toward -x.
 seen = prepare(sky, observatory, exposure)
