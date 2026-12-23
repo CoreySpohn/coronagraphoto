@@ -104,7 +104,7 @@ def _draw_errors(ready, key, times_s) -> list[Array]:
     Returns:
         For each exposure ``(W, 2, ny, nx)``.
     """
-    pupils = [one.instrument.optics.pupil_axes_m() for one in ready]
+    pupils = [one.pupil_axes_m() for one in ready]
     axis = jnp.asarray(wave_axis(pupils))
     cycles = jnp.hypot(axis[:, None], axis)
     # Exposures of two cameras overlap, so the instants are put in the order of time.
@@ -159,7 +159,16 @@ def _collect_disturbed(item, modes):
         optics = ready.instrument.optics.with_errors(path_nm, log_amplitude)
         disturbed = replace(ready, instrument=replace(ready.instrument, optics=optics))
         light = collect(disturbed, Wavefront(modes, nm) if modes else None).charge
-        return light.data[0], jnp.bitwise_or.reduce(light.status, axis=0)
+        star = light.data[0]
+        if ready.telescope.diameter_m is not None:
+            # The area is that of the design. Errors on the pupil are not another share
+            # of it that is open.
+            design, errored = (
+                x.instrument.response(x.telescope, x.detector).sum()
+                for x in (ready, disturbed)
+            )
+            star = star * (design / errored)
+        return star, jnp.bitwise_or.reduce(light.status, axis=0)
 
     star, words = jax.lax.map(in_window, (moved_nm, errors))
     calm = collect(ready).charge.data[1:].sum(axis=0)

@@ -302,8 +302,9 @@ def _lay_patch(ready, kernel, place_arcsec, reach_lod) -> _Patch:
         )
         bluest = min(bluest, blue)
         at = one.pointing.at(0.5).detector_offsets_arcsec(*place_arcsec, parity=-1)
+        at = one.magnified(jnp.stack(at))
         if one.instrument.pose is not None:
-            at = jnp.stack(at) + one.instrument.pose.shift_arcsec
+            at = at + one.instrument.pose.shift_arcsec
         near |= np.hypot(x - float(at[0]), y - float(at[1])) < reach_lod * width
         centers.append(np.round(np.asarray(at, float) / width, 6) * width)
     rows, columns = np.nonzero(near)
@@ -390,7 +391,7 @@ def _find_star(scene, rule, start_s, stop_s, pointing):
 
 
 @eqx.filter_jit
-def _look(optics, nodes_nm, wavefronts, pose, star, drift, errors, axis, patch):
+def _look(optics, nodes_nm, wavefronts, pose, star, drift, errors, axis, patch, size):
     """Return the star's light in one patch, as one kind of exposure sees it.
 
     Args:
@@ -404,6 +405,7 @@ def _look(optics, nodes_nm, wavefronts, pose, star, drift, errors, axis, patch):
         errors: The unknown errors of the visit, each with whether it reaches here.
         axis: Cycles per meter of the ripples along each axis.
         patch: The pixels.
+        size: Magnification of the pupil, or None.
     """
     (names, command), (place, electrons), (sigma, tau_s) = wavefronts, star, drift
 
@@ -424,6 +426,8 @@ def _look(optics, nodes_nm, wavefronts, pose, star, drift, errors, axis, patch):
     known = field(still)
     slopes = jax.jacfwd(field)(still) if names else jnp.zeros((*known.shape, 0))
     pupil = optics.pupil_axes_m()
+    if size is not None:
+        pupil = tuple(size * jnp.asarray(places) for places in pupil)
     if errors:
         answer = patch.on(
             lambda *points: optics.pupil_response(
@@ -484,7 +488,7 @@ def _view_stars(exposures, ready, patches, drift):
     for one in ready:
         for name in one.instrument.unknown:
             unknown.setdefault(name, one.telescope.unknown[name])
-    axis = wave_axis([one.instrument.optics.pupil_axes_m() for one in ready])
+    axis = wave_axis([one.pupil_axes_m() for one in ready])
     keys, views, view = [], [], []
     for i, (exposure, one, patch) in enumerate(
         zip(exposures, ready, patches, strict=True)
@@ -494,6 +498,7 @@ def _view_stars(exposures, ready, patches, drift):
         place, flux = _find_star(
             one.scene, instrument.rule, one.start_s, one.stop_s, one.pointing
         )
+        place = one.magnified(place)
         # Another roll may round the place of a star on the axis in another way.
         width = lambda_d_to_arcsec(1.0, nodes_nm[0], optics.diameter_m)
         place = jnp.round(place / width, 9) * width + 0.0
@@ -520,6 +525,7 @@ def _view_stars(exposures, ready, patches, drift):
                     errors,
                     jnp.asarray(axis),
                     patch,
+                    one.magnification,
                 )
             )
         view.append(keys.index(key))

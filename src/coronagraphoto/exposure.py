@@ -193,6 +193,37 @@ class PreparedExposure(eqx.Module):
     slew_kick_nm: Gaussian | None
     noise: Callable | None
 
+    @property
+    def magnification(self) -> Array | None:
+        """The telescope's diameter over the one that the optics are drawn for.
+
+        None without ``Telescope.diameter_m``.
+        """
+        diameter = self.telescope.diameter_m
+        if diameter is None:
+            return None
+        return diameter / self.instrument.optics.diameter_m
+
+    def magnified(self, angle):
+        """Return angles on the sky as they are in the drawing of the optics.
+
+        Places on the detector, and all angles that the optics and pixels take, are in
+        the drawing. Places that a person gives or gets are angles on the sky.
+
+        Args:
+            angle: Angles on the sky, or paths, in any unit of angle.
+
+        Returns:
+            ``angle`` times :attr:`magnification`, or ``angle`` itself without one.
+        """
+        size = self.magnification
+        return angle if size is None else size * angle
+
+    def pupil_axes_m(self) -> tuple[Array, Array]:
+        """Return the places in meters of the columns and rows of the entrance pupil."""
+        x, y = self.instrument.optics.pupil_axes_m()
+        return self.magnified(x), self.magnified(y)
+
     def predicted_wavefront(self) -> Wavefront | None:
         """Return what the drift of the telescope is expected to add in this exposure.
 
