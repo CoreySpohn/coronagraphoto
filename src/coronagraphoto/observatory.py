@@ -32,6 +32,7 @@ from optixstuff.camera import AbstractCamera
 from optixstuff.light import BandRule, Pose
 from optixstuff.optics import AbstractOptics
 from optixstuff.spectral import Transmission
+from optixstuff.warm_surface import WarmSurface
 from optixstuff.wavefront_error import WavefrontError
 from priorities import Process
 
@@ -72,6 +73,10 @@ class Telescope(eqx.Module):
         unknown: Errors of the wavefront that no mode names, by name, as spectra on the
             entrance pupil. Instruments that name one of them see the same errors, in
             every filter and at every command of a mirror, which is known.
+        warm_surfaces: What is warm ahead of the coronagraph, by name: the mirrors, and
+            anything else that shines into the beam. Its light passes mask and stops as
+            an even sky does, and then all losses of an instrument, so its emissivity is
+            counted ahead of those losses.
     """
 
     area_m2: Array = eqx.field(converter=as_float_leaf)
@@ -82,19 +87,26 @@ class Telescope(eqx.Module):
     unknown: dict[str, WavefrontError] = eqx.field(
         default_factory=dict, converter=dict, kw_only=True
     )
+    warm_surfaces: dict[str, WarmSurface] = eqx.field(
+        default_factory=dict, converter=dict, kw_only=True
+    )
 
     def __check_init__(self):
         """Refuse an area that collects nothing, and parts of another kind."""
         _require_type("drift", self.drift, (Process, type(None)))
         for name, one in self.unknown.items():
             _require_type(f"unknown[{name!r}]", one, WavefrontError)
+        for name, one in self.warm_surfaces.items():
+            _require_type(f"warm_surfaces[{name!r}]", one, WarmSurface)
         if self.area_m2.shape != ():
             raise ValueError("area_m2 must be one number")
         require_range("area_m2", self.area_m2, 0.0, open_low=True)
         if self.pointing_error_mas.shape != (2,):
             raise ValueError("pointing_error_mas must have shape (2,): (x, y)")
         require_range("pointing_error_mas", self.pointing_error_mas)
-        require_float64("a telescope", self.area_m2, self.pointing_error_mas)
+        require_float64(
+            "a telescope", self.area_m2, self.pointing_error_mas, self.warm_surfaces
+        )
 
 
 class ZeroPoint(eqx.Module):
@@ -210,6 +222,13 @@ class Instrument(eqx.Module):
             depends on it refuses.
         cosmic_ray_survival: Share of the light that is left when the data that cosmic
             rays have hit are thrown away, between 0 and 1.
+        warm_surfaces: What is warm behind the stop and ahead of the camera, by name:
+            relay mirrors, filters, windows. No mask or stop acts on its light, which
+            is even over the detector and comes with the area of the whole pupil. It
+            passes all losses in the table above, so its emissivity is counted ahead of
+            those losses. This takes the parts to fill the beam of the whole pupil and
+            no more: behind a cold stop that leaves 0.8 of that area in view, give 0.8
+            of the emissivity.
     """
 
     optics: AbstractOptics
@@ -224,6 +243,9 @@ class Instrument(eqx.Module):
     cosmic_ray_survival: Array = eqx.field(
         default=1.0, converter=as_float_leaf, kw_only=True
     )
+    warm_surfaces: dict[str, WarmSurface] = eqx.field(
+        default_factory=dict, converter=dict, kw_only=True
+    )
 
     def __check_init__(self):
         """Refuse parts of another kind, and parts that do not fit each other."""
@@ -233,6 +255,9 @@ class Instrument(eqx.Module):
         _require_type("gain", self.gain, (Transmission, ZeroPoint))
         _require_type("pose", self.pose, (Pose, type(None)))
         _require_type("camera", self.camera, (AbstractCamera, type(None)))
+        for name, one in self.warm_surfaces.items():
+            _require_type(f"warm_surfaces[{name!r}]", one, WarmSurface)
+        require_float64("an instrument", self.warm_surfaces)
         if is_concrete(self.camera) and self.camera is not None:
             self.camera.check_rule(self.rule)
         if isinstance(self.gain, ZeroPoint):
@@ -578,7 +603,7 @@ class Observatory(eqx.Module):
         drift, area = self.telescope.drift, self.telescope.area_m2
         area = f"{float(area):g} m2" if is_concrete(area) else "traced area"
         moves = f"drift in {', '.join(drift.names)}" if drift else "no drift"
-        lines = [f"telescope: {area}, {moves}"]
+        lines = [f"telescope: {area}, {moves}{_warm(self.telescope)}"]
         for name, detector in self.detectors.items():
             ny, nx = detector.grid.shape
             lines.append(f"detector {name!r}: {nx} x {ny} pixels")
@@ -590,7 +615,7 @@ class Observatory(eqx.Module):
             lines.append(
                 f"instrument {name!r}: {band.low_nm:g} to {band.high_nm:g} nm on "
                 f"{part.detector!r}, images from {optics}, "
-                f"gain from {type(part.gain).__name__}"
+                f"gain from {type(part.gain).__name__}{_warm(part)}"
             )
         for name, changed in self.settings.items():
             fields = [
@@ -599,6 +624,12 @@ class Observatory(eqx.Module):
             ]
             lines.append(f"setting {name!r}: {', '.join(fields)}")
         return "\n".join(lines)
+
+
+def _warm(part) -> str:
+    """Name what is warm on a telescope or an instrument, for a description."""
+    names = ", ".join(part.warm_surfaces)
+    return f", warm {names}" if names else ""
 
 
 def _check_owners(parts, path) -> None:

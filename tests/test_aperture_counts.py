@@ -12,7 +12,7 @@ from chargedup import IntegratingDetector as Hardware
 from chargedup import InterpixelCapacitance
 from chargedup.counting import CountingDetector
 from chargedup.integration import IntegratingDetector
-from hwoutils.constants import arcsec2rad
+from hwoutils.constants import arcsec2rad, c, h, k_B, nm2m
 from hwoutils.epoch import Epoch
 from hwoutils.status import (
     BLUR_LEFT_OUT,
@@ -41,6 +41,7 @@ from optixstuff.light import BandRule, Image, Lattice, Pose
 from optixstuff.optics import AbstractOptics
 from optixstuff.spectral import Band, Transmission
 from optixstuff.toy_optics import ToyCoronagraph
+from optixstuff.warm_surface import WarmSurface
 from priorities import Gaussian, Process
 from skyscapes.disk import AYOExozodi, ExovistaDisk
 from skyscapes.light import background, sources
@@ -60,8 +61,10 @@ from coronagraphoto.aperture_counts import (
     reduce_to_apertures,
 )
 from coronagraphoto.exposure import Exposure, prepare
-from coronagraphoto.observation import collect
+from coronagraphoto.frames import simulate
+from coronagraphoto.observation import collect, expected, source_response
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
+from coronagraphoto.visit import law
 from tests.test_observation import Spot as GaussianDust
 
 pytestmark = pytest.mark.float64_only(reason="light over ten decades in one sum")
@@ -73,6 +76,7 @@ PIXEL = LOD / 2
 CIRCLE = Circular(0.7)
 ROLL = 20.0
 PLAN = FramePlan(100.0, 36)
+PYEDITH = 0.09927845
 PERFECT = Subtraction(
     star_residual=0.0,
     disk_residual=0.0,
@@ -211,6 +215,13 @@ def camera(optics=None, detector=None, rule=RULE, **parts):
     return Observatory(Telescope(30.0), {"chip": detector}, {"cam": instrument})
 
 
+def warmed(cam, temperature_K=1000.0):
+    """The camera behind mirrors hot enough to shine into its green band."""
+    mirrors = {"mirrors": WarmSurface(temperature_K, 0.5)}
+    telescope = replace(cam.telescope, warm_surfaces=mirrors)
+    return Observatory(telescope, cam.detectors, cam.instruments)
+
+
 def visit(**parts):
     """One exposure of one hour."""
     parts = {"pointing": Pointing(ROLL), "plan": PLAN, **parts}
@@ -289,7 +300,7 @@ def whole_image(ready, place):
         gain * electrons * instrument.rule.weights_nm,
         jnp.sum(on_read * terms, axis=(1, 2)),
         jnp.max(jnp.where(on_charge[0] != 0, charge[:-1].sum(0), 0)) / plan.n_frames,
-        jnp.stack((variance(0, 2, 3), variance(0, 3))),
+        jnp.stack((variance(0, 2, 3, 4), variance(0, 3, 4))),
     )
 
 
@@ -300,9 +311,12 @@ def test_the_background_is_the_sum_of_the_image(kind):
 
     The reference weighs every pixel of the array. One place has another planet of the
     scene under its circle, one the edge of the mask where starlight is steep, and one
-    the last pixels of the array. A rolled detector sits a little off the axis.
+    the last pixels of the array. A rolled detector sits a little off the axis, and the
+    mirrors are warm, which a reference shows too.
     """
-    cam = camera(detector=CHIPS[kind](), pose=Pose([0.3 * PIXEL, -0.2 * PIXEL]))
+    pose = Pose([0.3 * PIXEL, -0.2 * PIXEL])
+    # A counting detector takes few electrons a frame.
+    cam = warmed(camera(detector=CHIPS[kind](), pose=pose), 800.0)
     ready = ready_for(cam, scene(diameter_lod=0.1))
     around = collect_background(ready)
     table = reduce_to_apertures(ready, CIRCLE, lattice(count=4))
@@ -374,7 +388,7 @@ def test_a_table_gives_the_light_of_a_planet(kind):
         assert 0.1 < max(fullest) < 0.2 and min(fullest) < 0.02
 
 
-def vortex():
+def vortex(band=BAND):
     """A live vortex and its stop, on few pupil samples."""
     from physicaloptix.core import Field, PlaneKind
     from physicaloptix.elements import MultiScaleVortex, SampledOptic
@@ -391,7 +405,7 @@ def vortex():
     mask = MultiScaleVortex.build(6, 32, q=8, window_size=4)
     path = OpticalPath((Stage("mask", mask), Stage("stop", stop)))
     entrance = Field(round_edge(0.47), pupil, PlaneKind.PUPIL)
-    return LiveOptics(entrance, path, BAND, 6.5)
+    return LiveOptics(entrance, path, band, 6.5)
 
 
 @vv.case("aperture-sums", "code-verification")
@@ -910,7 +924,7 @@ def test_an_earth_twin_by_hand():
     np.testing.assert_allclose(rates[0], 9.35e-5, rtol=0.02)
     np.testing.assert_allclose(rates[2], 1.876e-1, rtol=0.02)
     np.testing.assert_allclose(rates[3], 1.684e-2, rtol=0.02)
-    np.testing.assert_allclose(rates[4], 3.376e-3, rtol=0.02)
+    np.testing.assert_allclose(rates[5], 3.376e-3, rtol=0.02)
     np.testing.assert_allclose(got.visit_time_s(flux, 7.0), 4.02e4, rtol=0.02)
     # A star without dust on half of the visit: 2.30e4 s on each of the two stars.
     clean = Subtraction(
@@ -1068,7 +1082,9 @@ def test_a_table_and_its_observatory_say_the_same(differs):
     detector = chip(13)
 
     def made(optics=optics, area=area, drift=None):
-        part = Instrument(optics, "chip", RULE, Transmission([500.0, 550.0], [0.4, 0.6]))
+        part = Instrument(
+            optics, "chip", RULE, Transmission([500.0, 550.0], [0.4, 0.6])
+        )
         return Observatory(Telescope(area, drift), {"chip": detector}, {"cam": part})
 
     if differs == "area":
@@ -1116,3 +1132,138 @@ def test_the_predicted_wavefront_reaches_the_counts(moved_by):
     moved = background_of(drift, kick)
     still = background_of(None, None) if kick is None else background_of(drift, None)
     assert jnp.abs(moved - still).max() > 0.02 * still.max()
+
+
+def star_only(**where):
+    """A star without planets, with the same flux at every wavelength."""
+    orbit = dict.fromkeys(("a_AU", "e", "i_rad", "W_rad", "w_rad", "M0_rad"), ())
+    return Scene.from_classical(
+        FlatStar(3e6),
+        planets=(),
+        star_mass_Msun=1.0,
+        planet_mass_Msun=(),
+        dist_pc=10.0,
+        **orbit,
+        **where,
+    )
+
+
+@vv.case("image-radiometry", "code-verification")
+@pytest.mark.medium(reason="a live optic makes its images of an even sky, three times")
+@pytest.mark.parametrize("temperature_K, nm", [(270.0, 2000.0), (290.0, 1600.0)])
+def test_warm_parts_are_a_black_body_into_the_etendue(temperature_K, nm):
+    """Fails if warm light misses a loss or a solid angle, or the stop cuts it behind.
+
+    The Planck photon radiance times the emissivity is integrated here over 10 nm. A
+    pixel sees it with 30 m^2 times its solid angle, half of it passes the filter and
+    0.8 of that becomes electrons, for an hour. From behind the stop that is what every
+    pixel gets: the stop takes none of it, though it passes less than the pupil. Ahead
+    of the coronagraph it is an even sky: mask and stop act on it as on the local sky.
+    """
+    ends = [nm - 5, nm + 5]
+    wave = np.linspace(*ends, 4001)
+    x = h * c / (wave * nm2m * k_B * temperature_K)
+    planck = 2 * c / (wave * nm2m) ** 4 / np.expm1(x) * nm2m
+    radiance = np.trapezoid(planck * np.interp(wave, ends, [0.04, 0.06]), wave)
+    electrons = radiance * 30.0 * (PIXEL * arcsec2rad) ** 2 * 0.5 * 0.8 * 3600.0
+
+    band = Band(*ends)
+    optics = vortex(band)
+
+    surface = WarmSurface(temperature_K, Transmission(ends, [0.04, 0.06]))
+    flat_sky = PrecomputedZodi(ends, jnp.ones(2) / arcsec2rad**2, held="linear")
+    sky = {"a": star_only(local_zodi=flat_sky)}
+    rule = BandRule.from_band(band, order=4)
+
+    def light(ahead, behind):
+        instrument = Instrument(
+            optics, "chip", rule, Transmission(ends, [0.5, 0.5]), warm_surfaces=behind
+        )
+        telescope = Telescope(30.0, warm_surfaces=ahead)
+        cam = Observatory(telescope, {"chip": chip(9)}, {"cam": instrument})
+        return expected(sky, cam, visit())[1].charge.data
+
+    cold = light({}, {})
+    np.testing.assert_array_equal(cold[4], 0.0)
+    behind = light({}, {"filter": surface})
+    np.testing.assert_allclose(behind[4], electrons, rtol=1e-6)
+    np.testing.assert_array_equal(behind[:4], cold[:4])
+    # The same black body ahead of the coronagraph is an even sky of that radiance.
+    ahead = light({"primary": surface}, {})[4]
+    assert cold[3].min() < 0.9 * cold[3].max()
+    per_sr = background(sky["a"], rule, 0.0)
+    per_sky = cold[3] / (rule.weights_nm @ per_sr)
+    np.testing.assert_allclose(ahead, per_sky * radiance, rtol=1e-3)
+    # Surfaces add, and the two places do.
+    both = light({"primary": surface, "secondary": surface}, {"filter": surface})
+    np.testing.assert_allclose(both[4], 2 * ahead + behind[4], rtol=1e-12)
+
+
+@vv.case("image-radiometry", "cross-code-benchmark")
+def test_a_pixel_gets_the_rate_of_pyedith():
+    """Fails if a pixel gets another rate than in pyEDITH's thermal background.
+
+    ``calculate_CRbth`` of pyEDITH (``exposure_time_calculator.py``, commit 6019fc5)
+    gives ``PYEDITH`` electrons per second for mirrors of 290 K and emissivity 0.638,
+    at 1.8 micron over 1 nm, 28.27433388 m^2 and a solid angle of (lambda / 6 m)^2,
+    with every photon counted. The pixel here has that solid angle, and the surface
+    sits behind the stop.
+    """
+    band = Band(1799.5, 1800.5)
+    # Sixteen pixels, fine enough to sample the light, fill that solid angle.
+    side_arcsec = 1.8e-6 / 6.0 / arcsec2rad
+    detector = IntegratingDetector(
+        Hardware(pixel_scale_arcsec=side_arcsec / 4, shape=(4, 4), qe=1.0)
+    )
+    rule = BandRule.from_band(band, order=2)
+    gain = Transmission([band.low_nm, band.high_nm], [1.0, 1.0])
+    warm = {"filter": WarmSurface(290.0, 0.638)}
+    instrument = Instrument(vortex(band), "chip", rule, gain, warm_surfaces=warm)
+    telescope = Telescope(28.27433388)
+    cam = Observatory(telescope, {"chip": detector}, {"cam": instrument})
+    got = expected({"a": star_only()}, cam, visit())[1].charge.data[4].sum()
+    # The pixel counts the whole nanometer, and pyEDITH the radiance at its middle.
+    np.testing.assert_allclose(got / 3600.0, PYEDITH, rtol=2e-5)
+
+
+@vv.case("image-radiometry", "code-verification")
+@pytest.mark.medium(reason="the law, the simulator, a table and a response compile")
+def test_warm_parts_reach_the_law_the_frames_and_the_time():
+    """Fails if a route leaves the warm light out, or takes it without its noise."""
+    sky, cold, exposure = {"a": scene()}, camera(), visit()
+    warm = warmed(cold)
+    glow = expected(sky, warm, exposure)[1].charge.data[4]
+    assert glow.min() > 1
+    # The simulator and the law take optics made of arrays, which the spot is not.
+    toy = camera(ToyCoronagraph(BAND, 6.5, 1.4, stop=0.6, order=24))
+    cams = (toy, warmed(toy))
+    glow_toy = expected(sky, cams[1], exposure)[1].charge.data[4]
+    drawn = [simulate(sky, c, [exposure], jax.random.key(1))[0].data for c in cams]
+    np.testing.assert_allclose(jnp.sum(drawn[1] - drawn[0]), glow_toy.sum(), rtol=0.2)
+    before, after = (law(sky, c, [exposure]) for c in cams)
+    np.testing.assert_allclose(after.charge[0] - before.charge[0], glow_toy, rtol=1e-9)
+
+    table = reduce_to_apertures(ready_for(cold), CIRCLE, lattice(count=4))
+    place = to_sky(1.7 * LOD, 0.7 * LOD)
+    without, with_ = (
+        collect_background(ready_for(cam)).counts(table, place, PERFECT)
+        for cam in (cold, warm)
+    )
+    added = with_.background[:, 4]
+    assert without.background[0, 4] == 0 and added[0] > 0 and added[1] > 0
+    # Photon noise in each pixel, times the excess noise of this array.
+    mean, variance = collect_background(ready_for(warm)).parts[:, 4]
+    np.testing.assert_allclose(variance, 1.3 * mean, rtol=1e-12)
+    np.testing.assert_array_equal(with_.background[:, :4], without.background[:, :4])
+    assert with_.visit_time_s(FLUX, 7.0) > without.visit_time_s(FLUX, 7.0)
+
+    found = source_response(sky, warm, exposure, planet=0)
+    assert list(found.levels) == ["a.disk", "a.local_sky", "a.thermal"]
+    np.testing.assert_allclose(found.levels["a.thermal"], glow, rtol=1e-9)
+
+    # Behind the stop the optics are not asked: an optic that cannot take its mask
+    # out gives an even glow too.
+    behind = camera(warm_surfaces={"filter": WarmSurface(1000.0, 0.5)})
+    even = expected(sky, behind, exposure)[1].charge.data[4]
+    assert even.min() > 1
+    np.testing.assert_allclose(even, even[0, 0], rtol=1e-12)

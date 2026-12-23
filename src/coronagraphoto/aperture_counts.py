@@ -8,8 +8,10 @@
     around = collect_background(ready)
     here = jax.vmap(lambda place: around.counts(table, place, left))(places)
 
-Not in the answers: planet light lost to the subtraction, slews, dark-hole digging and
-thermal light. A "dQE" of 0.75 from a yield code already holds both cosmic rays
+Warm parts are background, as far as the observatory states them. Not in the answers:
+planet light lost to the subtraction, slews, dark-hole digging and
+the glow of an instrument's housing or detector, which its dark current has to hold.
+A "dQE" of 0.75 from a yield code already holds both cosmic rays
 (``cosmic_ray_survival`` of the instrument) and a counting detector's threshold.
 """
 
@@ -123,7 +125,7 @@ class Counts(eqx.Module):
     one exposure, in what the detector records: electrons, or frames that count.
 
     Attributes:
-        background: All but the planet of interest, shape (2, 5), by ``BACKGROUND``.
+        background: All but the planet of interest, shape (2, 6), by ``BACKGROUND``.
         response: For one photon/s/m^2/nm from the planet at each node, shape (2, Q).
         read: What the reads add, shape (2,).
         reference: Variance of the sum on a reference at its own charge, reads
@@ -218,7 +220,7 @@ class Background(eqx.Module):
     A leading axis of 2 is what a pixel adds to a weighted sum's mean and variance.
 
     Attributes:
-        parts: The background by ``BACKGROUND``, shape (2, 5, y, x).
+        parts: The background by ``BACKGROUND``, shape (2, 6, y, x).
         slopes: One more electron in a pixel, shape (2, y, x), a tangent for counts.
         terms: What the reads add, shape (2, y, x).
         reference: Variance from a reference's charge, shape (2, y, x), as ``Counts``.
@@ -228,7 +230,7 @@ class Background(eqx.Module):
         offset_arcsec, flux: Place east and north of the star, and photons/s/m^2/nm at
             the nodes, of the planet of interest, or None without one.
         moved_arcsec: How far that planet moves in the exposure.
-        light: Electrons in the pixels by ``BACKGROUND``, shape (5, y, x).
+        light: Electrons in the pixels by ``BACKGROUND``, shape (6, y, x).
         local_sky: Photons/s/m^2/nm/sr of the local sky at the nodes, shape (Q,).
         round_dust: Whether the dust is known to look the same at every roll.
         made_of: Optics, wavefront, pixels and pose of the image, which a table of
@@ -473,10 +475,11 @@ def _read_maps(detector, plan, light, words):
         terms = _on_charge_grid(detector, detector.read_terms(photo, plan), 0.0)
         return slopes, terms, own
 
-    star, planets, disk, sky, dark = light
-    slopes, terms, own = tangent(star + planets + disk + sky)
+    star, planets, disk, sky, thermal, dark = light
+    even = sky + thermal
+    slopes, terms, own = tangent(star + planets + disk + even)
     # A roll of this star shows its dust, and a reference star does not.
-    others = [(x, *tangent(x)) for x in (star + disk + sky, star + sky)]
+    others = [(x, *tangent(x)) for x in (star + disk + even, star + even)]
     reference = [s[1] * (x + dark) + t[1] - terms[1] for x, s, t, _ in others]
     return dict(
         parts=slopes[:, None] * light,
@@ -566,7 +569,9 @@ def _differs(one, other):
     """Say whether two trees differ: a bool, or an array inside a program."""
     a, first = jax.tree.flatten(one)
     b, second = jax.tree.flatten(other)
-    if first != second or any(jnp.shape(x) != jnp.shape(y) for x, y in zip(a, b, strict=True)):
+    if first != second or any(
+        jnp.shape(x) != jnp.shape(y) for x, y in zip(a, b, strict=True)
+    ):
         return True
     differs = False
     for x, y in zip(a, b, strict=True):

@@ -17,6 +17,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+from hwoutils.constants import arcsec2rad
 from hwoutils.status import BLUR_LEFT_OUT, PIXEL_UNKNOWN, SOURCE_LEFT_OUT
 from jax import Array
 from optixstuff.light import Image, Wavefront
@@ -36,7 +37,7 @@ __all__ = [
     "source_response",
 ]
 
-COMPONENTS = ("star", "planets", "disk", "local_sky")
+COMPONENTS = ("star", "planets", "disk", "local_sky", "thermal")
 """The order of the components on the axis of that name."""
 
 LONGEST_PATH = 1.0  # tol: physical, path in units of the resolution
@@ -60,8 +61,9 @@ class Collected(eqx.Module):
         starlight_e: Electrons that the star would give if the optics let all of its
             light pass. It is the size of a star image that exposures share.
         missing_e: The same for the sources of each component that the optics could not
-            place, shape (4,). Their light is not in ``charge``, and near them a pixel
-            is unknown. The disk and the local sky have no sources, so theirs is 0.
+            place, shape (5,). Their light is not in ``charge``, and near them a pixel
+            is unknown. The disk, the local sky and the glow of warm parts have no
+            sources, so theirs is 0.
             Pixels that look beyond the room of the lattice of the optics get no light
             of a disk, and carry ``SOURCE_LEFT_OUT``.
     """
@@ -84,6 +86,13 @@ def _sum(function, inputs):
         return tuple(map(add, total, function(item))), None
 
     return jax.lax.scan(step, zero, inputs)[0]
+
+
+def _glow(surfaces, nodes_nm):
+    """Return the radiance of warm surfaces together, or None without any."""
+    if not surfaces:
+        return None
+    return sum(one.photon_radiance(nodes_nm) for one in surfaces.values())
 
 
 def _wavefront(ready, wavefront):
@@ -196,7 +205,15 @@ def collect(
     observatory adds nodes for its pixels to a rule that says nothing about their
     number, so this happens to a rule with a given one.
 
-    **A spectrograph** takes the light of the optics one wavelength at a time, all four
+    **Warm parts** of the telescope shine as an even sky: mask and stops act on their
+    light. Those of the instrument sit behind the stop, and their light is even over the
+    detector: a pixel of solid angle W gets their radiance times A W times
+    ``instrument.response``, with A the open area of the whole pupil, whatever the
+    optics are. This takes the parts to fill the beam of the whole pupil and no more:
+    behind a cold stop that leaves 0.8 of that area in view, give 0.8 of the
+    emissivity. Neither light turns with the roll or changes with the date.
+
+    **A spectrograph** takes the light of the optics one wavelength at a time, all
     components together, and the frame is the sum of what it puts on the detector. A
     source beside its entrance gives no charge, and nothing marks that.
 
@@ -243,6 +260,8 @@ def collect(
     rest = grid, wavefront, instrument.pose
     response = instrument.response(ready.telescope, detector)
     turn_rad = _turn_rad(ready.pointing, time_bins)
+    ahead = _glow(ready.telescope.warm_surfaces, rule.nodes_nm)
+    behind = _glow(instrument.warm_surfaces, rule.nodes_nm)
 
     def electrons(flux):
         # The sky and the losses are cheap and stay on the full rule. Only the optics
@@ -291,11 +310,13 @@ def collect(
         if scene.local_zodi is not None:
             even = electrons(background(scene, rule, middle))
 
-        def through_optics(nodes_nm, counts, dust, even):
+        def through_optics(nodes_nm, counts, dust, even, ahead, behind):
             """Return the image of each component, summed over some of the nodes."""
             one = partial(draw, nodes_nm)
             star = one((True, center, sky.diameter_arcsec[0], counts[:, 0], path[0]))
-            planets = disk = local_sky = dark = jax.tree.map(jnp.zeros_like, star)
+            planets = disk = local_sky = thermal = dark = jax.tree.map(
+                jnp.zeros_like, star
+            )
             if len(sky.present) > 1:
                 slots = [(sky.present, at, None, counts.T / 2, path) for at in places]
                 both = [jax.tree.map(lambda x: x[1:], slot) for slot in slots]
@@ -306,7 +327,14 @@ def collect(
                 disk = _mark(image, beyond, SOURCE_LEFT_OUT), dark[1]
             if even is not None:
                 local_sky = optics.uniform(even, nodes_nm, *rest), dark[1]
-            images, missing = zip(star, planets, disk, local_sky, strict=True)
+            if ahead is not None:
+                thermal = optics.uniform(ahead, nodes_nm, *rest), dark[1]
+            if behind is not None:
+                # Light from behind the stop meets no optics, and is even.
+                glow = thermal[0].data + behind.sum() * arcsec2rad**2
+                thermal = replace(thermal[0], data=glow), dark[1]
+            parts = star, planets, disk, local_sky, thermal
+            images, missing = zip(*parts, strict=True)
             together = Image(
                 jnp.stack([image.data for image in images]),
                 jnp.stack([image.status for image in images]),
@@ -322,7 +350,8 @@ def collect(
             image, missing = through_optics(*jax.tree.map(lambda x: x[None], node))
             return camera.disperse(image, node[0], detector.cells()), missing
 
-        parts = jnp.asarray(few.nodes_nm), counts.T, dust, even
+        warm = [None if x is None else electrons(x) for x in (ahead, behind)]
+        parts = jnp.asarray(few.nodes_nm), counts.T, dust, even, *warm
         if camera is None:
             light, missing = through_optics(*parts)
         else:
@@ -421,8 +450,8 @@ def source_response(
     of the record in the light, so an offset or a dark charge costs them no digits.
     Their marks are those of the optics, the grid and the detector without light: how
     full a pixel gets is in the status of the law and of the frames. The exozodiacal and
-    the local zodiacal light of the scene come as two levels, named ``target.disk`` and
-    ``target.local_sky``.
+    the local zodiacal light of the scene and the glow of warm parts come as levels,
+    named ``target.disk``, ``target.local_sky`` and ``target.thermal``.
 
     Args:
         sky: The scene of each target, by name, as the law has it.
@@ -464,8 +493,13 @@ def source_response(
             raise ValueError(f"the scene has no planet {planet}")
         offset, held = seen.offset_arcsec[1 + planet], seen.flux[1 + planet]
         moved = seen.ends_arcsec[1 + planet, 1] - seen.ends_arcsec[1 + planet, 0]
-    present = {"disk": scene.disk, "local_sky": scene.local_zodi}
-    at = tuple(COMPONENTS.index(name) for name in present if present[name] is not None)
+    warm = ready.telescope.warm_surfaces or ready.instrument.warm_surfaces
+    present = {
+        "disk": scene.disk is not None,
+        "local_sky": scene.local_zodi is not None,
+        "thermal": bool(warm),
+    }
+    at = tuple(COMPONENTS.index(name) for name in present if present[name])
     image, levels = _response(ready, offset, moved, wavefront, at)
     names = [f"{exposure.target}.{COMPONENTS[i]}" for i in at]
     return SourceResponse(

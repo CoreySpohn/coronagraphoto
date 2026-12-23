@@ -11,10 +11,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from coronachrome.lenslets import LensletSpectrograph
 from astropy.io import fits
 from chargedup import IntegratingDetector as Hardware
 from chargedup.integration import IntegratingDetector
+from coronachrome.lenslets import LensletSpectrograph
 from hwoutils.conversions import jy_to_photons_per_nm_per_m2
 from hwoutils.epoch import Epoch
 from hwoutils.status import NONFINITE, REJECTED, is_unknown
@@ -153,6 +153,7 @@ def exposure(identity="a", **changes):
         ("roman_reference_sequence", "hardware.excess_noise_factor_sq"),
         ("hwo_spectrum_three_visits", "from 7776000 s, 360 frames of 100 s"),
         ("survey_of_300_stars", "visit to star 299: 1.16e+13 electrons"),
+        ("warm_telescope_at_1800nm", "warm:"),
     ],
 )
 def test_example_runs_and_prints_its_records(name, line, monkeypatch, capsys):
