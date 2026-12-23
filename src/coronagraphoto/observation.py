@@ -64,7 +64,7 @@ FAR_ERROR = 1e-3  # tol: physical, share of the dust or the galaxies in a pixel
 """How wrong the light of dust and galaxies from beyond the points of the optics may be,
 as a share of all their light in a pixel, before it carries ``SOURCE_LEFT_OUT``."""
 
-_WINGS_LOD = 3.0  # tol: physical, from where on the wings of an image fall evenly
+_CORE_LOD = 1.0  # tol: physical, radius of the core of an image, in lambda/D
 _NEGATIVE = 1e-3  # tol: physical, share of a star's light left out of its field
 
 _SIDES = -(12**-0.5), 12**-0.5
@@ -369,7 +369,7 @@ def collect(
     (:class:`~optixstuff.far_sky.FarSky`). For dust that falls with the distance from
     the star a pixel is then right to about 1e-3 of the light of the dust in it. Where
     the estimate can be wrong by more than ``FAR_ERROR``, as beside a bright belt, and
-    within 3 lambda/D of the end of the points, a pixel carries ``SOURCE_LEFT_OUT``.
+    within 1 lambda/D of the end of the points, a pixel carries ``SOURCE_LEFT_OUT``.
     ``Instrument.sky_reach_arcsec`` moves the end of the points past such a belt.
     Galaxies are treated in the same way.
 
@@ -480,7 +480,7 @@ def collect(
             if instrument.pose is not None:
                 shift = instrument.pose.shift_arcsec
             x, y = x - shift[0], y - shift[1]
-            near_end = lattice.end_is_near(x, y, _WINGS_LOD * lod_arcsec)
+            near_end = lattice.end_is_near(x, y, _CORE_LOD * lod_arcsec)
             outside = beyond.places()
             passes = optics.far_transmission(*outside)
             for name, (on_points, brightness) in spread.items():

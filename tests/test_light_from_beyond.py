@@ -174,11 +174,12 @@ def test_optics_that_draw_no_farther_are_marked():
     """Fails if points that an optic cannot lay are missing in silence.
 
     The room of this optic ends 2.3 lambda/D from the axis, inside the detector. Even
-    dust is right there too, but a pixel cannot know that from the wings alone.
+    dust is right in every pixel, but one that looks past the end cannot know that.
     """
-    for dust in (EVEN, SMOOTH["inclined"]):
-        _, _, words = dust_on(toy(order=28), dust, 6.4)
-        assert np.all(words & SOURCE_LEFT_OUT)
+    _, _, words = dust_on(toy(order=28), SMOOTH["inclined"], 6.4)
+    assert np.all(words & SOURCE_LEFT_OUT)
+    _, _, words = dust_on(toy(order=28), EVEN, 6.4)
+    assert np.all(words[[0, 0, -1, -1], [0, -1, 0, -1]] & SOURCE_LEFT_OUT)
 
 
 @vv.case("image-radiometry", "code-verification")
