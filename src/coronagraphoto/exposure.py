@@ -18,7 +18,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from chargedup.integration import AbstractDetector
-from hwoutils.constants import MJD_ZERO_JD
+from hwoutils.constants import MJD_ZERO_JD, d2s
 from hwoutils.epoch import Epoch, as_time, read_date, seconds_between
 from hwoutils.leaves import (
     as_float_leaf,
@@ -230,6 +230,38 @@ class PreparedExposure(eqx.Module):
         x, y = self.instrument.optics.pupil_axes_m()
         return self.magnified(x), self.magnified(y)
 
+    def background_track(self, *, pm_mas_per_yr=(0.0, 0.0), parallax_mas=0.0) -> Array:
+        """Return how far a source behind the target has moved, in this exposure.
+
+        It is ``Scene.background_track`` with the date and the telescope of this
+        exposure, so neither can contradict its frame. A star behind the target is seen
+        at one trial place plus this, whatever the exposure. With the maps of some
+        visits and their exposures, this compares it with a planet on an orbit::
+
+            track = jnp.stack([one.background_track() for one in exposures])
+            log_ratio_of_visits(maps, trial_place + track, fluxes)
+
+        Args:
+            pm_mas_per_yr: The source's own proper motion (east, north), shape (..., 2).
+            parallax_mas: Its own parallax, shape (...).
+
+        Returns:
+            East and north in arcsec, shape (..., 2), in the middle of the exposure.
+
+        Raises:
+            ValueError: If the telescope does not say where it is, or not for this
+                date, or if the scene has no date.
+        """
+        observer, window_s = self.telescope.observer, (self.start_s, self.stop_s)
+        _require_place(self.scene, observer, "the track of a star behind it", window_s)
+        track = self.scene.background_track(
+            sum(window_s) / 2 / d2s,
+            observer,
+            pm_mas_per_yr=pm_mas_per_yr,
+            parallax_mas=parallax_mas,
+        )
+        return track[..., 0, :]
+
     def predicted_wavefront(self) -> Wavefront | None:
         """Return what the drift of the telescope is expected to add in this exposure.
 
@@ -297,8 +329,9 @@ def prepare(
     Raises:
         ValueError: If the target is not in the sky, if its scene has no disk or no
             local zodi and does not say ``dust_free``, if the start is a date and the
-            scene has none to count from, if the exposure has a slew and the telescope
-            no drift that it could kick, or for a reason of
+            scene has none to count from, if there is something behind the target and
+            the telescope does not say where it is on that date, if the exposure has a
+            slew and the telescope no drift that it could kick, or for a reason of
             :meth:`Observatory.configured`.
     """
     if exposure.target not in sky:
@@ -316,8 +349,7 @@ def prepare(
         )
     start = exposure.start_s
     if start is None:
-        # Days from the scene's epoch to 1858: positive for an epoch before that.
-        if float(scene.epoch.days(jd=MJD_ZERO_JD)) > 0:
+        if not _has_date(scene):
             raise ValueError(
                 f"the exposure {exposure.identity!r} starts at a date, and the scene "
                 f"of {exposure.target!r} has none to count from. Give the scene an "
@@ -328,6 +360,9 @@ def prepare(
     span = exposure.plan.collection_span_s(
         read_time_s=clock.read_time_s, overlaps_read=clock.overlaps_read
     )
+    if scene.requires_observer:
+        what = f"the exposure {exposure.identity!r}"
+        _require_place(scene, telescope.observer, what, (start, start + span))
     offset_mas = telescope.pointing_error_mas
     if exposure.pointing.offset_mas is not None:
         offset_mas = offset_mas + exposure.pointing.offset_mas
@@ -364,6 +399,31 @@ def _require_dust(scene, target) -> None:
             "of the background of a small planet: give it, or make the scene with "
             "dust_free=True to say that none is meant"
         )
+
+
+def _has_date(scene) -> bool:
+    """Say whether seconds from the scene's epoch are a date."""
+    # Days from the epoch to 1858: positive for an epoch before that.
+    return float(scene.epoch.days(jd=MJD_ZERO_JD)) <= 0
+
+
+def _require_place(scene, observer, what, window_s) -> None:
+    """Refuse what stands behind a target if nobody says from where it is seen."""
+    if observer is None:
+        raise ValueError(
+            f"{what}: what stands behind a target shifts against it with the place of "
+            "the telescope on that date. Say where it is with Telescope(observer=...): "
+            "GeocentricObserver() near the Earth or L2HaloObserver.from_default() at "
+            "L2, both from orbix.observatory"
+        )
+    if not _has_date(scene):
+        raise ValueError(
+            f"{what}: something stands behind the target, and its scene has no date. "
+            "Give the scene an epoch"
+        )
+    if is_concrete((observer, window_s)):
+        days = [float(time_s) / d2s for time_s in window_s]
+        observer.require_covers(scene.epoch, days, what)
 
 
 def check_exposures(

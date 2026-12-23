@@ -397,9 +397,9 @@ def _couple(kernel, rows, columns, detector):
 
 
 @eqx.filter_jit
-def _find_star(scene, passband, start_s, stop_s, pointing):
+def _find_star(scene, passband, start_s, stop_s, observer, pointing):
     """Return the place of the star on the detector, and its flux at each node."""
-    light = sources(scene, passband, start_s, stop_s)
+    light = sources(scene, passband, start_s, stop_s, observer)
     place = pointing.at(0.5).detector_offsets_arcsec(*light.offset_arcsec[0], parity=-1)
     return jnp.stack(place), light.flux[0]
 
@@ -521,8 +521,9 @@ def _view_stars(exposures, ready, patches, drift):
     ):
         instrument = one.instrument
         optics, nodes_nm = instrument.optics, jnp.asarray(instrument.rule.nodes_nm)
+        where = one.telescope.observer, one.pointing
         place, flux = _find_star(
-            one.scene, one.passband, one.start_s, one.stop_s, one.pointing
+            one.scene, one.passband, one.start_s, one.stop_s, *where
         )
         place = one.magnified(place)
         # Another roll may round the place of a star on the axis in another way.

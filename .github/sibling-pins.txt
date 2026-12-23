@@ -1,12 +1,12 @@
 # Unreleased sibling libraries, applied as uv overrides in the same resolve.
 # Each pins the sibling's release head; delete a pin once PyPI carries that version.
 hwoutils @ git+https://github.com/CoreySpohn/hwoutils@c605c51dcee044550e7c4aea3c659ef568574ab1
-orbix @ git+https://github.com/CoreySpohn/orbix@228fe357ce1382d3939cdbc09c71231ff48c5fa6
-optixstuff @ git+https://github.com/CoreySpohn/optixstuff@480046c17c13690a986a20af29542b5de7ea294f
-yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@df22f9f2b2e60942bebb5bffb793da93f8b7f503
-skyscapes @ git+https://github.com/CoreySpohn/skyscapes@e15e632c4f856e04cb5ba91ecbdc8afafbe69421
-jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@d9a2325b929fcd1095d19e8837062fb1443d5c28
-physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@a662cc44b802d403853692779f373f0c4880e355
-chargedup @ git+https://github.com/CoreySpohn/chargedup@c51467ba812766663c4e891bcadcfe36271249e7
-sinchole @ git+https://github.com/CoreySpohn/sinchole@535812bbda33de64eee4fabd91da54ef742fad5e
-priorities @ git+https://github.com/CoreySpohn/priorities@d559d7e07ddb5906df339d271d486a2f65853a9a
+orbix @ git+https://github.com/CoreySpohn/orbix@075dc1183cb4699ce1a40adba4ae9cb506a15b70
+optixstuff @ git+https://github.com/CoreySpohn/optixstuff@31bbb8a69d05ca6dc04ae1b004148559c65634fd
+yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@f0b7ce3cd584b933eaf8f8e99c1305e299c7e7af
+skyscapes @ git+https://github.com/CoreySpohn/skyscapes@fddfb22fe4f19464a3d5e8822ebf54b8b82d91bf
+jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@b080e3f0977512354cc4c46310b4e3273a069548
+physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@8abfcdaea6b30245f19445d786b51f7f94f7f322
+chargedup @ git+https://github.com/CoreySpohn/chargedup@73d0a33561468299f39c1236ed72c4bd6bfc4157
+sinchole @ git+https://github.com/CoreySpohn/sinchole@910526922eeddb8e03492d95c2d93128a182182c
+priorities @ git+https://github.com/CoreySpohn/priorities@59e517e2cbd8a451c7f505433fb2d2a6aa5651f9

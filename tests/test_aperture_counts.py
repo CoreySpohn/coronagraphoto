@@ -55,6 +55,7 @@ from skyscapes.scene import (
 )
 
 from coronagraphoto.aperture_counts import (
+    BACKGROUND,
     Counts,
     Subtraction,
     collect_background,
@@ -926,7 +927,8 @@ def test_an_earth_twin_by_hand():
     np.testing.assert_allclose(rates[0], 9.35e-5, rtol=0.02)
     np.testing.assert_allclose(rates[2], 1.876e-1, rtol=0.02)
     np.testing.assert_allclose(rates[3], 1.684e-2, rtol=0.02)
-    np.testing.assert_allclose(rates[5], 3.376e-3, rtol=0.02)
+    dark = rates[BACKGROUND.index("dark")]
+    np.testing.assert_allclose(dark, 3.376e-3, rtol=0.02)
     np.testing.assert_allclose(got.visit_time_s(flux, 7.0), 4.02e4, rtol=0.02)
     # A star without dust on half of the visit: 2.30e4 s on each of the two stars.
     clean = Subtraction(
