@@ -156,11 +156,12 @@ def test_the_rim_of_a_large_detector_sees_the_whole_sky():
 def test_a_belt_beyond_the_points_is_marked_or_drawn():
     """Fails if a bright belt beyond a small detector is wrong in silence.
 
-    Without a reach the light of the belt is wrong by more than 1e-3 of the light of the
-    dust and every pixel says so. With one that holds the belt it is right, unmarked.
+    Without a reach the light of the belt is wrong by more than ``FAR_ERROR`` of the
+    light of the dust and every pixel says so. With one that holds the belt it is right,
+    unmarked.
     """
     optics = toy(order=110)
-    belt = Dust(1.0, 2.0, 0.0, (14.0, 1.0, 0.3))
+    belt = Dust(1.0, 2.0, 0.0, (14.0, 1.0, 3.0))
     true = dust_on(optics, belt, 4.8, reach_lod=27.0)
     got = dust_on(optics, belt, 4.8)
     error, marked = wrong_and_marked(got, true)
