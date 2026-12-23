@@ -17,13 +17,14 @@ from optixstuff import FramePlan, Pointing
 from optixstuff.light import BandRule, Wavefront
 from optixstuff.spectral import Band, Transmission
 from optixstuff.toy_optics import ToyCoronagraph
-from priorities import Gaussian, GridNoise, Process
+from priorities import Gaussian, GridNoise, Process, window_correlation
 from priorities.testing import check_scores
 from scipy.stats import multivariate_normal
 from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import FlatStar, Planet, Scene
 
 from coronagraphoto.exposure import Exposure, Frame, prepare
+from coronagraphoto.frames import _keys_of, simulate
 from coronagraphoto.observation import collect, read
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
 from coronagraphoto.visit import Shared, StarImage, law, settled
@@ -477,3 +478,107 @@ def test_the_point_of_expansion_and_the_noise_are_the_callers():
     assert np.isfinite(a.log_prob)
     np.testing.assert_allclose(a.log_prob, b.log_prob, atol=1e-8, rtol=0)
     np.testing.assert_allclose(after_a.belief.mean[0], after_b.belief.mean[0])
+
+
+@pytest.mark.medium(reason="one law of the pixels of four exposures")
+def test_the_windows_of_a_smooth_drift_are_those_of_its_correlation():
+    """Fails if the lead of a drive is lost or misplaced between two exposures.
+
+    Without a slew, the means of a settled history over the windows have the
+    covariance that the correlation of the process gives, gaps and all.
+    """
+    plain = telescope(MODES, n=3)
+    drift = Process(MODES, [2.0, 3.0], [1500.0, 3000.0], [700.0, 90.0])
+    observatory = replace(plain, telescope=replace(plain.telescope, drift=drift))
+    exposures = tuple(replace(one, slew_kick_nm=None) for one in FOUR)
+    belief = law(SKY, observatory, exposures).belief
+    start = jnp.array([float(one.start_s) for one in exposures])
+    stop = start + jnp.array([float(one.plan.live_time_s) for one in exposures])
+    alike = window_correlation(drift.correlation, start, stop)
+    for m, mode in enumerate(MODES):
+        means = belief.select(tuple(f"{one.identity}:{mode}" for one in exposures))
+        expected = drift.sigma[m] ** 2 * alike[m]
+        np.testing.assert_allclose(
+            means.root @ means.root.T, expected, rtol=1e-9, atol=0
+        )
+        np.testing.assert_allclose(means.mean, 0, atol=0)
+
+
+SETTLES_S = 2e4
+"""Settling time and memory of the drift in the test of a predicted wavefront."""
+
+
+def predicted_over_quoted(settle_s, truth_nm, visits=400, seed=0, star=2e12):
+    """Predict the modes of a third exposure in drawn visits, and compare the miss.
+
+    Two rolls of a bright star are scored. Truth is the history that ``simulate``
+    drew, which settles. The law is a line in the drift, so it holds for a drift that
+    is small against the static error.
+
+    Returns:
+        The scatter of the miss over the quoted error, mode by mode.
+    """
+    exposures = (
+        FOUR[0],
+        replace(FOUR[1], slew_kick_nm=None),
+        visit("three", 2300.0, 0),
+    )
+    sky = {"a": system(star)}
+
+    def observatory(settle):
+        plain = telescope(MODES, n=11, sigma_nm=truth_nm, order=28, dark_e_per_s=0.01)
+        drift = Process(
+            MODES,
+            jnp.full(2, truth_nm),
+            jnp.full(2, SETTLES_S),
+            None if settle is None else jnp.full(2, settle),
+        )
+        return replace(plain, telescope=replace(plain.telescope, drift=drift))
+
+    truth = observatory(SETTLES_S)
+    joint = law(sky, observatory(settle_s), exposures)
+    start = joint.pixels.center[:2]
+
+    def believed(data):
+        whole = jnp.concatenate((data, joint.pixels.center[2:]))
+        scored, _ = joint.given(frames_of(whole, exposures, lost=[np.s_[2]]))
+        belief = scored.belief.select(tuple(f"three:{m}" for m in MODES))
+        return belief.mean, jnp.linalg.norm(belief.root, axis=1)
+
+    value, quoted = believed(start)
+    slope = jax.jacrev(lambda data: believed(data)[0])(start)
+
+    @eqx.filter_jit
+    def miss(keys):
+        def one(key):
+            frames = simulate(sky, truth, exposures, key, windows=4)
+            path = truth.telescope.drift.path(_keys_of(key)[0])
+            true = path.window(jnp.array(2300.0), jnp.array(3300.0))
+            data = jnp.stack([frame.data for frame in frames[:2]])
+            return value + jnp.tensordot(slope, data - start, 3) - true
+
+        return jax.lax.map(one, keys, batch_size=50)
+
+    drawn = miss(jax.random.split(jax.random.key(seed), visits))
+    return np.asarray(drawn.std(0) / quoted), np.asarray(quoted)
+
+
+@pytest.mark.slow(reason="400 visits of three exposures through the camera, two laws")
+def test_a_smooth_drift_is_predicted_as_well_as_quoted(monkeypatch):
+    """Fails if the law and the camera give a settling drift different histories.
+
+    Both settling time and memory are 2e4 s, the exposures 1000 s and the drift 0.1
+    nm. The law of a drift with no settling time quotes about three times more than the
+    miss. The limit on the other law is four errors of the ratio.
+    """
+    exact = jax.random.poisson
+
+    def approximate(key, lam, *args, **options):
+        # The default draws 1.3 times the scatter above 1e8 electrons.
+        return exact(key, lam, *args, **{"method": "approximate", **options})
+
+    monkeypatch.setattr(jax.random, "poisson", approximate)
+    own, _ = predicted_over_quoted(SETTLES_S, 0.1)
+    np.testing.assert_allclose(own, 1.0, atol=4 / 800**0.5)
+    rough, _ = predicted_over_quoted(None, 0.1)
+    assert np.all(rough < 0.5)
