@@ -22,9 +22,9 @@ from hwoutils.leaves import is_concrete
 from hwoutils.status import BLUR_LEFT_OUT, PIXEL_UNKNOWN, SOURCE_LEFT_OUT
 from jax import Array
 from optixstuff import Pointing
-from optixstuff.light import Image, Wavefront
+from optixstuff.light import BandRule, Image, Wavefront
 from optixstuff.spectrum import SourceResponse
-from skyscapes.light import background, lattice_flux, sources
+from skyscapes.light import background, galaxy_flux, lattice_flux, sources
 from skyscapes.scene import Scene
 
 from coronagraphoto.exposure import Exposure, PreparedExposure, prepare
@@ -41,8 +41,9 @@ __all__ = [
     "source_response",
 ]
 
-COMPONENTS = ("star", "planets", "disk", "local_sky", "thermal")
-"""The order of the components on the axis of that name."""
+COMPONENTS = ("star", "planets", "disk", "local_sky", "thermal", "field")
+"""The order of the components on the axis of that name. The field is what stands behind
+the target: other stars, and galaxies."""
 
 LONGEST_PATH = 1.0  # tol: physical, path in units of the resolution
 """Path of a source, or of a pixel of a disk under a turning roll, within a time bin, in
@@ -67,11 +68,11 @@ class Collected(eqx.Module):
         starlight_e: Electrons that the star would give if the optics let all of its
             light pass. It is the size of a star image that exposures share.
         missing_e: The same for the sources of each component that the optics could not
-            place, shape (5,). Their light is not in ``charge``, and near them a pixel
+            place, shape (6,). Their light is not in ``charge``, and near them a pixel
             is unknown. The disk, the local sky and the glow of warm parts have no
-            sources, so theirs is 0.
+            sources, so theirs is 0, and galaxies are not counted.
             Pixels that look beyond the room of the lattice of the optics get no light
-            of a disk, and carry ``SOURCE_LEFT_OUT``.
+            of a disk or a galaxy, and carry ``SOURCE_LEFT_OUT``.
     """
 
     charge: Image
@@ -153,7 +154,25 @@ def _mark(image: Image, where, word) -> Image:
     return eqx.tree_at(lambda x: x.status, image, words)
 
 
-def _mark_beyond(ready, image: Image, source_arcsec) -> Image:
+def _with_far_nodes(ready) -> PreparedExposure:
+    """Return an exposure whose nodes hold twice as far from a source.
+
+    The nodes of an instrument hold from the middle of the detector to its rim. For a
+    source at one rim the other one is twice as far. An optic that shows one picture,
+    a rule of bare nodes and a spectrograph keep the nodes that they have.
+    """
+    instrument, rule = ready.instrument, ready.instrument.rule
+    one_picture = not instrument.optics.varies_with_wavelength
+    if instrument.camera is not None or rule.pieces is None or one_picture:
+        return ready
+    breaks = [low for low, *_ in rule.pieces[1:]]
+    with jax.ensure_compile_time_eval():  # the band and its nodes are fixed numbers
+        far = BandRule.from_band(rule.band, breaks_nm=breaks)
+        far = far.reaching(2 * rule.held_lod())
+    return replace(ready, instrument=replace(instrument, rule=far))
+
+
+def _mark_beyond(ready, image: Image, source_arcsec, word=PIXEL_UNKNOWN) -> Image:
     """Mark the pixels too far from a source for the nodes of the rule.
 
     There the image of the source slides by more between nodes than their sum follows.
@@ -172,7 +191,7 @@ def _mark_beyond(ready, image: Image, source_arcsec) -> Image:
         shift = instrument.pose.shift_arcsec
         x, y = x - shift[0], y - shift[1]
     far = jnp.hypot(x - source_arcsec[0], y - source_arcsec[1])
-    return _mark(image, far > rule.held_lod() * lod_arcsec, PIXEL_UNKNOWN)
+    return _mark(image, far > rule.held_lod() * lod_arcsec, word)
 
 
 def _mark_blur(image: Image, path_arcsec) -> Image:
@@ -246,6 +265,13 @@ def collect(
     observatory adds nodes for its pixels to a rule that says nothing about their
     number, so this happens to a rule with a given one.
 
+    **Stars and galaxies behind the target** are the component ``"field"``, seen from
+    ``Telescope.observer`` at the date. A star is drawn as a planet is, with nodes that
+    hold twice as far, so that its wings are right on all of the detector where it lands
+    on it. Farther from it, as from a star outside of the frame, the rings of its image
+    are not smeared as the band smears them, and the pixels carry ``BLUR_LEFT_OUT``. A
+    galaxy is imaged as a disk is, and beside a disk it costs next to nothing.
+
     **A diameter** (``Telescope.diameter_m``) magnifies the sky in front of the drawing
     of the optics: places of star and planets, their way in the exposure, the star's
     diameter and the pointing times s, the light of the disk, of the local sky and of
@@ -308,15 +334,17 @@ def collect(
     grid = detector.cells() if camera is None else camera.cells()
     rest = grid, wavefront, instrument.pose
     response, passband = instrument.response(ready.telescope, detector), ready.passband
+    observer, first_behind = ready.telescope.observer, 1 + scene.n_planets
+    far = ready if scene.field_sources is None or nodes else _with_far_nodes(ready)
     turn_rad = _turn_rad(ready.pointing, time_bins)
     ahead = _glow(ready.telescope.warm_surfaces, passband)
-    behind = _glow(instrument.warm_surfaces, passband)
+    after = _glow(instrument.warm_surfaces, passband)
 
-    def electrons(flux):
+    def electrons(flux, rule=few, response=response):
         # The sky and the losses are cheap and stay on the full rule. Only the optics
         # run on the few nodes.
-        at_nodes = few.condense(flux * response, axis=-1)
-        return at_nodes * few.weights_nm * ready.plan.live_time_s / time_bins
+        at_nodes = rule.condense(flux * response, axis=-1)
+        return at_nodes * rule.weights_nm * ready.plan.live_time_s / time_bins
 
     def draw(nodes_nm, source):
         """Draw one source, and count its electrons if it has no place."""
@@ -333,25 +361,37 @@ def collect(
             ready.start_s + (i + part) / time_bins * (ready.stop_s - ready.start_s)
             for part in (0, 0.5, 1)
         )
-        sky = sources(scene, passband, start, stop)
+        sky = sources(scene, passband, start, stop, observer)
         moved = sky.ends_arcsec[:, 1] - sky.ends_arcsec[:, 0]
         path = jnp.hypot(*moved.T) + jnp.hypot(*sky.offset_arcsec.T) * turn_rad
         path = ready.magnified(path)
         diameter_arcsec = ready.magnified(sky.diameter_arcsec[0])
         views, places = _follow(ready, sky.offset_arcsec, moved, i, time_bins)
         counts, center = electrons(sky.flux), places[0][0]
-        dust = even = None
+        behind = jnp.asarray(few.nodes_nm), counts.T
+        if far is not ready:
+            rule, passed = far.instrument.rule, far.instrument.response
+            light = sources(scene, far.passband, start, stop, observer).flux
+            light = electrons(light, rule, passed(ready.telescope, detector))
+            behind = jnp.asarray(rule.nodes_nm), light.T
+        spread, even = {}, None
         if scene.disk is not None:
+            spread["disk"] = lattice_flux
+        if scene.field_galaxies is not None:
+            spread["field"] = partial(galaxy_flux, observer=observer)
+        if spread:
             lattice = optics.lattice(grid)
             seen = views[:1] if ready.pointing.roll_stop_deg is None else views
-            flux = [
-                lattice_flux(
-                    scene, passband, middle, lattice, view, ready.magnification
-                )
-                for view in seen
-            ]
-            flux = sum(flux) / len(flux)
-            dust = jnp.moveaxis(electrons(jnp.moveaxis(flux, 0, -1)), -1, 0)
+            for name, light_on in spread.items():
+                flux = [
+                    light_on(
+                        scene, passband, middle, lattice, view, ready.magnification
+                    )
+                    for view in seen
+                ]
+                flux = sum(flux) / len(flux)
+                flux = jnp.moveaxis(electrons(jnp.moveaxis(flux, 0, -1)), -1, 0)
+                spread[name] = flux
             # A sample that looks past the room of the lattice has got no dust there.
             x, y = grid.coordinates()
             arc = jnp.hypot(x - center[0], y - center[1]) * turn_rad
@@ -368,30 +408,58 @@ def collect(
         if scene.local_zodi is not None:
             even = electrons(background(scene, passband, middle)) / per_angle
 
-        def through_optics(nodes_nm, counts, dust, even, ahead, behind):
+        def points(one, counts, rows):
+            """Draw the sources of some rows, each at two places."""
+            slots = [(sky.present, at, None, counts.T / 2, path) for at in places]
+            both = [jax.tree.map(lambda x: x[rows], slot) for slot in slots]
+            return _sum(one, jax.tree.map(lambda *x: jnp.concatenate(x), *both))
+
+        def through_optics(nodes_nm, counts, behind, spread, even, ahead, after):
             """Return the image of each component, summed over some of the nodes."""
-            one = partial(draw, nodes_nm)
-            star = one((True, center, diameter_arcsec, counts[:, 0], path[0]))
-            planets = disk = local_sky = thermal = dark = jax.tree.map(
+            star = draw(
+                nodes_nm, (True, center, diameter_arcsec, counts[:, 0], path[0])
+            )
+            planets = disk = local_sky = thermal = field = dark = jax.tree.map(
                 jnp.zeros_like, star
             )
-            if len(sky.present) > 1:
-                slots = [(sky.present, at, None, counts.T / 2, path) for at in places]
-                both = [jax.tree.map(lambda x: x[1:], slot) for slot in slots]
-                planets = _sum(one, jax.tree.map(lambda *x: jnp.concatenate(x), *both))
-            if dust is not None:
-                image = optics.apply(dust, nodes_nm, *rest, lattice=lattice)
-                image = _mark_blur(image, arc)
-                disk = _mark(image, beyond, SOURCE_LEFT_OUT), dark[1]
+            if first_behind > 1:
+                rows = slice(1, first_behind)
+                planets = points(partial(draw, nodes_nm), counts, rows)
+            if scene.field_sources is not None:
+
+                def draw_marked(source):
+                    image, lost = draw(behind[0], source)
+                    marked = _mark_beyond(far, image, source[1], BLUR_LEFT_OUT)
+                    words = jnp.where(source[0], marked.status, 0)
+                    return replace(image, status=words), lost
+
+                field = points(draw_marked, behind[1], slice(first_behind, None))
+            if spread:
+
+                def apply(light):
+                    return optics.apply(light, nodes_nm, *rest, lattice=lattice)
+
+                # What does not depend on the light is worked out once for both.
+                images = jax.vmap(apply)(jnp.stack(list(spread.values())))
+                for i, name in enumerate(spread):
+                    image = jax.tree.map(lambda x, i=i: x[i], images)
+                    image = _mark_blur(image, arc)
+                    image = _mark(image, beyond, SOURCE_LEFT_OUT)
+                    if name == "disk":
+                        disk = image, dark[1]
+                    else:
+                        both = field[0].data + image.data
+                        words = field[0].status | image.status
+                        field = replace(field[0], data=both, status=words), field[1]
             if even is not None:
                 local_sky = optics.uniform(even, nodes_nm, *rest), dark[1]
             if ahead is not None:
                 thermal = optics.uniform(ahead, nodes_nm, *rest), dark[1]
-            if behind is not None:
+            if after is not None:
                 # Light from behind the stop meets no optics, and is even.
-                glow = thermal[0].data + behind.sum() * arcsec2rad**2
+                glow = thermal[0].data + after.sum() * arcsec2rad**2
                 thermal = replace(thermal[0], data=glow), dark[1]
-            parts = star, planets, disk, local_sky, thermal
+            parts = star, planets, disk, local_sky, thermal, field
             images, missing = zip(*parts, strict=True)
             together = Image(
                 jnp.stack([image.data for image in images]),
@@ -408,10 +476,8 @@ def collect(
             image, missing = through_optics(*jax.tree.map(lambda x: x[None], node))
             return camera.disperse(image, node[0], detector.cells()), missing
 
-        warm = [
-            None if x is None else electrons(x) / per_angle for x in (ahead, behind)
-        ]
-        parts = jnp.asarray(few.nodes_nm), counts.T, dust, even, *warm
+        warm = [None if x is None else electrons(x) / per_angle for x in (ahead, after)]
+        parts = jnp.asarray(few.nodes_nm), counts.T, behind, spread, even, *warm
         if camera is None:
             light, missing = through_optics(*parts)
         else:
@@ -419,13 +485,34 @@ def collect(
         return light, missing, jnp.sum(counts[0])
 
     light, missing_e, starlight_e = _sum(in_bin, jnp.arange(time_bins))
-    charge = detector.gather(light)
+    holds_light = (
+        True,
+        scene.n_planets > 0,
+        scene.disk is not None,
+        scene.local_zodi is not None,
+        ahead is not None or after is not None,
+        scene.requires_observer,
+    )
+    charge = _gather(detector, light, np.flatnonzero(holds_light))
     # The star keeps its place on the detector while the roll turns about it.
-    star = sources(scene, passband, ready.start_s, ready.stop_s).offset_arcsec[0]
+    star = sources(scene, passband, ready.start_s, ready.stop_s, observer)
+    star = star.offset_arcsec[0]
     star = ready.pointing.at(0.5).detector_offsets_arcsec(*star, parity=-1)
     star = ready.magnified(jnp.stack(star))
     charge = _mark_beyond(ready, charge, star)
     return Collected(charge, starlight_e, missing_e)
+
+
+def _gather(detector, light: Image, lit) -> Image:
+    """Gather the components that hold light. The others stay dark, at no cost."""
+    some = replace(light, data=light.data[lit], status=light.status[lit])
+    some = detector.gather(some)
+    shape = len(COMPONENTS), *some.data.shape[1:]
+    return replace(
+        some,
+        data=jnp.zeros(shape).at[lit].set(some.data),
+        status=jnp.zeros(shape, some.status.dtype).at[lit].set(some.status),
+    )
 
 
 @eqx.filter_jit
@@ -523,8 +610,8 @@ def source_response(
         offset_arcsec: In its place, position (east, north) from the star of a source
             that stands still and that the sky does not have. A place within one
             wavelength over the diameter (or within a pixel, if that is more) of a
-            planet of the sky is refused: what is measured there would be a change of
-            its light.
+            planet of the sky, or of a star behind it, is refused: what is measured
+            there would be a change of its light.
         wavefront: As for :func:`collect`.
 
     Returns:
@@ -536,21 +623,22 @@ def source_response(
     if not ready.detector.gaussian_reads:
         raise ValueError("the record of this detector is not linear in the light")
     passband, scene = ready.passband, ready.scene
-    seen = sources(scene, passband, ready.start_s, ready.stop_s)
+    observer = ready.telescope.observer
+    seen = sources(scene, passband, ready.start_s, ready.stop_s, observer)
     if planet is None:
         offset, moved = jnp.asarray(offset_arcsec), None
         held = jnp.zeros_like(seen.flux[0])
         apart = jnp.hypot(*(seen.offset_arcsec[1:] - offset).T)
         radius = _closest_arcsec(ready, offset, wavefront)
-        near = scene.valid & (apart < radius)
+        near = seen.present[1:] & (apart < radius)
         why = "of this place, and a law of this sky holds its light: give planet, or "
         why += "take it out"
         if not is_concrete(near):
-            offset = eqx.error_if(offset, near.any(), f"a planet is within reach {why}")
+            offset = eqx.error_if(offset, near.any(), f"a source is within reach {why}")
         elif near.any():
             raise ValueError(
-                f"planet {near.argmax()} of the scene is within {radius:.3g} arcsec "
-                f"{why}"
+                f"{seen.names[1 + int(near.argmax())]} of the scene is within "
+                f"{radius:.3g} arcsec {why}"
             )
     else:
         if not 0 <= planet < scene.n_planets or not scene.valid[planet]:

@@ -37,6 +37,7 @@ from optixstuff.optics import AbstractOptics
 from optixstuff.spectral import Transmission
 from optixstuff.warm_surface import WarmSurface
 from optixstuff.wavefront_error import WavefrontError
+from orbix.observatory import AbstractObserver
 from priorities import Process
 
 __all__ = ["Instrument", "Observatory", "Telescope", "ZeroPoint"]
@@ -106,6 +107,13 @@ class Telescope(eqx.Module):
             does ``area_m2`` have to be given, and it is the area of the mirror **as
             drawn**, which is scaled by s^2. A measured :class:`ZeroPoint` is that of
             the mirror as drawn too, and is scaled by s^2.
+        observer: Where the telescope is in the solar system at any date, as a
+            trajectory of ``orbix.observatory``: ``GeocentricObserver()``,
+            ``L2HaloObserver.from_default()`` or a ``PrecomputedObserver`` of a mission.
+            None is for a telescope that does not say. Then a scene with stars or
+            galaxies behind its target is refused, because they shift against it with
+            the parallax of the date. **The local zodiacal light does not read it:** its
+            table was measured from the Earth, and the Sun is seen from there.
     """
 
     area_m2: Array | None = eqx.field(default=None, converter=optional(as_float_leaf))
@@ -125,10 +133,12 @@ class Telescope(eqx.Module):
     roll_error_deg: Array = eqx.field(
         default=0.0, converter=as_float_leaf, kw_only=True
     )
+    observer: AbstractObserver | None = eqx.field(default=None, kw_only=True)
 
     def __check_init__(self):
         """Refuse a mirror that collects nothing, and parts of another kind."""
         _require_type("drift", self.drift, (Process, type(None)))
+        _require_type("observer", self.observer, (AbstractObserver, type(None)))
         for name, one in self.unknown.items():
             _require_type(f"unknown[{name!r}]", one, WavefrontError)
         for name, one in self.warm_surfaces.items():
@@ -153,6 +163,7 @@ class Telescope(eqx.Module):
             self.pointing_error_mas,
             self.roll_error_deg,
             self.warm_surfaces,
+            self.observer,
         )
 
 

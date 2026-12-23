@@ -18,7 +18,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from chargedup.integration import AbstractDetector
-from hwoutils.constants import MJD_ZERO_JD
+from hwoutils.constants import MJD_ZERO_JD, d2s
 from hwoutils.epoch import Epoch, as_time, read_date, seconds_between
 from hwoutils.leaves import (
     as_float_leaf,
@@ -297,8 +297,9 @@ def prepare(
     Raises:
         ValueError: If the target is not in the sky, if its scene has no disk or no
             local zodi and does not say ``dust_free``, if the start is a date and the
-            scene has none to count from, if the exposure has a slew and the telescope
-            no drift that it could kick, or for a reason of
+            scene has none to count from, if there is something behind the target and
+            the telescope does not say where it is on that date, if the exposure has a
+            slew and the telescope no drift that it could kick, or for a reason of
             :meth:`Observatory.configured`.
     """
     if exposure.target not in sky:
@@ -316,8 +317,7 @@ def prepare(
         )
     start = exposure.start_s
     if start is None:
-        # Days from the scene's epoch to 1858: positive for an epoch before that.
-        if float(scene.epoch.days(jd=MJD_ZERO_JD)) > 0:
+        if not _has_date(scene):
             raise ValueError(
                 f"the exposure {exposure.identity!r} starts at a date, and the scene "
                 f"of {exposure.target!r} has none to count from. Give the scene an "
@@ -328,6 +328,7 @@ def prepare(
     span = exposure.plan.collection_span_s(
         read_time_s=clock.read_time_s, overlaps_read=clock.overlaps_read
     )
+    _require_place(scene, telescope.observer, exposure, (start, start + span))
     offset_mas = telescope.pointing_error_mas
     if exposure.pointing.offset_mas is not None:
         offset_mas = offset_mas + exposure.pointing.offset_mas
@@ -363,6 +364,33 @@ def _require_dust(scene, target) -> None:
             f"the scene of {target!r} has no {' and no '.join(missing)}. Dust is most "
             "of the background of a small planet: give it, or make the scene with "
             "dust_free=True to say that none is meant"
+        )
+
+
+def _has_date(scene) -> bool:
+    """Say whether seconds from the scene's epoch are a date."""
+    # Days from the epoch to 1858: positive for an epoch before that.
+    return float(scene.epoch.days(jd=MJD_ZERO_JD)) <= 0
+
+
+def _require_place(scene, observer, exposure, window_s) -> None:
+    """Refuse what is behind a target if nobody says from where it is seen."""
+    if not scene.requires_observer:
+        return
+    what = f"the scene of {exposure.target!r} has stars or galaxies behind the target"
+    if observer is None:
+        raise ValueError(
+            f"{what}, which shift against it with the place of the telescope on that "
+            "date. Say where it is with Telescope(observer=...): GeocentricObserver() "
+            "near the Earth or L2HaloObserver.from_default() at L2, both from "
+            "orbix.observatory"
+        )
+    if not _has_date(scene):
+        raise ValueError(f"{what}, and no date: give the scene an epoch")
+    if is_concrete((observer, window_s)):
+        days = [float(time_s) / d2s for time_s in window_s]
+        observer.require_covers(
+            scene.epoch, days, f"the exposure {exposure.identity!r}"
         )
 
 

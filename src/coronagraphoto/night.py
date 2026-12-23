@@ -140,7 +140,8 @@ def star_field(
         rows = [i for i, name in enumerate(held.names) if name not in names]
         others = [held.names[i] for i in rows]
         rest = Wavefront(others, held.mean_nm[np.array(rows, dtype=int)])
-    light = sources(ready.scene, ready.passband, ready.start_s, ready.stop_s)
+    window_s, observer = (ready.start_s, ready.stop_s), ready.telescope.observer
+    light = sources(ready.scene, ready.passband, *window_s, observer)
     east_north = light.offset_arcsec[0]
     at = ready.pointing.at(0.5).detector_offsets_arcsec(*east_north, parity=-1)
     at = ready.magnified(jnp.stack(at))

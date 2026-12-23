@@ -278,8 +278,9 @@ class Background(eqx.Module):
 
         Raises:
             RuntimeError: If the dust is not known to be round and the roll is another,
-                if the image holds other planets, which have moved since, or if a sky
-                appears where the image had none. Image those anew.
+                if the image holds other planets or what stands behind the target,
+                which have moved since, or if a sky appears where the image had none.
+                Image those anew.
         """
         roll = as_float_leaf(roll_deg) + self.roll_error_deg
         if not self.round_dust:
@@ -295,10 +296,12 @@ class Background(eqx.Module):
         now = eqx.error_if(
             now, (before == 0) & (now != 0), "the image has no local sky to scale"
         )
+        at = np.array([BACKGROUND.index(name) for name in ("planets", "field")])
         light = eqx.error_if(
             self.light,
-            jnp.any(self.light[BACKGROUND.index("planets")] != 0),
-            "the image holds other planets, which have moved: image this date",
+            jnp.any(self.light[at] != 0),
+            "the image holds other planets, or stars and galaxies behind the target, "
+            "which have moved: image this date",
         )
         factor = now / jnp.where(before == 0, 1.0, before)
         light = light.at[BACKGROUND.index("local_sky")].multiply(factor)
@@ -439,7 +442,8 @@ def _collect_background(ready, planet, wavefront, time_bins) -> Background:
     offset = flux = None
     moved = jnp.zeros(())
     if planet is not None:
-        seen = sources(scene, ready.passband, ready.start_s, ready.stop_s)
+        window_s, observer = (ready.start_s, ready.stop_s), ready.telescope.observer
+        seen = sources(scene, ready.passband, *window_s, observer)
         offset, flux = seen.offset_arcsec[1 + planet], seen.flux[1 + planet]
         moved = jnp.hypot(*jnp.diff(seen.ends_arcsec[1 + planet], axis=0)[0])
         rest = scene.valid.at[planet].set(False)
@@ -487,7 +491,8 @@ def _read_maps(detector, plan, light, words):
         terms = _on_charge_grid(detector, detector.read_terms(photo, plan), 0.0)
         return slopes, terms, own
 
-    star, planets, disk, sky, thermal, dark = light
+    star, planets, disk, sky, thermal, field, dark = light
+    planets = planets + field  # a reference shows neither at the same place
     even = sky + thermal
     slopes, terms, own = tangent(star + planets + disk + even)
     # A roll of this star shows its dust, and a reference star does not.
