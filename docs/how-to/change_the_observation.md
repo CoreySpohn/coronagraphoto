@@ -7,286 +7,195 @@ mystnb:
   execution_mode: force
 ---
 
-# Change the band, day, roll or exposure length
+# Change the day, the roll, the band or the length
 
-An {class}`optixstuff.Exposure` is a small immutable record that holds no scene and no
-optics, so changing the observation means making a changed copy and reading the scene through
-it again. This page shows which fields can be replaced on a copy and which change requires a new
-{class}`optixstuff.SpectralSampling`.
+An {class}`~coronagraphoto.Exposure` is a small record that cannot be changed. To observe in
+another way, make a changed copy with `dataclasses.replace` and ask again. This page does so
+for each entry in turn, and shows what follows from it.
 
-The system is the one from the [first tutorial](../tutorials/first_image.md), rebuilt in the
-folded cell.
-
-```{code-cell} ipython3
-:tags: [hide-input]
-
-import logging
-
-import equinox as eqx
-import eyepiece as ep
-import hwostyle
-import jax
-import jax.numpy as jnp
-import matplotlib
-import matplotlib.pyplot as plt
-import numpy as np
-import optixstuff as ox
-from hwoutils.constants import Mearth2kg, Msun2kg
-from optixstuff import (
-    ConstantThroughput,
-    Detector,
-    FramePlan,
-    Instrument,
-    Observatory,
-    Telescope,
-)
-from optixstuff.apertures import Circular
-from optixstuff.spectral import Band
-from skyscapes import AYOZodi, Scene
-from skyscapes.physical_model import LambertianPhysicalModel
-from skyscapes.scene import BlackbodyStar, Planet
-from yippy import fetch_yip, open_yip
-
-import coronagraphoto as cp
-
-jax.config.update("jax_enable_x64", True)
-hwostyle.use("light")
-cmap = hwostyle.colormaps.Colormaps("light").readouts
-styles = ep.style.SourceStyles(
-    ["planet", "star leakage", "local zodi", "exozodi", "detector", "residual", "thermal"]
-)
-color = {name: styles[name]["color"] for name in ("planet", "star leakage", "local zodi", "exozodi", "detector", "residual", "thermal")}
-matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
-logging.getLogger("yippy").setLevel(logging.ERROR)
-
-star = BlackbodyStar(teff_K=5772.0, radius_m=6.957e8)
-planet = Planet(jnp.ones(1), LambertianPhysicalModel(Ag=jnp.array([0.3])))
-scene = Scene.from_classical(
-    star,
-    planet,
-    star_mass_Msun=1.0,
-    planet_mass_Msun=jnp.array([Mearth2kg / Msun2kg]),
-    dist_pc=10.0,
-    a_AU=jnp.array([1.0]),
-    e=jnp.array([0.0167]),
-    i_rad=jnp.deg2rad(jnp.array([60.0])),
-    W_rad=jnp.array([0.0]),
-    w_rad=jnp.array([0.0]),
-    M0_rad=jnp.array([0.0]),
-    local_zodi=AYOZodi(),
-    ra_deg=100.0,
-    dec_deg=-20.0,
-)
-coronagraph = open_yip(fetch_yip("eac1_aavc_2d")).prepare()
-detector = Detector(
-    pixel_scale_arcsec=0.01,
-    shape=(64, 64),
-    qe=0.9,
-    dark_current_e_per_pixel_s=3e-5,
-    clock_induced_charge_e_per_pixel_frame=1e-3,
-)
-observatory = Observatory(
-    Telescope(coronagraph.pupil),
-    (
-        Instrument(
-            "imager",
-            attenuating_elements=(ConstantThroughput(throughput=0.4),),
-            coronagraph=coronagraph,
-            detector=detector,
-        ),
-    ),
-)
-exposure = cp.build_exposure(
-    (Band(525.0, 575.0),),
-    epoch=scene.epoch,
-    instrument="imager",
-    time_d=40.6,
-    plan=FramePlan(frame_time_s=100.0, n_frames=36),
-)
-sampling = cp.build_sampling(observatory, exposure, scene=scene)
-```
-
-## Observe on another day
-
-`time_d` is days from `exposure.epoch`, the start of the collection. Replace it with
-{func}`dataclasses.replace` and reuse the same sampling, because the wavelength nodes do not depend on
-the day. The first figure shows where the planet is on each of the three days, and the second renders it
-there.
+The system is that of the [first tutorial](../tutorials/first_image.md).
 
 ```{code-cell} ipython3
 from dataclasses import replace
 
-days = (0.0, 40.6, 182.6)
-half = 64 * 0.01 / 2
-orbit = np.asarray(scene.positions(jnp.linspace(0.0, 365.25, 200)))[:, 0, :]
-marks = np.asarray(scene.positions(jnp.array(days)))[:, 0, :]
-fig, ax = plt.subplots(figsize=(3.4, 3.4), layout="constrained")
-ax.plot(orbit[0], orbit[1], color="0.75", lw=1.5)
-ax.plot(0.0, 0.0, "*", color=color["star leakage"], markersize=14, markeredgecolor="0.3")
-ax.scatter(marks[0], marks[1], color=color["planet"], edgecolor="0.2", zorder=3)
-for day, e, n in zip(days, marks[0], marks[1]):
-    ax.annotate(f"day {day:g}", (e, n), textcoords="offset points", xytext=(-8, 0), ha="right", va="center", fontsize=8)
-ax.set_xlim(0.16, -0.16)
-ax.set_ylim(-0.16, 0.16)
-ax.set_aspect("equal")
-ax.set_xlabel("East offset [arcsec]")
-ax.set_ylabel("North offset [arcsec]")
-plt.show()
-planets = [
-    np.asarray(
-        cp.expected(scene, observatory, replace(exposure, time_d=day), sampling=sampling).planet
-    )[0]
-    for day in days
-]
+import eyepiece as ep
+import jax
+import jax.numpy as jnp
+import matplotlib.pyplot as plt
+import numpy as np
+from example_system import (
+    chip,
+    cmap,
+    color,
+    coronagraph,
+    extent,
+    imager,
+    look,
+    observatory,
+    package,
+    scene,
+    side,
+    sky,
+)
+from hwoutils.constants import d2s
+from optixstuff import Band, FramePlan, Pointing
+from optixstuff.light import BandRule
+from optixstuff.spectral import Transmission
+from yippy.table import TableOptics
+
+from coronagraphoto import COMPONENTS, Observatory, expected, simulate
+
+print(look)
+
+
+def images(exposure, observatory=observatory, **options):
+    """The electrons of each kind of light in one exposure."""
+    _, collected = expected(sky, observatory, exposure, **options)
+    return dict(zip(COMPONENTS, np.asarray(collected.charge.data)))
+```
+
+## Another day
+
+`start_s` is the start in seconds after the date zero of the scene.
+
+```{code-cell} ipython3
+days = (0.0, 40.6, 120.0)
+planets = [images(replace(look, start_s=day * d2s))["planets"] for day in days]
+
 fig, axes = plt.subplots(1, 3, figsize=(9.2, 3.1), layout="constrained")
-ep.plot.compare_row(
-    planets,
-    [f"Day {day:g}" for day in days],
-    axes=axes,
-    extent=(half, -half, -half, half),
-    floor=1e-5,
-    cmap=cmap,
-    cbar_label="e$^-$/s/pixel",
-)
+ep.plot.compare_row(planets, [f"Day {day:g}" for day in days], axes=axes, extent=extent, floor=0.05, cmap=cmap, cbar_label="Electrons per pixel")
 for ax in axes:
-    ax.set_xlabel("East offset [arcsec]")
-axes[0].set_ylabel("North offset [arcsec]")
+    ax.set_xlabel("East of the star [arcsec]")
+axes[0].set_ylabel("North of the star [arcsec]")
+plt.show()
+for day, planet in zip(days, planets):
+    print(f"day {day:5.1f}: {planet.sum():6.1f} electrons from the planet")
+```
+
+The planet moves along its orbit. Its light changes too, for two reasons: we see more or
+less of its lit side, and the coronagraph passes less of its light close to the star.
+
+A scene with a real date (`epoch=` when it is made) also takes real dates. Then
+`start="2041-03-01T06:00:00Z"` stands in place of `start_s`.
+
+## Another roll
+
+The roll is the angle by which the telescope is turned about the line to the star. It is
+the position angle of the detector's +y axis, from north through east.
+
+```{code-cell} ipython3
+turned = [images(replace(look, pointing=Pointing(roll_deg=roll))) for roll in (0.0, 90.0)]
+on_detector = (-side, side, -side, side)
+
+fig, axes = plt.subplots(1, 4, figsize=(11.0, 3.0), layout="constrained")
+for pair, name in ((axes[:2], "planets"), (axes[2:], "star")):
+    ep.plot.compare_row([one[name] for one in turned], [f"{name}, roll 0", f"{name}, roll 90"], axes=pair, extent=on_detector, floor=0.05, cmap=cmap, cbar_label="Electrons per pixel")
+for ax in axes:
+    ax.set_xlabel("Detector x [arcsec]")
+axes[0].set_ylabel("Detector y [arcsec]")
 plt.show()
 ```
 
-The planet moves along its orbit, and its brightness changes with its phase and its distance
-from the star, so the three panels differ in position and in peak. The day also changes the
-zodiacal light when the scene's zodi depends on the sightline; see
-[local zodi from telescope geometry](local_zodi_from_telescope_orbit.md).
+The axes here are those of the detector. The planet swings around the star, and the
+speckles of the star do not move: they belong to the telescope. That is why two rolls can
+tell a planet from a speckle.
 
-## Observe at another roll
+A telescope that turns *during* the exposure has a roll at the start and one at the stop,
+`Pointing(roll_deg=0.0, roll_stop_deg=20.0)`.
 
-The roll is the position angle of detector +y, measured north through east. It rotates the
-sky on the detector without changing the sampling. The `roll_deg` argument of `build_exposure`
-is shorthand for `pointing=ox.Pointing(roll_deg)`, so an existing exposure changes its roll by
-replacing `pointing`.
+## Another pointing
+
+`offset_mas` moves the star off the mask, in milliarcseconds along the detector's x and y. A
+coronagraph is made for a star in the middle, so a small error costs a lot:
 
 ```{code-cell} ipython3
-rolls = (0.0, 90.0)
-planets = [
-    np.asarray(
-        cp.expected(
-            scene, observatory, replace(exposure, pointing=ox.Pointing(roll)), sampling=sampling
-        ).planet
-    )[0]
-    for roll in rolls
-]
-fig, axes = plt.subplots(1, 2, figsize=(6.4, 3.1), layout="constrained")
-ep.plot.compare_row(
-    planets,
-    [f"Roll {roll:g} deg" for roll in rolls],
-    axes=axes,
-    extent=(-half, half, -half, half),
-    floor=1e-5,
-    cmap=cmap,
-    cbar_label="e$^-$/s/pixel",
-)
-for ax in axes:
-    ax.set_xlabel("Detector x offset [arcsec]")
-axes[0].set_ylabel("Detector y offset [arcsec]")
-plt.show()
+for offset in (0.0, 0.5, 1.0, 2.0):
+    aimed = replace(look, pointing=Pointing(0.0, offset_mas=[offset, 0.0]))
+    print(f"{offset:.1f} mas off: {images(aimed)['star'].sum():9.0f} electrons from the star")
 ```
 
-The axes of these panels are the detector's, with columns increasing to the right and rows
-upward. At zero roll the planet sits left of the star, because east is to the left, and at 90
-degrees north points to the right and east up, so the planet swings to the right. The
-[orientation page](../explanation/image_orientation.md) states the rule and checks it.
+## Longer
 
-## Observe in another band
-
-A band changes the wavelength nodes and every spectral factor, so
-a new exposure and a new sampling are built. The comparison below sums the pixels within
-0.25 arcsec of the star, where the coronagraph's tables hold data at both wavelengths. The band must stay within the coronagraph
-product's fractional width, so a wider band is split into tiles that are observed separately. The images below show the star's leakage in each band, on a scale that ends at the brightest pixel inside the dashed circle of 0.25 arcsec radius that the sums use. The corners of the blue band lie outside the region where the coronagraph's tables hold data at both wavelengths and saturate. The planet barely moves between the bands, which the first ratio printed below shows.
+The frame plan holds the length of a frame and their number. The mean grows with the time,
+and its scatter with the root of the time, so the picture gets clearer:
 
 ```{code-cell} ipython3
-blue = cp.build_exposure(
-    (Band(475.0, 525.0),),
-    epoch=scene.epoch,
-    instrument="imager",
-    time_d=40.6,
-    plan=exposure.plan,
-)
-blue_sampling = cp.build_sampling(observatory, blue, scene=scene)
-green_rates = cp.expected(scene, observatory, exposure, sampling=sampling)
-blue_rates = cp.expected(scene, observatory, blue, sampling=blue_sampling)
-rows, columns = np.indices((64, 64))
-inside = np.hypot(rows - 31.5, columns - 31.5) * 0.01 < 0.25  # within 0.25 arcsec of the star
-for name in ("planet", "star_leakage", "local_zodi"):
-    blue_sum = np.asarray(getattr(blue_rates, name))[0][inside].sum()
-    green_sum = np.asarray(getattr(green_rates, name))[0][inside].sum()
-    print(f"{name:13s} blue band / green band: {blue_sum / green_sum:.2f}")
-
-leakage = [np.asarray(blue_rates.star_leakage)[0], np.asarray(green_rates.star_leakage)[0]]
-inside_peak = max(float(image[inside].max()) for image in leakage)
-fig, axes = plt.subplots(1, 2, figsize=(6.6, 3.1), layout="constrained")
-ep.plot.compare_row(
-    leakage,
-    ["Star leakage, 475 to 525 nm", "Star leakage, 525 to 575 nm"],
-    axes=axes,
-    extent=(half, -half, -half, half),
-    floor=1e-4,
-    vmax=inside_peak,
-    cmap=cmap,
-    cbar_label="e$^-$/s/pixel",
-)
-for ax in axes:
-    ax.add_patch(plt.Circle((0.0, 0.0), 0.25, fill=False, color="w", linestyle="--", lw=1.0))
-    ax.set_xlabel("East offset [arcsec]")
-axes[0].set_ylabel("North offset [arcsec]")
-plt.show()
-```
-
-Several bands in one exposure give one image per band along the leading axis, each with its own
-nodes. A band wider than the product allows is refused with the tiles that fit; passing
-`allow_wide_bands=True` to `build_sampling` accepts the product's blur at one scale.
-
-## Observe for longer
-
-The frame plan sets the number of frames and the length of each. It affects `observe`, which
-draws one noisy image for the whole plan, and the noise terms that scale per frame, but not
-the mean rates that `expected` returns. The two noisy images below are divided by their exposure times, so both are in electrons per second per pixel on one scale, and the longer exposure shows the same field with less scatter.
-
-```{code-cell} ipython3
-short = replace(exposure, plan=FramePlan(frame_time_s=100.0, n_frames=4))
-long = replace(exposure, plan=FramePlan(frame_time_s=100.0, n_frames=100))
-noisy = []
-for label, ex in (("4 frames", short), ("100 frames", long)):
-    data = cp.observe(jax.random.PRNGKey(0), scene, observatory, ex, sampling=sampling)
-    seconds = ex.plan.n_frames * ex.plan.frame_time_s
-    noisy.append(np.asarray(data.image.data)[0] / seconds)
-    print(f"{label:10s} electrons in the image: {float(data.image.data.sum()):.0f}")
+plans = {"4 frames": FramePlan(100.0, 4), "400 frames": FramePlan(100.0, 400)}
+shots = []
+for name, plan in plans.items():
+    (frame,) = simulate(sky, observatory, [replace(look, plan=plan)], jax.random.key(0), windows=1)
+    shots.append(np.asarray(frame.data) / plan.n_frames)
+    print(f"{name}: {float(frame.data.sum()):.0f} electrons")
 
 fig, axes = plt.subplots(1, 2, figsize=(6.6, 3.1), layout="constrained")
-ep.plot.compare_row(
-    noisy,
-    ["4 frames (400 s)", "100 frames (10 000 s)"],
-    axes=axes,
-    extent=(half, -half, -half, half),
-    floor=1e-3,
-    cmap=cmap,
-    cbar_label="e$^-$/s/pixel",
-)
+ep.plot.compare_row(shots, list(plans), axes=axes, extent=extent, floor=0.03, cmap=cmap, cbar_label="Electrons per pixel and frame")
 for ax in axes:
-    ax.set_xlabel("East offset [arcsec]")
-axes[0].set_ylabel("North offset [arcsec]")
+    ax.set_xlabel("East of the star [arcsec]")
+axes[0].set_ylabel("North of the star [arcsec]")
 plt.show()
 ```
 
-Electrons collected grow with the number of frames. The total of the 100 frames is
-25 times that of the 4, as it should be for the same rate.
+## Another band
 
-## Reuse what you can
+An exposure does not hold a band. A band belongs to an instrument, with its filter and with
+the wavelengths at which images are drawn. So another band is another instrument, and an
+exposure names the one that it wants. Both can use one detector, one after the other.
 
-| Changed | New `Exposure` | New `SpectralSampling` | Response and record |
-|---|---|---|---|
-| Day (`time_d`) | replace | keep | keep, read at the new time |
-| Roll | replace `pointing` | keep | keep, pass `roll_deg` to `aperture_rates` |
-| Frame plan | replace | keep | keep |
-| Band | build | build | rebuild |
-| Instrument or coronagraph | build | build | rebuild |
+```{code-cell} ipython3
+red = Band(600.0, 650.0)
+cameras = {
+    "green": imager,
+    "red": replace(
+        imager,
+        optics=TableOptics(package, band=red),
+        rule=BandRule.from_band(red),
+        gain=Transmission([600.0, 650.0], [0.4, 0.4]),
+    ),
+}
+two_bands = Observatory(observatory.telescope, observatory.detectors, cameras)
+colors = {name: images(replace(look, instrument=name), two_bands) for name in cameras}
+
+fig, axes = plt.subplots(1, 2, figsize=(6.6, 3.1), layout="constrained")
+ep.plot.compare_row([colors[name]["star"] for name in cameras], ["Star, 525 to 575 nm", "Star, 600 to 650 nm"], axes=axes, extent=extent, floor=0.05, cmap=cmap, cbar_label="Electrons per pixel")
+for ax in axes:
+    ax.set_xlabel("East of the star [arcsec]")
+axes[0].set_ylabel("North of the star [arcsec]")
+plt.show()
+for name in COMPONENTS[:4]:
+    print(f"{name:10s} red over green: {colors['red'][name].sum() / colors['green'][name].sum():.2f}")
+```
+
+The speckles move outward in the red, because the pattern behind a coronagraph grows with
+the wavelength. A planet does not move. That is the second way to tell the two apart.
+
+A band on the blue side needs finer pixels, because $\lambda/D$ is smaller there. With
+pixels wider than half of it, tell the detector to sample each pixel twice along each side,
+`IntegratingDetector(chip, 2)`.
+
+## Hardware that changed between two exposures
+
+Some things about the hardware differ from one exposure to the next: a wheel moves, a gain
+is switched. An observatory holds such a change as a named *setting*, and an exposure lists
+the settings that hold for it. Here the detector is read with more noise in one mode:
+
+```{code-cell} ipython3
+def read_noise(o):
+    """Where the number stands that the setting replaces."""
+    return o.detectors["visible"].hardware.read_noise_e_rms
+
+
+switched = observatory.with_setting("fast reads", read_noise, 3.0)
+quiet, fast = (
+    simulate(sky, switched, [replace(look, settings=settings)], jax.random.key(0), windows=1)[0]
+    for settings in ((), ("fast reads",))
+)
+corner = (slice(0, 20), slice(0, 20))
+print(f"scatter in a dark corner: {float(quiet.data[corner].std()):.1f} and {float(fast.data[corner].std()):.1f} electrons")
+```
+
+## What costs a new compilation
+
+The first call with a new kind of observation takes some seconds, because JAX compiles the
+program. A new day, roll, pointing, length of a frame, setting or star of the same kind is
+only a new number, and runs at once. Another band, detector size or coronagraph is another
+program. [JAX: compile once, map and differentiate](../explanation/performance.md) says more.
