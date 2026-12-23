@@ -356,11 +356,11 @@ word into words:
 from hwoutils.status import status_names
 
 words = np.asarray(record.status)
-marked = words != 0
-print(f"{marked.sum()} of {marked.size} pixels have something to say:")
-print(*[status_names(int(word)) for word in np.unique(words[marked])])
-print("their distance from the edge of the array, in pixels:", np.unique(np.minimum(*np.minimum(np.indices((80, 80)), 79 - np.indices((80, 80))))[marked]))
-print("by kind of light:", {name: int(np.sum(np.asarray(one) != 0)) for name, one in zip(COMPONENTS, collected.charge.status)})
+print(f"{np.sum(words != 0)} of {words.size} pixels have something to say:")
+print(*[status_names(int(word)) for word in np.unique(words[words != 0])])
+print("without the two outermost rows and columns:", np.sum(words[2:-2, 2:-2] != 0))
+for name, status in zip(COMPONENTS, collected.charge.status):
+    print(f"{name:10s} {int(np.sum(np.asarray(status) != 0))}")
 ```
 
 Only the two outermost rows on each side speak, and only for the disk. This package can
