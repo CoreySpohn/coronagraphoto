@@ -1,12 +1,12 @@
 # Unreleased sibling libraries, applied as uv overrides in the same resolve.
 # Each pins the sibling's release head; delete a pin once PyPI carries that version.
-hwoutils @ git+https://github.com/CoreySpohn/hwoutils@20da6d99ed0e698b1da626392c7fa1cc5dd145b5
+hwoutils @ git+https://github.com/CoreySpohn/hwoutils@964623da12c733129d2602fe8ee74844185aef99
 orbix @ git+https://github.com/CoreySpohn/orbix@65e3405719b3452fdf5366d889c61da6781fd27d
-optixstuff @ git+https://github.com/CoreySpohn/optixstuff@363faf4fc39b0121dbb5dc2b97decf3efa7d353f
-yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@299088eca503b26892fcb6975e2d7b3a53b7aec1
-skyscapes @ git+https://github.com/CoreySpohn/skyscapes@73140319b3a9c026be6ca89c419aaf496eea25ff
-jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@e70fb7f7ee52c39d2f365f806a2f33703f736c41
-physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@6407c547d80ad56d81281488d41a8171423d5e84
-chargedup @ git+https://github.com/CoreySpohn/chargedup@deb75d84c4a6946f3443af6dd24fea461da36629
-sinchole @ git+https://github.com/CoreySpohn/sinchole@fa74b5c46040a83c28d2b2cc5dde9b17e80d7c12
-priorities @ git+https://github.com/CoreySpohn/priorities@47cda4f8e5f563cfa0abb06e1c201f8bba200247
+optixstuff @ git+https://github.com/CoreySpohn/optixstuff@147388ad122baee033e4e3d07b4bd278f4f8d45b
+yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@ee34dfd54615047a40e249431d3b9e6fa006b6a1
+skyscapes @ git+https://github.com/CoreySpohn/skyscapes@f9e25302e10ca2f37a1e9416e647bcdee8e22e22
+jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@515452f5e69afa208418ff9ebb26f3bfb461a99b
+physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@535a8b126b5923cdd96339f95a51611d452ca880
+chargedup @ git+https://github.com/CoreySpohn/chargedup@b8c239c798142eae8375138ded8fffdba39eb94e
+sinchole @ git+https://github.com/CoreySpohn/sinchole@668a654d2584918645edb5b0ae88ec2d2ef9c86a
+priorities @ git+https://github.com/CoreySpohn/priorities@3bb24e6bf5161302d5b192c3b676bec2a482cf55
