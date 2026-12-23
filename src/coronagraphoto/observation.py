@@ -60,9 +60,11 @@ LONGEST_PATH = 1.0  # tol: physical, path in units of the resolution
 units of the shortest wavelength over the diameter, above which the light carries
 ``BLUR_LEFT_OUT``."""
 
-FAR_ERROR = 1e-3  # tol: physical, share of the dust or the galaxies in a pixel
+FAR_ERROR = 5e-3  # tol: physical, share of the dust or the galaxies in a pixel
 """How wrong the light of dust and galaxies from beyond the points of the optics may be,
-as a share of all their light in a pixel, before it carries ``SOURCE_LEFT_OUT``."""
+as a share of all their light in a pixel, before it carries ``SOURCE_LEFT_OUT``. A
+delivered table is itself good to about 0.5 percent for real dust, so a mark below that
+would say nothing about which pixel to trust."""
 
 _CORE_LOD = 1.0  # tol: physical, radius of the core of an image, in lambda/D
 _NEGATIVE = 1e-3  # tol: physical, share of a star's light left out of its field
@@ -376,9 +378,11 @@ def collect(
     images. The points end 8 lambda/D past the detector, or where the optics can draw no
     farther. The dust beyond them counts as an even sky, as bright as each pixel sees it
     (:class:`~optixstuff.far_sky.FarSky`). For dust that falls with the distance from
-    the star a pixel is then right to about 1e-3 of the light of the dust in it. Where
-    the estimate can be wrong by more than ``FAR_ERROR``, as beside a bright belt, and
-    within 1 lambda/D of the end of the points, a pixel carries ``SOURCE_LEFT_OUT``.
+    the star a pixel is then right to about 1e-3 of the light of the dust in it, with
+    optics that draw 8 lambda/D past the detector. The mark comes later: a pixel carries
+    ``SOURCE_LEFT_OUT`` where the estimate can be wrong by more than ``FAR_ERROR``,
+    which is 5e-3, as beside a bright belt, and within 1 lambda/D of the end of the
+    points.
     ``Instrument.sky_reach_arcsec`` moves the end of the points past such a belt.
     Galaxies are treated in the same way.
 
