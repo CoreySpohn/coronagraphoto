@@ -243,7 +243,7 @@ share of photons that mirrors and filter pass. A constant 0.4 stands in for them
 ```{code-cell} ipython3
 chip = Hardware(
     pixel_scale_arcsec=0.007,
-    shape=(80, 80),
+    shape=(64, 64),
     qe=0.9,
     dark_current_e_per_pixel_s=3e-5,
     clock_induced_charge_e_per_pixel_frame=1e-3,
@@ -303,7 +303,7 @@ the glow of warm mirrors, and this telescope states none, and `field` is the lig
 and galaxies that happen to stand behind the target. The other four share one scale:
 
 ```{code-cell} ipython3
-side = 80 * 0.007 / 2
+side = 64 * 0.007 / 2
 extent = (side, -side, -side, side)  # east to the left, north up
 light = {name: np.asarray(image) for name, image in zip(COMPONENTS, collected.charge.data)}
 
@@ -331,13 +331,13 @@ The disk is brightest near the star, with a hole where the mask is. The local sk
 almost even, with the same hole. The dust gives far more light than the planet, but it is
 spread over all pixels.
 
-Is the planet where the scene says it is? The middle of 80 pixels lies between pixels 39
-and 40, at 39.5. At roll zero columns grow toward the west and rows toward the north:
+Is the planet where the scene says it is? The middle of 64 pixels lies between pixels 31
+and 32, at 31.5. At roll zero columns grow toward the west and rows toward the north:
 
 ```{code-cell} ipython3
-column = 39.5 - east[1] / 0.007
-row = 39.5 + north[1] / 0.007
-found = np.unravel_index(light["planets"].argmax(), (80, 80))
+column = 31.5 - east[1] / 0.007
+row = 31.5 + north[1] / 0.007
+found = np.unravel_index(light["planets"].argmax(), (64, 64))
 print(f"by hand: column {column:.1f}, row {row:.1f}")
 print(f"brightest pixel of the planet: column {found[1]}, row {found[0]}")
 ```
@@ -348,29 +348,16 @@ that is rolled.
 ## What the image does not know
 
 An image can be wrong without looking wrong. A planet may lie where no image was
-delivered, or dust far from the star may be known less well. So each pixel of a record has a second number,
-a *status word*. It is zero if there is nothing to say, and `status_names` puts any other
-word into words:
+delivered, for example. So each pixel of a record has a second number, a *status word*. It
+is zero if there is nothing to say:
 
 ```{code-cell} ipython3
-from hwoutils.status import status_names
-
 words = np.asarray(record.status)
-print(f"{np.sum(words != 0)} of {words.size} pixels have something to say:")
-print(*[status_names(int(word)) for word in np.unique(words[words != 0])])
-from_star = np.hypot(*record.grid.coordinates()) / lod_arcsec
-print(f"nearest of them to the star: {from_star[words != 0].min():.1f} lambda/D")
-for name, status in zip(COMPONENTS, collected.charge.status):
-    print(f"{name:10s} {int(np.sum(np.asarray(status) != 0))}")
+print(f"{np.sum(words != 0)} of {words.size} pixels have something to say")
 ```
 
-Only the disk speaks, and only far from the star. This package draws the dust point by
-point as far as the corners of the detector and hardly beyond. Dust farther out shines into
-the outer pixels too, through the faint wings of its images. That light is estimated, and it
-is in the image. A pixel is marked where the estimate can be wrong by more than a thousandth
-of the light of the dust in it, so nothing here keeps you from using the image.
-[From light to a record](../explanation/charge_and_record.md) lists what else a status can
-say.
+Here you can use every pixel. [From light to a record](../explanation/charge_and_record.md)
+shows two images that do have something to say, and how to read it.
 
 ## A frame with noise
 

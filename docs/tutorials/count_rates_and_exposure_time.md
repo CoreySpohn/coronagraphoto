@@ -156,7 +156,7 @@ record, collected = expected(sky, observatory, look)
 charge = {name: np.asarray(one) for name, one in zip(COMPONENTS, collected.charge.data)}
 
 frame_of_optics = Frame(550.0, 7.2, "circumscribed")
-pixels = PixelGrid.regular((80, 80), 0.007, "arcsec", frame=frame_of_optics)
+pixels = PixelGrid.regular((64, 64), 0.007, "arcsec", frame=frame_of_optics)
 center = jnp.stack(pixels.unit_to_pixel(*place))
 weights = np.asarray(Circular(0.7).weights_on(pixels, center, wavelength_nm=550.0).weights)
 

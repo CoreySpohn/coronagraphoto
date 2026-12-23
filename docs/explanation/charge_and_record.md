@@ -32,7 +32,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from chargedup import IntegratingDetector
 from chargedup.counting import CountingDetector
-from example_system import look, observatory, scene, sky
+from example_system import cmap, color, look, observatory, scene, sky
 from hwoutils.status import status_names
 
 from coronagraphoto import COMPONENTS, expected
@@ -57,8 +57,8 @@ The record holds a little more than the light. The rest is charge that no light 
 dark current of each pixel for an hour, and the electrons that each read of a frame adds.
 
 ```{code-cell} ipython3
-dark = 6400 * (3e-5 * 3600.0 + 1e-3 * 36)
-print(f"by hand: 6400 pixels x (3e-5 per second x 3600 s + 1e-3 per frame x 36 frames) = {dark:.1f}")
+dark = 4096 * (3e-5 * 3600.0 + 1e-3 * 36)
+print(f"by hand: 4096 pixels x (3e-5 per second x 3600 s + 1e-3 per frame x 36 frames) = {dark:.1f}")
 print(f"record less light: {float(record.data.sum()) - charge.sum():.1f}")
 ```
 
@@ -70,7 +70,7 @@ multiplies the electrons of a pixel in each frame and asks only whether there we
 electrons in one frame are one count. The more light, the more is missed:
 
 ```{code-cell} ipython3
-multiplying = IntegratingDetector(pixel_scale_arcsec=0.007, shape=(80, 80), qe=0.9, read_noise_e_rms=60.0)
+multiplying = IntegratingDetector(pixel_scale_arcsec=0.007, shape=(64, 64), qe=0.9, read_noise_e_rms=60.0)
 counter = CountingDetector(multiplying, em_gain=1000.0, threshold_e=300.0)
 
 per_frame = np.linspace(0.0, 3.0, 40)
@@ -97,8 +97,8 @@ Every image has a second array of whole numbers, its *status*. Zero means that t
 nothing to say. Each other reason is one bit, so reasons can be combined, and
 `status_names` spells them out. There are two kinds:
 
-- **Something is left out.** The number is right for all that it includes. Light of dust
-  beyond the reach of the optics is one example.
+- **Something is left out.** The number is right for all that it includes. Some light is not
+  in it, or only as an estimate.
 - **The value is unknown.** Nothing should be read from the pixel, and a law or a fit does
   not use it.
 
@@ -111,9 +111,9 @@ far_record, far_light = expected({"Sun twin": far}, observatory, look)
 
 planet = COMPONENTS.index("planets")
 print("electrons from the planet:", float(far_light.charge.data[planet].sum()))
-print("status of its image:", status_names(int(far_light.charge.status[planet][40, 40])))
+print("status of its image:", status_names(int(far_light.charge.status[planet][32, 32])))
 print("electrons it would give if all of its light passed:", round(float(far_light.missing_e[planet]), 2))
-print("status of the record in the middle:", status_names(int(far_record.status[40, 40])))
+print("status of the record in the middle:", status_names(int(far_record.status[32, 32])))
 ```
 
 The image of the planet is empty and says that it is. `missing_e` is the light that has no
@@ -127,11 +127,57 @@ from hwoutils.status import is_unknown
 print("pixels that may not be read:", int(is_unknown(far_record.status).sum()))
 ```
 
+### Dust beyond the reach of the optics
+
+The dust does not end where the detector does. What lies beyond still shines into the
+pixels, through the faint wings of its images. The camera draws dust point by point up to
+8 $\lambda/D$ past the detector, or as far as the optics know. For the rest it takes an even
+sky that is as bright as the dust out there. That light is in the image, as an estimate.
+
+This package knows the light of dust up to 18.6 $\lambda/D$ to each side of the star. The
+detector of 64 pixels ends at 14.2 $\lambda/D$, and there the estimate is good. One of 80
+pixels ends at 17.8 $\lambda/D$, so its outer pixels look right past the last point:
+
+```{code-cell} ipython3
+from dataclasses import replace
+
+from chargedup.integration import IntegratingDetector as Camera
+
+wide_chip = IntegratingDetector(pixel_scale_arcsec=0.007, shape=(80, 80), qe=0.9)
+wide = replace(observatory, detectors={"visible": Camera(wide_chip)})
+wide_record, wide_light = expected(sky, wide, look)
+
+disk = COMPONENTS.index("disk")
+for pixels, light in ((64, collected), (80, wide_light)):
+    marked = np.asarray(light.charge.status[disk]) != 0
+    print(f"{pixels} by {pixels} pixels: {marked.sum()} marked")
+
+fig, ax = plt.subplots(figsize=(4.2, 3.4), layout="constrained")
+shown = ax.imshow(np.log10(wide_light.charge.data[disk]), origin="lower", cmap=cmap)
+ax.contour(marked, levels=[0.5], colors=[color["planet"]])
+ax.set_xlabel("Column")
+ax.set_ylabel("Row")
+fig.colorbar(shown, label="Dust, log$_{10}$ of electrons per pixel")
+plt.show()
+print("what they say:", status_names(int(wide_record.status[0, 0])))
+```
+
+Outside the line the last point is so close that the estimate can be wrong by more than half
+a percent of the light of the dust in the pixel. The mark starts there because a delivered
+package is itself no better than that for real dust. Such a pixel can be used. Near the
+star, where one looks for planets, nothing changes.
+
+A bright belt far out is the other case, because an even sky says little about it. If your
+optics can draw it, tell the instrument how far to go, with
+`Instrument(..., sky_reach_arcsec=...)`.
+
+### The reasons by name
+
 These are the reasons that a camera image meets most often:
 
 | Name | Kind | What happened |
 |---|---|---|
-| `SOURCE_LEFT_OUT` | left out | the optics cannot place a source, or bright dust beyond their reach shines into this pixel and its light is only estimated |
+| `SOURCE_LEFT_OUT` | left out | the optics cannot place a source, or the light of dust beyond their reach is a rough estimate in this pixel |
 | `SOURCE_UNKNOWN` | unknown | such a source may be bright in this pixel |
 | `PIXEL_UNKNOWN` | unknown | the data of the optics end here, or the wavelengths are too few for a pixel this far out |
 | `BLUR_LEFT_OUT` | left out | something moved by more than $\lambda/D$ during the exposure |

@@ -82,7 +82,7 @@ sky = {
     )
 }
 band = Band(525.0, 575.0)
-chip = Hardware(pixel_scale_arcsec=0.007, shape=(80, 80), qe=0.9)
+chip = Hardware(pixel_scale_arcsec=0.007, shape=(64, 64), qe=0.9)
 imager = Instrument(
     optics=TableOptics(open_yip(fetch_yip("eac1_aavc_2d")).prepare(), band=band),
     detector="visible",

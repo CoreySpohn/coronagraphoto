@@ -53,7 +53,7 @@ package = open_yip(fetch_yip("eac1_aavc_2d")).prepare()
 coronagraph = TableOptics(package, band=band)
 chip = Hardware(
     pixel_scale_arcsec=0.007,
-    shape=(80, 80),
+    shape=(64, 64),
     qe=0.9,
     dark_current_e_per_pixel_s=3e-5,
     clock_induced_charge_e_per_pixel_frame=1e-3,
@@ -82,7 +82,7 @@ look = Exposure(
 hwostyle.use("light")
 matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
 cmap = hwostyle.colormaps.Colormaps("light").readouts
-side = 80 * 0.007 / 2
+side = 64 * 0.007 / 2
 extent = (side, -side, -side, side)  # east to the left, north up, at roll zero
 _kinds = ["planet", "star leakage", "local zodi", "exozodi", "detector"]
 _styles = ep.style.SourceStyles(_kinds)

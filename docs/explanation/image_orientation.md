@@ -31,8 +31,8 @@ $$
 x = -e \cos r + n \sin r, \qquad y = e \sin r + n \cos r
 $$
 
-for a roll $r$. The star is at $x = y = 0$, in the middle of the array: for 80 pixels that
-is the point between pixels 39 and 40.
+for a roll $r$. The star is at $x = y = 0$, in the middle of the array: for 64 pixels that
+is the point between pixels 31 and 32.
 
 {func}`~coronagraphoto.detector_places` is this rule for one exposure, with the pointing in
 it, so nobody has to type the signs.
@@ -97,7 +97,7 @@ r = np.radians(30.0)
 x, y = -east * np.cos(r) + north * np.sin(r), east * np.sin(r) + north * np.cos(r)
 print(f"formula:         x {x:+.4f}, y {y:+.4f} arcsec")
 print("detector_places:", np.asarray(detector_places(ready, jnp.array([east, north])))[0].round(4))
-print(f"as pixels: column {39.5 + x / 0.007:.1f}, row {39.5 + y / 0.007:.1f}")
+print(f"as pixels: column {31.5 + x / 0.007:.1f}, row {31.5 + y / 0.007:.1f}")
 row, column = np.unravel_index(planet.argmax(), planet.shape)
 print(f"brightest pixel: column {column}, row {row}")
 ```
