@@ -383,9 +383,11 @@ def source_response(
 
     The source is drawn as :func:`collect` draws a planet in one time bin, at two places
     if it moves or if the roll turns, and with the same marks. The images are the slope
-    of the record in the light, so an offset or a dark charge costs them no digits. The
-    exozodiacal and the local zodiacal light of the scene come as two levels, named
-    ``target.disk`` and ``target.local_sky``.
+    of the record in the light, so an offset or a dark charge costs them no digits.
+    Their marks are those of the optics, the grid and the detector without light: how
+    full a pixel gets is in the status of the law and of the frames. The exozodiacal and
+    the local zodiacal light of the scene come as two levels, named ``target.disk`` and
+    ``target.local_sky``.
 
     Args:
         sky: The scene of each target, by name, as the law has it.
@@ -394,8 +396,10 @@ def source_response(
         planet: A planet of the scene. Its place and motion come from its orbit, and
             what a law of this sky holds of its light comes with them.
         offset_arcsec: In its place, position (east, north) from the star of a source
-            that stands still and that the sky does not have. The place of a planet of
-            the sky is refused: what is measured there would be a change of its light.
+            that stands still and that the sky does not have. A place within one
+            wavelength over the diameter (or within a pixel, if that is more) of a
+            planet of the sky is refused: what is measured there would be a change of
+            its light.
         wavefront: As for :func:`collect`.
 
     Returns:
@@ -412,11 +416,13 @@ def source_response(
         offset, moved = jnp.asarray(offset_arcsec), None
         held = jnp.zeros_like(seen.flux[0])
         apart = jnp.hypot(*(seen.offset_arcsec[1:] - offset).T)
-        near = scene.valid & (apart < ready.detector.hardware.pixel_scale_arcsec)
+        radius = _closest_arcsec(ready, offset, wavefront)
+        near = scene.valid & (apart < radius)
         if near.any():
             raise ValueError(
-                f"planet {near.argmax()} of the scene is within a pixel of this place, "
-                "and a law of this sky holds its light: give planet, or take it out"
+                f"planet {near.argmax()} of the scene is within {radius:.3g} arcsec of "
+                "this place, and a law of this sky holds its light: give planet, or "
+                "take it out"
             )
     else:
         if not 0 <= planet < scene.n_planets or not scene.valid[planet]:
@@ -432,10 +438,29 @@ def source_response(
         rule,
         jnp.stack([ready.start_s, ready.stop_s]),
         exposure.identity,
+        exposure.target,
         seen.flux[0],
         held,
         dict(zip(names, levels, strict=True)),
     )
+
+
+def _closest_arcsec(ready, offset, wavefront):
+    """Return how close two sources may stand and still be told apart.
+
+    It is one over the cutoff of the optic's image, a wavelength over the diameter at
+    the blue end of the band, and never less than a pixel.
+    """
+    instrument, detector = ready.instrument, ready.detector
+    camera = instrument.camera
+    grid = detector.cells() if camera is None else camera.cells()
+    rest = grid, _add_command(ready, wavefront), instrument.pose
+    image = jax.eval_shape(
+        lambda nm: instrument.optics.columns(offset, None, nm, *rest),
+        jnp.asarray(instrument.rule.nodes_nm[:1]),
+    )
+    pixel = float(detector.hardware.pixel_scale_arcsec)
+    return pixel if image.cutoff is None else max(pixel, 1 / image.cutoff)
 
 
 @eqx.filter_jit
@@ -453,8 +478,15 @@ def _response(ready, offset, moved_arcsec, wavefront, components):
         places = places[:1]
 
     def slope(charge):
-        dark = jnp.zeros_like(charge)
-        return jax.jvp(lambda x: detector.read_out(x, plan), (dark,), (charge,))[1]
+        """Return what a charge adds to the record, marked as a record without it."""
+
+        def record(data):
+            image = read(ready, replace(charge, data=data))
+            return image.data, image
+
+        dark = jnp.zeros_like(charge.data)
+        _, added, marked = jax.jvp(record, (dark,), (charge.data,), has_aux=True)
+        return eqx.tree_at(lambda x: x.data, marked, added)
 
     def at_node(node):
         nm, value = node[0], node[1] / len(places)
@@ -465,14 +497,14 @@ def _response(ready, offset, moved_arcsec, wavefront, components):
         image, _ = _sum(at, jnp.stack(places))
         if camera is not None:
             image = camera.disperse(image, nm, detector.cells())
-        charge = detector.gather(image)
-        record = read(ready, charge)
-        return eqx.tree_at(lambda x: x.data, record, slope(charge.data))
+        return slope(detector.gather(image))
 
     nodes = jnp.asarray(rule.nodes_nm), each * plan.live_time_s
     image = replace(jax.lax.map(at_node, nodes), axes=("node",))
     levels = ()
     if components:
-        charge = collect(ready, wavefront).charge.data
-        levels = tuple(slope(charge[i]) for i in components)
+        charge = collect(ready, wavefront).charge
+        for i in components:
+            one = replace(charge, data=charge.data[i], status=charge.status[i], axes=())
+            levels += (slope(one).data,)
     return image, levels
