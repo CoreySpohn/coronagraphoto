@@ -76,6 +76,10 @@ class Collected(eqx.Module):
     starlight_e: Array
     missing_e: Array
 
+    def total(self) -> Image:
+        """Return the charge of all components together, with their status."""
+        return self.charge.weigh("component", jnp.ones(len(COMPONENTS)))
+
 
 def _sum(function, inputs):
     """Add the images and numbers that a function returns, without a stack of them."""

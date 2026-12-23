@@ -134,7 +134,7 @@ def system(axes=(1.0,), valid=None, dust=False):
 def camera(optic=None, shape=(3, 3), pitch=0.063, area=25.4, **parts):
     """Two integrations with detector backgrounds and an electronic offset."""
     if optic is None:
-        optic = Relay(Support(0.03, 0.01, "uniform exterior test density"))
+        optic = Relay(Support(0.03, "uniform exterior test density"))
     hardware = Hardware(
         pixel_scale_arcsec=pitch,
         shape=shape,
@@ -239,7 +239,7 @@ def test_roll_and_pointing():
 def test_missing_and_padded():
     """An absent outer planet changes neither the sum nor its local flags."""
     # Padding lands at the unplaceable origin of the point-source table.
-    relay = Relay(Support(0.03, 0.01, "uniform test wings"), inner_arcsec=0.05)
+    relay = Relay(Support(0.03, "uniform test wings"), inner_arcsec=0.05)
     obs = camera(relay, shape=(31, 31), pitch=0.02)
     present = system((1.0, 2.0, 4.0), jnp.ones(3, bool))
 
@@ -290,7 +290,7 @@ def test_light_beyond_the_reach_of_the_optics_is_marked():
     The field reaches 0.66 arcsec from the axis, the images of sources 0.4 to the right,
     and its dust square 0.1. The detector spreads a mark over six neighbors.
     """
-    optic = Ending(Support(0.03, 0.01, "uniform exterior test density"))
+    optic = Ending(Support(0.03, "uniform exterior test density"))
     scene = {"a": system(dust=True)}
     collected = expected(scene, camera(optic, shape=(21, 21)), visit())[1]
     np.testing.assert_array_equal(collected.missing_e, 0)
@@ -735,7 +735,7 @@ def test_marks_go_through_a_spectrograph():
     with the width of a spot and not with the resolution of the optics: a planet that
     moves by 0.1 arcsec behind optics that resolve 1 arcsec is no blur.
     """
-    relay = Relay(Support(0.03, 0.01, "uniform test wings"), inner_arcsec=0.12)
+    relay = Relay(Support(0.03, "uniform test wings"), inner_arcsec=0.12)
     light = expected({"a": system()}, dispersed(relay), visit())[1]
     np.testing.assert_allclose(light.missing_e[1], 203.2, rtol=1e-12)
     # The planet would be at y = 0.1 arcsec, and its lenslet's spectrum is at 0.16.
@@ -748,7 +748,7 @@ def test_marks_go_through_a_spectrograph():
     np.testing.assert_array_equal(status, 0)
     # A turn by two radians is a blur where the planet has a place, whatever is lost
     # at another wavelength, and the same behind a spectrograph as without one.
-    partly = Partly(Support(0.03, 0.01, "uniform exterior test density"))
+    partly = Partly(Support(0.03, "uniform exterior test density"))
     turning = visit(Pointing(0.0, roll_stop_deg=np.degrees(2.0)))
     for obs in (camera(partly, pitch=0.022), dispersed(partly)):
         status = expected({"a": system()}, obs, turning)[1].charge.status
@@ -845,7 +845,7 @@ def test_a_spectrograph_is_refused_where_it_would_mislead():
     seen = sources(ready.scene, ready.instrument.rule, ready.start_s, ready.stop_s)
     # An image with a cutoff of 8 per arcsec tells sources 0.125 arcsec apart, which
     # is more than a pixel.
-    optic = Relay(Support(0.03, 0.01, "uniform exterior test density"), cutoff=8.0)
+    optic = Relay(Support(0.03, "uniform exterior test density"), cutoff=8.0)
     obs = dispersed(optic)
     for away in (1e-3, 0.08):
         with pytest.raises(ValueError, match="planet 0 of the scene is within"):

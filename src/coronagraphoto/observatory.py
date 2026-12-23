@@ -23,6 +23,7 @@ from hwoutils.leaves import (
     as_float_leaf,
     as_leaf,
     is_concrete,
+    is_none,
     is_param,
     optional,
     require_range,
@@ -38,10 +39,6 @@ from optixstuff.wavefront_error import WavefrontError
 from priorities import Process
 
 __all__ = ["Instrument", "Observatory", "Telescope", "ZeroPoint"]
-
-
-def _is_none(x) -> bool:
-    return x is None
 
 
 _AREA_ROOM = 0.1  # tol: physical, spiders, gaps and a soft edge between two areas
@@ -553,8 +550,8 @@ class Observatory(eqx.Module):
 
     def _check_setting(self, name, changed) -> None:
         """Refuse a setting written for hardware that is no longer here."""
-        olds, structure = jax.tree.flatten(self._parts(), is_leaf=_is_none)
-        news, other = jax.tree.flatten(changed._parts(), is_leaf=_is_none)
+        olds, structure = jax.tree.flatten(self._parts(), is_leaf=is_none)
+        news, other = jax.tree.flatten(changed._parts(), is_leaf=is_none)
         fits = structure == other and all(
             new is None
             or (old is not None and (old.shape, old.dtype) == (new.shape, new.dtype))
@@ -600,7 +597,7 @@ class Observatory(eqx.Module):
         if name in self.settings:
             raise ValueError(f"there is already a setting {name!r}")
         bare = Observatory(*self._parts())
-        pairs, structure = jax.tree.flatten_with_path(bare, is_leaf=_is_none)
+        pairs, structure = jax.tree.flatten_with_path(bare, is_leaf=is_none)
         slots = [None if old is None else _Slot(i) for i, (_, old) in enumerate(pairs)]
         picked = where(jax.tree.unflatten(structure, slots))
         values = value if isinstance(picked, tuple) else (value,)
@@ -689,7 +686,7 @@ class Observatory(eqx.Module):
         """
         part = self.instruments[instrument]
         parts = (self.telescope, self.detectors[part.detector], part)
-        pairs, structure = jax.tree.flatten_with_path(parts, is_leaf=_is_none)
+        pairs, structure = jax.tree.flatten_with_path(parts, is_leaf=is_none)
         owners = (
             "telescope",
             f"detectors[{part.detector!r}]",

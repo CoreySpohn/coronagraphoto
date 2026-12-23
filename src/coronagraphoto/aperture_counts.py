@@ -442,8 +442,8 @@ def _collect_background(ready, planet, wavefront, time_bins) -> Background:
         moved = jnp.hypot(*jnp.diff(seen.ends_arcsec[1 + planet], axis=0)[0])
         rest = scene.valid.at[planet].set(False)
         ready = replace(ready, scene=eqx.tree_at(lambda s: s.valid, scene, rest))
-    charge = collect(ready, wavefront, time_bins=time_bins).charge
-    words = charge.weigh("component", jnp.ones(len(COMPONENTS))).status
+    collected = collect(ready, wavefront, time_bins=time_bins)
+    charge, words = collected.charge, collected.total().status
     light = jnp.concatenate((charge.data, detector.dark_charge(plan)[None]))
     response = instrument.response(ready.telescope, detector)
     middle = (ready.start_s + ready.stop_s) / 2

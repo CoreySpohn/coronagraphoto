@@ -38,7 +38,7 @@ from optixstuff.aperture_table import ApertureTable, IdealCircle
 from optixstuff.apertures import Circular
 from optixstuff.grids import Frame, PixelGrid, SkyOrientation
 from optixstuff.light import BandRule, Image, Lattice, Pose
-from optixstuff.optics import AbstractOptics
+from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, Transmission
 from optixstuff.toy_optics import ToyCoronagraph
 from optixstuff.warm_surface import WarmSurface
@@ -95,7 +95,7 @@ class Spot(AbstractOptics):
     place, and nobody knows where its light goes.
     """
 
-    support: None = None
+    support: Support = Support(1e9, "all of the plane")
     diameter_m: None = None
     top: float = 0.6
     hole_lod: float = 1.5
@@ -873,7 +873,7 @@ def test_an_earth_twin_by_hand():
     sigma = radius / np.sqrt(-2 * np.log(1 - core / passed))
 
     class Published(AbstractOptics):
-        support: None = None
+        support: Support = Support(1e9, "all of the plane")
         diameter_m: None = None
 
         def lattice(self, grid):

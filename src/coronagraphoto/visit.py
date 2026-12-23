@@ -579,7 +579,7 @@ def _expand(case: _Case, width: int, slopes: bool, options: dict):
             wavefront = Wavefront(drift.names, mean_nm, spread_nm)
         ready = case.ready(values)
         light = collect(ready, wavefront, **options)
-        charge = light.charge.weigh("component", jnp.ones(len(light.missing_e)))
+        charge = light.total()
         record = read(ready, charge)
         # What one electron in every pixel adds, away from an edge that loses charge.
         even = jnp.ones(charge.data.shape)
