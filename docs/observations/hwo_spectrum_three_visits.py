@@ -22,9 +22,12 @@ OXYGEN = Band(740.0, 780.0)
 edges_nm = np.linspace(740.0, 780.0, 9)
 
 # Planet over star, against wavelength and phase angle, with the oxygen line at 760 nm.
-line = np.array([1, 1, 1, 1, 0.6, 0.8, 1, 1, 1])
+# One mean for each of the eight bins: nine numbers at the edges would be points of a
+# curve, and a channel would read the line a quarter too shallow and one channel wider.
+line = np.array([1, 1, 1, 1, 0.6, 0.8, 1, 1])
 contrast = 1e-10 * np.outer(line, [3.0, 1.0, 0.0])
-earth = Planet([1.0], GridPhysicalModel(edges_nm, [0.0, 90.0, 180.0], contrast[None]))
+grid = GridPhysicalModel(edges_nm, [0.0, 90.0, 180.0], contrast[None], held="bins")
+earth = Planet([1.0], grid)
 sky = {
     "Sun twin": Scene.from_classical(
         FlatStar(1e6),

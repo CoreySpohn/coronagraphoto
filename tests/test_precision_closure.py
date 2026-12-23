@@ -119,7 +119,7 @@ def render_problem():
             separation_arcsec=0.0125,
             sky_pa_deg=20.0,
         ),
-        PrecomputedZodi(wave, jnp.full(wave.shape, 1e12)),
+        PrecomputedZodi(wave, jnp.full(wave.shape, 1e12), held="linear"),
     )
     instrument = make_path(n=12, step=0.5, detector_n=6)
     instrument = with_instrument(

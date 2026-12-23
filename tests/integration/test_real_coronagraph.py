@@ -71,7 +71,7 @@ def test_yip_image_absolute_photon_fraction(tmp_path, distinct_products):
     system = make_system(
         star=star, separation_arcsec=float(coro.grid.frame.lod_to_arcsec(550.0))
     )
-    zodi = PrecomputedZodi(jnp.array([500.0, 600.0]), jnp.full(2, 1e12))
+    zodi = PrecomputedZodi(jnp.array([500.0, 600.0]), jnp.full(2, 1e12), held="linear")
     quadrature = Quadrature.build(
         (Band(549.5, 550.5),), system, path.select("imager"), zodi, order=1
     )

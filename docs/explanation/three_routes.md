@@ -143,7 +143,7 @@ wave = jnp.array([500.0, 600.0])
 planet = Planet(
     jnp.ones(1),
     GridPhysicalModel(
-        wave, jnp.array([0.0, 90.0, 180.0]), jnp.full((1, 2, 3), contrast)
+        wave, jnp.array([0.0, 90.0, 180.0]), jnp.full((1, 2, 3), contrast), held="linear"
     ),
 )
 scene = Scene.from_classical(
@@ -165,7 +165,7 @@ scene = Scene.from_classical(
 scene = eqx.tree_at(
     lambda s: s.local_zodi,
     scene,
-    PrecomputedZodi(wave, jnp.full(2, 1e12)),
+    PrecomputedZodi(wave, jnp.full(2, 1e12), held="linear"),
     is_leaf=lambda x: x is None,
 )
 bands = (Band(500.0, 550.0), Band(550.0, 600.0))

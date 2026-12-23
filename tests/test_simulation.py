@@ -35,8 +35,10 @@ import coronagraphoto as cp
 def test_worked_example():
     """Compare the two rate integrals against independent Gauss quadrature.
 
-    The 1e-9 discretization allowance covers dense stellar interpolation
-    and PSF truncation. Roundoff covers 64 operations per node for stellar
+    The star's table is points of a flat-F_nu spectrum, a straight line in
+    photons between two of them, so the independent integral is taken of that
+    line, on every cell of the table. The 1e-9 discretization allowance covers
+    the PSF truncation. Roundoff covers 64 operations per node for stellar
     conversion, radiometry and the pixel read, plus the depth of the
     two reductions over nodes and pixels.
     """
@@ -55,16 +57,21 @@ def test_worked_example():
     rates = cp.photon_rates(scene, path, exposure, sampling=sampling)
     actual = float(rates.integrate().planet.sum())
     electrons = float(path.instruments[0].detector.electrons(rates).planet.sum())
-    nodes, weights = leggauss(128)
-    wave, weights = 550 + 50 * nodes, 50 * weights
+    nodes, weights = leggauss(4)
+    # The table's 1201 points from 400 to 700 nm are 0.25 nm apart.
+    knots = np.linspace(500.0, 600.0, 401)
+    half = np.diff(knots) / 2
+    wave = (knots[:-1] + half + half * nodes[:, None]).T.ravel()
+    weights = np.outer(half, weights).ravel()
     # Conventional 3631 Jy AB zero point and SI Planck constant.
-    photons = 3631.0 * 10 ** (-0.4 * 5) * 1e-26 / (6.62607015e-34 * wave)
+    zero_point = 3631.0 * 10 ** (-0.4 * 5) * 1e-26 / 6.62607015e-34
+    photons = np.interp(wave, knots, zero_point / knots)
     contrast = 1e-10 * (1 - 0.004 * (wave - 550))
     tau = 0.30 + 0.0006 * (wave - 550)
     primitive = 40 * 0.40 * photons * contrast * tau
     expected = np.sum(weights * primitive)
     expected_e = np.sum(weights * primitive * 0.9 * (0.80 - 0.002 * (wave - 550)))
-    # Gaussian truncation below 1e-15; dense cubic stellar table below 1e-11.
+    # Gaussian truncation below 1e-15 on a cell.
     rtol = (
         1e-9
         + roundoff(1, n_ops=64, dtype=rates.planet.dtype)
@@ -212,7 +219,10 @@ def _position_grad_setup(knots):
             Planet(
                 jnp.ones(2),
                 GridPhysicalModel(
-                    wave, jnp.array([0.0, 90.0, 180.0]), jnp.full((2, knots, 3), 1e-10)
+                    wave,
+                    jnp.array([0.0, 90.0, 180.0]),
+                    jnp.full((2, knots, 3), 1e-10),
+                    held="linear",
                 ),
             ),
         ),
@@ -691,7 +701,7 @@ def test_expected_integrates_declared_response_kink():
         path,
         jnp.full(2, 0.8),
     )
-    sky = PrecomputedZodi(jnp.array([500.0, 600.0]), jnp.full(2, 1e12))
+    sky = PrecomputedZodi(jnp.array([500.0, 600.0]), jnp.full(2, 1e12), held="linear")
     q = Quadrature.build((band,), system, path.select("imager"), sky, order=1)
     scene = with_zodi(system, sky)
     exposure, sampling = exposure_for(scene, q, observatory=path)
@@ -931,7 +941,7 @@ def test_pixels_beyond_the_tables_are_zero_and_unsupported():
 
     n, step = 24, 0.25
     path = make_path(n=n, step=step, detector_n=2 * n)
-    zodi = PrecomputedZodi(jnp.array([400.0, 700.0]), jnp.full(2, 1e12))
+    zodi = PrecomputedZodi(jnp.array([400.0, 700.0]), jnp.full(2, 1e12), held="linear")
     scene = with_zodi(make_system(), zodi)
     bands = (Band(500.0, 600.0),)
     exposure = cp.build_exposure(
@@ -1003,7 +1013,7 @@ def test_support_follows_the_deposit_read_on_a_coarse_detector(cells, detector_n
     import coronagraphoto as cp
 
     step = 0.25
-    zodi = PrecomputedZodi(jnp.array([400.0, 700.0]), jnp.full(2, 1e12))
+    zodi = PrecomputedZodi(jnp.array([400.0, 700.0]), jnp.full(2, 1e12), held="linear")
     scene = with_zodi(make_system(), zodi)
     renders = {}
     for n in (24, 48):

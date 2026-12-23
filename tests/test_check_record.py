@@ -68,6 +68,7 @@ def _static_scene(star_knots=(400.0, 550.0, 700.0), **disk_static):
         wavelengths_nm=jnp.asarray(star_knots),
         times_d=jnp.array([0.0]),
         flux_density_jy=jnp.array([[1.0], [2.0], [1.5]]),
+        held="linear",
     )
     disk = from_augereau(
         amplitude=SurfaceBrightnessDust(level=jnp.asarray(3.0)),

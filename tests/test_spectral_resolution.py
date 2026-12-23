@@ -73,7 +73,7 @@ def _star(tilt=0.0):
         wavelengths_nm=jnp.asarray(wave),
         times_d=jnp.array([0.0]),
         flux_density_jy=jnp.asarray(3631.0 * slope * _lines(wave.size, 1))[:, None],
-        interpolation_method="linear",
+        held="linear",
     )
 
 
@@ -84,7 +84,7 @@ def _flat_star(wave=None):
         wavelengths_nm=jnp.asarray(wave),
         times_d=jnp.array([0.0]),
         flux_density_jy=jnp.full((wave.size, 1), 3631.0),
-        interpolation_method="linear",
+        held="linear",
     )
 
 
@@ -96,6 +96,7 @@ def _rough_scene(zodi=None, tilt=0.0):
         jnp.asarray(wave),
         jnp.array([0.0, 90.0, 180.0]),
         jnp.asarray(np.broadcast_to(contrast, (1, wave.size, 3))),
+        held="linear",
     )
     scene = make_system(
         star=_star(tilt),
@@ -127,7 +128,7 @@ def _band_integral(
 
 def _zodi(values):
     wave = np.arange(490.0, 566.0)
-    return PrecomputedZodi(jnp.asarray(wave), jnp.asarray(values)), wave
+    return PrecomputedZodi(jnp.asarray(wave), jnp.asarray(values), held="linear"), wave
 
 
 def _knots(scene):
@@ -459,7 +460,9 @@ def test_the_default_field_is_the_instruments_and_zero_keeps_the_layout():
         > default_sampling.quadrature.nodes_nm.shape[1]
     )
 
-    zodi = PrecomputedZodi(jnp.array([490.0, 535.0, 560.0]), jnp.full(3, 1e12))
+    zodi = PrecomputedZodi(
+        jnp.array([490.0, 535.0, 560.0]), jnp.full(3, 1e12), held="linear"
+    )
     scene = with_zodi(scene, zodi)
     with_disk = eqx.tree_at(
         lambda s: s.disk, scene, AYOExozodi(), is_leaf=lambda x: x is None
