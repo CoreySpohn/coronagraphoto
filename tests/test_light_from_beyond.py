@@ -17,13 +17,17 @@ from chargedup.integration import IntegratingDetector
 from hwoutils.constants import arcsec2rad
 from hwoutils.status import SOURCE_LEFT_OUT
 from optixstuff import Band
-from optixstuff.grids import PixelGrid
+from optixstuff.grids import Frame, PixelGrid
 from optixstuff.toy_optics import ToyCoronagraph
 from physicaloptix.core import Field, PlaneKind
 from physicaloptix.elements import MultiScaleVortex, SampledOptic
 from physicaloptix.live import LiveOptics
 from physicaloptix.path import OpticalPath, Stage
 from skyscapes.disk import AbstractDisk, AYOExozodi
+from yippy import open_yip
+from yippy.table import TableOptics
+from yippy.testing import write_synthetic_yip
+from yippy.writer import yip_header
 
 from coronagraphoto.observation import FAR_ERROR, expected
 from tests.test_observation import camera, system, visit
@@ -88,7 +92,8 @@ def dust_on(optics, disk, width_lod=None, edge_lod=None, reach_lod=None):
         side = round(width_lod / PIXEL_LOD)
     parts = []
     for corner in corners:
-        obs = camera(optics, shape=(side, side), pitch=PIXEL_LOD * LOD)
+        area = optics.open_area_m2() or 25.4
+        obs = camera(optics, (side, side), PIXEL_LOD * LOD, area)
         chip = obs.detectors["array"].hardware
         if corner is not None:
             chip = IntegratingDetector(chip, origin_yx=corner, shape=(7, 7))
@@ -122,7 +127,7 @@ def test_a_small_detector_sees_the_whole_sky(width_lod):
     np.testing.assert_allclose(dust, 10 * sky, rtol=1e-12)
     np.testing.assert_array_equal(words, 0)
     for name in ("inclined", "zodis"):
-        true = dust_on(optics, SMOOTH[name], width_lod, reach_lod=14.0)
+        true = dust_on(optics, SMOOTH[name], width_lod, reach_lod=22.0)
         got = dust_on(optics, SMOOTH[name], width_lod)
         error, marked = wrong_and_marked(got, true)
         assert error.max() < 1e-4 and not marked.any(), name
@@ -138,7 +143,7 @@ def test_the_rim_of_a_large_detector_sees_the_whole_sky():
     optics = toy(order=140)
     dust, sky, _ = dust_on(optics, EVEN, edge_lod=20.0)
     np.testing.assert_allclose(dust, 10 * sky, rtol=1e-12)
-    true = dust_on(optics, SMOOTH["inclined"], edge_lod=20.0, reach_lod=27.0)
+    true = dust_on(optics, SMOOTH["inclined"], edge_lod=20.0, reach_lod=34.0)
     got = dust_on(optics, SMOOTH["inclined"], edge_lod=20.0)
     error, marked = wrong_and_marked(got, true)
     assert error.max() < 1e-3 and not marked.any()
@@ -154,11 +159,11 @@ def test_a_belt_beyond_the_points_is_marked_or_drawn():
     """
     optics = toy(order=110)
     belt = Dust(1.0, 2.0, 0.0, (14.0, 1.0, 0.3))
-    true = dust_on(optics, belt, 4.8, reach_lod=20.0)
+    true = dust_on(optics, belt, 4.8, reach_lod=27.0)
     got = dust_on(optics, belt, 4.8)
     error, marked = wrong_and_marked(got, true)
     assert error.max() > FAR_ERROR and marked.all()
-    error, marked = wrong_and_marked(dust_on(optics, belt, 4.8, reach_lod=10.0), true)
+    error, marked = wrong_and_marked(dust_on(optics, belt, 4.8, reach_lod=18.0), true)
     assert error.max() < 1e-4 and not marked.any()
 
 
@@ -186,7 +191,47 @@ def test_a_live_optic_sees_the_whole_sky():
     dust, sky, words = dust_on(optics, EVEN, 3.2)
     np.testing.assert_allclose(dust, 10 * sky, rtol=1e-10)
     np.testing.assert_array_equal(words, 0)
-    true = dust_on(optics, SMOOTH["inclined"], 3.2, reach_lod=11.0)
+    true = dust_on(optics, SMOOTH["inclined"], 3.2, reach_lod=20.0)
     got = dust_on(optics, SMOOTH["inclined"], 3.2)
     error, marked = wrong_and_marked(got, true)
     assert error.max() < 1e-3 and not marked.any()
+
+
+@vv.case("image-radiometry", "code-verification")
+def test_a_table_sees_the_whole_sky_or_says_where_it_ends(tmp_path):
+    """Fails if even dust is not the table's own even sky, or if its end is hidden.
+
+    The package passes 0.3 of the light and has sources up to 8 lambda/D along x and y,
+    as spots without wings. A detector of 4.8 lambda/D is well inside, and one of 16
+    lambda/D is not.
+    """
+    frame = Frame(BAND.center_nm, D, "circumscribed")
+    grid = PixelGrid.focal(96, 0.25, frame)
+    x, y = grid.coordinates()
+    places = np.array([(i, j) for i in range(9) for j in range(9)], dtype=float)
+    spots = [np.exp(-((x - i) ** 2 + (y - j) ** 2) / 0.98) for i, j in places]
+    write_synthetic_yip(
+        tmp_path / "package",
+        grid=grid,
+        offsets_xy_lod=places,
+        psfs=np.array(spots) * 0.3 * 0.25**2 / (0.98 * np.pi),
+        stellar=(np.array([0.0, 0.1]), np.full((2, 96, 96), 1e-12)),
+        sky=np.full((96, 96), 0.3),
+        headers=yip_header(
+            grid,
+            inscribed_diameter_m=D,
+            obscured=0.0,
+            low_nm=BAND.low_nm,
+            high_nm=BAND.high_nm,
+            n_wavelengths=2,
+            n_pointings=1,
+        ),
+    )
+    table = TableOptics(open_yip(str(tmp_path / "package")).prepare())
+    dust, sky, words = dust_on(table, EVEN, 4.8)
+    np.testing.assert_allclose(dust, 10 * sky, rtol=1e-12)
+    np.testing.assert_array_equal(words, 0)
+    _, _, words = dust_on(table, SMOOTH["inclined"], 16.0)
+    ended = np.asarray(words[0] & SOURCE_LEFT_OUT) != 0
+    middle = ended.shape[0] // 2
+    assert ended[[0, 0, -1, -1], [0, -1, 0, -1]].all() and not ended[middle, middle]

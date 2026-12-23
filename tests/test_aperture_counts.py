@@ -103,8 +103,11 @@ class Spot(AbstractOptics):
     sigma_lod: float = 0.4
 
     def lattice(self, grid):
-        """Few points for extended light, because each one is an image."""
-        points = PixelGrid.regular((21, 21), 0.8 * LOD, "arcsec")
+        """Few points for extended light, because each one is an image.
+
+        They end more than 3 lambda/D past the samples of the largest detector here.
+        """
+        points = PixelGrid.regular((29, 29), 0.8 * LOD, "arcsec")
         return Lattice(points, 0.5 / LOD, half=None)
 
     def columns(
@@ -878,7 +881,7 @@ def test_an_earth_twin_by_hand():
         diameter_m: None = None
 
         def lattice(self, grid):
-            points = PixelGrid.regular((61, 61), 0.004, "arcsec")
+            points = PixelGrid.regular((75, 75), 0.004, "arcsec")
             return Lattice(points, 100.0, half=None)
 
         def columns(self, offset, diameter, nodes, grid, wavefront=None, pose=None):

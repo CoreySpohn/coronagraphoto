@@ -251,8 +251,11 @@ def _lay_points(instrument, grid) -> Lattice:
     lattice = optics.lattice(grid)
     if reach is None or lattice.room_arcsec >= reach:
         return lattice
-    # The points follow the size of the image, so ask for one that is large enough.
-    return optics.lattice(PixelGrid.regular((1, 1), 2 * reach, "arcsec"))
+    # An optic lays points past the samples of an image, so ask for a smaller image.
+    lod_arcsec = optics.lod_arcsec(np.max(instrument.rule.nodes_nm)) or 0.0
+    farthest = max(reach - Lattice.room_for(0.0, lod_arcsec), 0.0)
+    farthest = max(farthest, np.abs(grid.corners()).max())
+    return optics.lattice(PixelGrid.regular((1, 1), 2 * farthest, "arcsec"))
 
 
 def _extended(optics, nodes_nm, rest, lattice, near_end, spread) -> dict[str, Image]:
