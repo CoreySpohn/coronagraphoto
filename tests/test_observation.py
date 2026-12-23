@@ -121,6 +121,7 @@ def system(axes=(1.0,), valid=None, dust=False):
         M0_rad=0.0,
         valid=valid,
         disk=GradientDisk(jnp.array(1.0), jnp.array(0.0)) if dust else None,
+        dust_free=True,
         local_zodi=PrecomputedZodi(
             [3200, 3400], jnp.full(2, 5 / arcsec2rad**2), held="linear"
         )
@@ -129,7 +130,7 @@ def system(axes=(1.0,), valid=None, dust=False):
     )
 
 
-def camera(optic=None, shape=(3, 3), pitch=0.063, **parts):
+def camera(optic=None, shape=(3, 3), pitch=0.063, area=25.4, **parts):
     """Two integrations with detector backgrounds and an electronic offset."""
     if optic is None:
         optic = Relay(Support(0.03, 0.01, "uniform exterior test density"))
@@ -145,7 +146,7 @@ def camera(optic=None, shape=(3, 3), pitch=0.063, **parts):
     detector = IntegratingDetector(hardware, offset_e=3.0)
     gain = Transmission([3300, 3310], [0.5, 0.5])
     instrument = Instrument(optic, "array", RULE, gain, Pose([0.0, 0.0]))
-    return Observatory(Telescope(25.4), {"array": detector}, {"band": instrument})
+    return Observatory(Telescope(area), {"array": detector}, {"band": instrument})
 
 
 def visit(roll=0.0, start=-10.0, plan=PLAN, **parts):

@@ -68,6 +68,7 @@ from coronagraphoto.exposure import (
     Frame,
     PreparedExposure,
     _detectors_of,
+    _over_window,
     _refuse_if,
     _slack_s,
     _times_are_known,
@@ -531,12 +532,7 @@ def _forecast(
             here = first = _rename(point, [f"{i}:{name}" for name in modes], modes)
             if about is None:
                 first = start if opens == 0 else wait(start, start_s - edges_s[0], None)
-            # The scatter within the window and the one of its mean, together that of
-            # the drift about the point. An optic pays for each column of a root.
-            inside = drift.spread(first, stop_s - start_s)
-            root = jnp.hstack((here.root, inside))
-            root = Gaussian(modes, here.mean, root).select(modes).root
-            wavefronts[i] = Wavefront(modes, here.mean, root)
+            wavefronts[i] = _over_window(drift, here, first, stop_s - start_s)
     places = range(len(windows))
     means = tuple(f"{i}:{name}" for i in places for name in modes)
     belief = belief.select((*kept, *means))

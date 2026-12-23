@@ -42,6 +42,7 @@ from optixstuff.optics import AbstractOptics
 from optixstuff.spectral import Band, Transmission
 from optixstuff.toy_optics import ToyCoronagraph
 from optixstuff.warm_surface import WarmSurface
+from priorities import Gaussian, Process
 from skyscapes.disk import AYOExozodi, ExovistaDisk
 from skyscapes.light import background, sources
 from skyscapes.physical_model import GridPhysicalModel
@@ -78,6 +79,7 @@ PLAN = FramePlan(100.0, 36)
 PYEDITH = 0.09927845
 PERFECT = Subtraction(
     star_residual=0.0,
+    disk_residual=0.0,
     rolls=1,
     reference_share=0.0,
     basis="nothing is left, to test the photon noise",
@@ -150,6 +152,7 @@ def scene(
         M0_rad=5.2,
         valid=valid,
         disk=AYOExozodi(dust, inner_radius_AU=0.1),
+        dust_free=True,
         **{
             "local_zodi": PrecomputedZodi(
                 span, jnp.full(2, 0.3 / arcsec2rad**2), held="linear"
@@ -337,6 +340,8 @@ def test_a_circle_at_the_edge_of_a_coupled_array_loses_nothing():
     answers as one without, for a circle that reaches its last pixels.
     """
     table = reduce_to_apertures(ready_for(), CIRCLE, lattice(3.3, 0.8, count=4))
+    # One table for both detectors, which a background would refuse for the coupled one.
+    table = eqx.tree_at(lambda t: t.made_of, table, None)
     place = to_sky(3.4 * LOD, 0.9 * LOD)
     got, want = (
         collect_background(ready_for(camera(detector=detector))).counts(
@@ -435,6 +440,7 @@ def test_the_variance_is_the_scatter_of_drawn_visits(kind, rolls, share):
     )
     left = Subtraction(
         star_residual=0.15,
+        disk_residual=0.0,
         rolls=rolls,
         reference_share=share,
         basis="set by this test",
@@ -699,7 +705,11 @@ def test_a_planet_that_is_not_seen_says_why():
     at 6. Less than half of the best place's light passes, or all of it.
     """
     left = Subtraction(
-        star_residual=0.1, rolls=1, reference_share=0, basis="set by this test"
+        star_residual=0.1,
+        disk_residual=0.0,
+        rolls=1,
+        reference_share=0,
+        basis="set by this test",
     )
     got, flux = by_hand(left), jnp.array([0.3, 0.3])
     open_place = by_hand(left, passed=jnp.array(0.9))
@@ -729,15 +739,36 @@ def test_a_planet_that_is_not_seen_says_why():
     )
     assert quiet.snr(flux, 100.0) == np.inf and quiet.snr(0 * flux, 100.0) == 0
     with pytest.raises(ValueError, match="basis"):
-        Subtraction(star_residual=0.1, rolls=1, reference_share=0, basis=" ")
+        Subtraction(
+            star_residual=0.1, disk_residual=0.0, rolls=1, reference_share=0, basis=" "
+        )
     with pytest.raises(ValueError, match="with rolls"):
-        Subtraction(star_residual=0.1, rolls=2, reference_share=0.5, basis="two")
+        Subtraction(
+            star_residual=0.1,
+            disk_residual=0.0,
+            rolls=2,
+            reference_share=0.5,
+            basis="two",
+        )
     with pytest.raises(ValueError, match="whole number"):
-        Subtraction(star_residual=0.1, rolls=0, reference_share=0, basis="none")
+        Subtraction(
+            star_residual=0.1,
+            disk_residual=0.0,
+            rolls=0,
+            reference_share=0,
+            basis="none",
+        )
     with pytest.raises(TypeError, match="reference_share"):
-        Subtraction(star_residual=0.1, rolls=2, basis="which reference?")
+        Subtraction(
+            star_residual=0.1, disk_residual=0.0, rolls=2, basis="which reference?"
+        )
     with pytest.raises(TypeError, match="rolls"):
-        Subtraction(star_residual=0.1, reference_share=0.5, basis="which rolls?")
+        Subtraction(
+            star_residual=0.1,
+            disk_residual=0.0,
+            reference_share=0.5,
+            basis="which rolls?",
+        )
 
 
 @vv.case("exposure-time", "code-verification")
@@ -751,7 +782,11 @@ def test_a_planet_behind_the_mask_is_hidden():
     table = reduce_to_apertures(ready, IdealCircle(0.7), wide)
     around = collect_background(ready)
     left = Subtraction(
-        star_residual=0.02, rolls=1, reference_share=0, basis="set by this test"
+        star_residual=0.02,
+        disk_residual=0.0,
+        rolls=1,
+        reference_share=0,
+        basis="set by this test",
     )
     for x, word in ((0.3, HIDDEN), (0.8, HIDDEN), (1.5, HIDDEN), (3.0, TOO_FAINT)):
         got = around.counts(table, to_sky(x * LOD, 0.0), left)
@@ -766,7 +801,11 @@ def test_the_time_has_a_derivative_in_what_a_study_varies(table):
     Fails if an input is a fixed number of the program, or its slope is wrong.
     """
     left = Subtraction(
-        star_residual=0.01, rolls=1, reference_share=0.3, basis="set by this test"
+        star_residual=0.01,
+        disk_residual=0.0,
+        rolls=1,
+        reference_share=0.3,
+        basis="set by this test",
     )
     here, base, cam = places(lattice())[0], scene(), camera()
 
@@ -871,7 +910,7 @@ def test_an_earth_twin_by_hand():
     sky = {"a": star}
     plan = FramePlan(3.79, 10_000)
     both = Subtraction(
-        star_residual=2.72e-6 / 9.39e-5, rolls=2, reference_share=0,
+        star_residual=2.72e-6 / 9.39e-5, disk_residual=0.0, rolls=2, reference_share=0,
         basis="noise floor of Stark et al. 2025, Table 2",
     )  # fmt: skip
     ready = prepare(sky, twin, visit(plan=plan))
@@ -890,6 +929,7 @@ def test_an_earth_twin_by_hand():
     # A star without dust on half of the visit: 2.30e4 s on each of the two stars.
     clean = Subtraction(
         star_residual=both.star_residual,
+        disk_residual=0.0,
         rolls=1,
         reference_share=0.5,
         basis=both.basis,
@@ -1016,6 +1056,84 @@ def test_what_one_image_cannot_serve_is_refused():
         dark.revisit(ROLL, none)
 
 
+def moving_optics(stop=0.4):
+    """A live stop with tip and tilt, on few pupil samples."""
+    from physicaloptix.core import Field, PlaneKind
+    from physicaloptix.elements import ModeBasis, SampledOptic
+    from physicaloptix.live import LiveOptics
+    from physicaloptix.path import OpticalPath, Stage
+
+    pupil = PixelGrid.pupil(32)
+    x, y = pupil.coordinates()
+    radius = pupil.radius()
+    lit, open_ = ((radius < edge).astype(float) for edge in (0.47, stop))
+    path = OpticalPath((Stage("stop", SampledOptic(open_, pupil, PlaneKind.PUPIL)),))
+    modes = ModeBasis(jnp.stack([x, y]), jnp.zeros(2), names=("tip", "tilt"))
+    return LiveOptics(
+        Field(lit + 0j, pupil, PlaneKind.PUPIL), path, BAND, 6.5, modes=modes
+    )
+
+
+@pytest.mark.parametrize("differs", ["stop", "drift", "lattice", "area"])
+def test_a_table_and_its_observatory_say_the_same(differs):
+    """Fails if a fact that another part states differently is taken."""
+    optics = moving_optics()
+    area = optics.open_area_m2()
+    detector = chip(13)
+
+    def made(optics=optics, area=area, drift=None):
+        part = Instrument(
+            optics, "chip", RULE, Transmission([500.0, 550.0], [0.4, 0.6])
+        )
+        return Observatory(Telescope(area, drift), {"chip": detector}, {"cam": part})
+
+    if differs == "area":
+        with pytest.raises(ValueError, match="entrance pupil"):
+            made(area=2 * area)
+        return
+    if differs == "lattice":
+        points = lattice()
+        wrong = PixelGrid.regular(
+            points.shape,
+            points.step,
+            "arcsec",
+            frame=Frame(525.0, 9.0, "circumscribed"),
+        )
+        with pytest.raises(ValueError, match="lambda/D"):
+            reduce_to_apertures(ready_for(made()), CIRCLE, wrong)
+        return
+    table = reduce_to_apertures(ready_for(made()), CIRCLE, lattice())
+    other = {
+        "stop": lambda: made(optics=moving_optics(0.3)),
+        "drift": lambda: made(drift=Process(("tip",), [5.0], [100.0])),
+    }[differs]()
+    around = collect_background(ready_for(other))
+    with pytest.raises(ValueError, match="table was made with"):
+        around.counts(table, to_sky(3.0 * LOD, 0.0), PERFECT)
+
+
+@pytest.mark.parametrize("moved_by", ["drift", "slew"])
+def test_the_predicted_wavefront_reaches_the_counts(moved_by):
+    """Fails if a drift or a slew moves a drawn frame and not its mean or its time."""
+    optics = moving_optics()
+    part = Instrument(optics, "chip", RULE, Transmission([500.0, 550.0], [0.4, 0.6]))
+    drift = Process(("tip",), [100.0], [1e6])
+    kick = Gaussian(("tip",), [100.0], [[1.0]]) if moved_by == "slew" else None
+
+    def background_of(drift, kick):
+        made = Observatory(
+            Telescope(optics.open_area_m2(), drift), {"chip": chip(13)}, {"cam": part}
+        )
+        lone = eqx.tree_at(lambda s: (s.disk, s.local_zodi), scene(), (None, None))
+        sky = {"a": lone}
+        ready = prepare(sky, made, visit(slew_kick_nm=kick))
+        return collect_background(ready).parts
+
+    moved = background_of(drift, kick)
+    still = background_of(None, None) if kick is None else background_of(drift, None)
+    assert jnp.abs(moved - still).max() > 0.02 * still.max()
+
+
 def star_only(**where):
     """A star without planets, with the same flux at every wavelength."""
     orbit = dict.fromkeys(("a_AU", "e", "i_rad", "W_rad", "w_rad", "M0_rad"), ())
@@ -1026,6 +1144,7 @@ def star_only(**where):
         planet_mass_Msun=(),
         dist_pc=10.0,
         **orbit,
+        dust_free=True,
         **where,
     )
 

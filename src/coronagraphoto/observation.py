@@ -18,7 +18,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import arcsec2rad
-from hwoutils.status import BLUR_LEFT_OUT, SOURCE_LEFT_OUT
+from hwoutils.status import BLUR_LEFT_OUT, PIXEL_UNKNOWN, SOURCE_LEFT_OUT
 from jax import Array
 from optixstuff import Pointing
 from optixstuff.light import Image, Wavefront
@@ -98,8 +98,13 @@ def _glow(surfaces, nodes_nm):
     return sum(one.photon_radiance(nodes_nm) for one in surfaces.values())
 
 
-def _add_command(ready, wavefront):
-    """Return what a drift and the command of the exposure add to the optics."""
+def _wavefront(ready, wavefront):
+    """Return what a drift and the command of the exposure add to the optics.
+
+    A wavefront that is given takes the place of the predicted one.
+    """
+    if wavefront is None:
+        wavefront = ready.predicted_wavefront()
     if ready.command is None or wavefront is None:
         return ready.command if wavefront is None else wavefront
     return wavefront + ready.command
@@ -109,6 +114,28 @@ def _mark(image: Image, where, word) -> Image:
     """Add a mark to an image, in all pixels or one by one."""
     words = image.status | jnp.where(where, word, 0).astype(jnp.int32)
     return eqx.tree_at(lambda x: x.status, image, words)
+
+
+def _mark_beyond(ready, image: Image, source_arcsec) -> Image:
+    """Mark the pixels too far from a source for the nodes of the rule.
+
+    There the image of the source slides by more between nodes than their sum follows.
+    ``source_arcsec`` is where the source lands, in the coordinates of the optics.
+    """
+    instrument = ready.instrument
+    optics, rule = instrument.optics, instrument.rule
+    # A spectrograph does not put a place on the sky on a pixel.
+    if instrument.camera is not None or not optics.varies_with_wavelength:
+        return image
+    lod_arcsec = optics.lod_arcsec(rule.band.center_nm)
+    if lod_arcsec is None:
+        return image
+    x, y = image.grid.coordinates()
+    if instrument.pose is not None:
+        shift = instrument.pose.shift_arcsec
+        x, y = x - shift[0], y - shift[1]
+    far = jnp.hypot(x - source_arcsec[0], y - source_arcsec[1])
+    return _mark(image, far > rule.held_lod() * lod_arcsec, PIXEL_UNKNOWN)
 
 
 def _mark_blur(image: Image, path_arcsec) -> Image:
@@ -176,6 +203,11 @@ def collect(
     percent of the peak in the worst pixel, at one electron per frame in the peak. That
     falls in proportion to its light, and as the square of the path.
 
+    **Pixels far from the star** are marked unknown where the nodes of the rule are
+    too few for their distance (:meth:`~optixstuff.light.BandRule.held_lod`). An
+    observatory adds nodes for its pixels to a rule that says nothing about their
+    number, so this happens to a rule with a given one.
+
     **Warm parts** of the telescope shine as an even sky: mask and stops act on their
     light. Those of the instrument sit behind the stop, and their light is even over the
     detector: a pixel of solid angle W gets their radiance times A W times
@@ -196,9 +228,12 @@ def collect(
 
     Args:
         ready: The exposure as numbers.
-        wavefront: What a drift adds to the optics during this exposure, or None. The
-            command of the exposure is added here, and the optics add their own. No
-            drift and no slew is inferred from the telescope.
+        wavefront: What a drift adds to the optics during this exposure. None takes
+            what the telescope predicts, mean and scatter, with the kick of the slew
+            (:meth:`~coronagraphoto.exposure.PreparedExposure.predicted_wavefront`).
+            One that is given takes its place. The command of the exposure is added
+            here, and the optics add their own. Optics that cannot take a wavefront
+            refuse a telescope with a drift.
         nodes: Number of wavelength nodes for the optics, for the preconditioner of a
             solver and never for a number that is reported. None takes the full rule.
             An instrument with a spectrograph needs all of them, because few nodes are
@@ -219,7 +254,7 @@ def collect(
             "this detector counts, and the count of a mean is not the mean of the "
             "counts: take one exposure for each part of the time, and add their records"
         )
-    wavefront = _add_command(ready, wavefront)
+    wavefront = _wavefront(ready, wavefront)
     camera = instrument.camera
     if camera is not None and nodes is not None:
         raise ValueError("a spectrograph needs all nodes of the rule")
@@ -327,7 +362,12 @@ def collect(
         return light, missing, jnp.sum(counts[0])
 
     light, missing_e, starlight_e = _sum(in_bin, jnp.arange(time_bins))
-    return Collected(detector.gather(light), starlight_e, missing_e)
+    charge = detector.gather(light)
+    # The star keeps its place on the detector while the roll turns about it.
+    star = sources(scene, rule, ready.start_s, ready.stop_s).offset_arcsec[0]
+    star = ready.pointing.at(0.5).detector_offsets_arcsec(*star, parity=-1)
+    charge = _mark_beyond(ready, charge, star)
+    return Collected(charge, starlight_e, missing_e)
 
 
 @eqx.filter_jit
@@ -380,7 +420,7 @@ def expected(
         sky: The scene of each target, by name.
         observatory: The observatory.
         exposure: The exposure.
-        wavefront: What a drift adds to the optics during this exposure, or None.
+        wavefront: As for :func:`collect`.
         **options: ``nodes`` and ``time_bins`` of :func:`collect`.
 
     Returns:
@@ -492,7 +532,7 @@ def _cutoff(ready, offset, wavefront):
     """Return the finest detail in the optic's image of a source, or None."""
     instrument, camera = ready.instrument, ready.instrument.camera
     grid = ready.detector.cells() if camera is None else camera.cells()
-    rest = grid, _add_command(ready, wavefront), instrument.pose
+    rest = grid, _wavefront(ready, wavefront), instrument.pose
     image = jax.eval_shape(
         lambda nm: instrument.optics.columns(offset, None, nm, *rest),
         jnp.asarray(instrument.rule.nodes_nm[:1]),
@@ -564,7 +604,7 @@ def _response(ready, offset, moved_arcsec, wavefront, components):
     instrument, detector, plan = ready.instrument, ready.detector, ready.plan
     rule, camera = instrument.rule, instrument.camera
     grid = detector.cells() if camera is None else camera.cells()
-    rest = grid, _add_command(ready, wavefront), instrument.pose
+    rest = grid, _wavefront(ready, wavefront), instrument.pose
     each = instrument.response(ready.telescope, detector) * rule.weights_nm
     moved = jnp.zeros(2) if moved_arcsec is None else moved_arcsec
     path = jnp.hypot(*moved) + jnp.hypot(*offset) * _turn_rad(ready.pointing)
@@ -592,7 +632,8 @@ def _response(ready, offset, moved_arcsec, wavefront, components):
         image, _ = _sum(at, jnp.stack(places))
         if camera is not None:
             image = camera.disperse(image, nm, detector.cells())
-        return slope(detector.gather(image))
+        source = sum(places) / len(places)
+        return slope(_mark_beyond(ready, detector.gather(image), source))
 
     nodes = jnp.asarray(rule.nodes_nm), each * plan.live_time_s
     image = replace(jax.lax.map(at_node, nodes), axes=("node",))

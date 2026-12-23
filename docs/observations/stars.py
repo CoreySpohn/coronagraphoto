@@ -12,6 +12,7 @@ def lone_star(flux_phot_per_nm_m2, dist_pc, **where):
         star_mass_Msun=1.0,
         planet_mass_Msun=(),
         dist_pc=dist_pc,
+        dust_free=True,  # no exozodi and no local zodi: starlight is the subject
         **orbit,
         **where,
     )
