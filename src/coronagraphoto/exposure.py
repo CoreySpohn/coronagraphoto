@@ -262,6 +262,18 @@ class PreparedExposure(eqx.Module):
         )
         return track[..., 0, :]
 
+    def known_wavefront(self) -> Wavefront | None:
+        """Return what is known to be added to the optics in this exposure.
+
+        It is the command of the mirror and the history of the telescope over the
+        exposure, with the scatter of the history inside it. None without either.
+        """
+        history = self.telescope.history
+        if history is None:
+            return self.command
+        past = history.over(self.start_s, self.stop_s)
+        return past if self.command is None else past + self.command
+
     def predicted_wavefront(self) -> Wavefront | None:
         """Return what the drift of the telescope is expected to add in this exposure.
 
@@ -331,8 +343,10 @@ def prepare(
             local zodi and does not say ``dust_free``, if the start is a date and the
             scene has none to count from, if there is something behind the target and
             the telescope does not say where it is on that date, if the exposure has a
-            slew and the telescope no drift that it could kick, or for a reason of
-            :meth:`Observatory.configured`.
+            slew and the telescope no drift that it could kick, if it does not lie
+            inside the history of the telescope, or for a reason of
+            :meth:`Observatory.configured`. Where the times are traced, an exposure
+            outside of the history gets marks and no number.
     """
     if exposure.target not in sky:
         raise ValueError(
@@ -360,6 +374,9 @@ def prepare(
     span = exposure.plan.collection_span_s(
         read_time_s=clock.read_time_s, overlaps_read=clock.overlaps_read
     )
+    if telescope.history is not None:
+        what = f"the exposure {exposure.identity!r}"
+        telescope.history.require_covers(start, start + span, what)
     if scene.requires_observer:
         what = f"the exposure {exposure.identity!r}"
         _require_place(scene, telescope.observer, what, (start, start + span))
@@ -454,7 +471,8 @@ def prepare_all(
 ) -> list[PreparedExposure]:
     """Prepare the exposures of one visit, in any order.
 
-    One wavefront drifts through all of them, so no setting changes the drift.
+    One wavefront drifts through all of them, so no setting changes the drift, nor the
+    history.
     Otherwise the rules are those of :func:`check_exposures`.
 
     It works on traced values too. When the times themselves are traced, nobody can say
@@ -473,14 +491,15 @@ def prepare_all(
     if not exposures:
         raise ValueError("a call needs at least one exposure")
     ready = _prepare_in_time(sky, observatory, exposures)
-    baseline = jax.tree.leaves(observatory.telescope.drift)
-    for exposure, one in zip(exposures, ready, strict=True):
-        mine = jax.tree.leaves(one.telescope.drift)
-        if any(a is not b for a, b in zip(mine, baseline, strict=True)):
-            raise ValueError(
-                f"a setting of the exposure {exposure.identity!r} changes the drift, "
-                "which goes on between exposures and has one law"
-            )
+    for what, rule in (("drift", "one law"), ("history", "one past")):
+        baseline = jax.tree.leaves(getattr(observatory.telescope, what))
+        for exposure, one in zip(exposures, ready, strict=True):
+            mine = jax.tree.leaves(getattr(one.telescope, what))
+            if any(a is not b for a, b in zip(mine, baseline, strict=True)):
+                raise ValueError(
+                    f"a setting of the exposure {exposure.identity!r} changes the "
+                    f"{what}, which goes on between exposures and has {rule}"
+                )
     return ready
 
 

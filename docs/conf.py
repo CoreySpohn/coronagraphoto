@@ -1,6 +1,13 @@
 """Sphinx configuration file."""
 
+import os
 from importlib.metadata import version as get_version
+
+_docs = os.path.dirname(os.path.abspath(__file__))
+# Executed pages import scripts from the docs folder.
+os.environ["PYTHONPATH"] = os.pathsep.join(
+    filter(None, [_docs, os.environ.get("PYTHONPATH")])
+)
 
 project = "coronagraphoto"
 copyright = "2026, Corey Spohn"

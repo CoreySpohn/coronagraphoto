@@ -358,9 +358,10 @@ class Background(eqx.Module):
             offset_arcsec = _refuse_if(
                 _differs(table.made_of, self.made_of),
                 offset_arcsec,
-                "the table was made with other optics, pixels, pose, drift or command "
-                "than this background: make it with reduce_to_apertures from an "
-                "exposure with the same instrument and settings",
+                "the table was made with other optics, pixels, pose, drift, history or "
+                "command than this background: make it with reduce_to_apertures from "
+                "an exposure with the same instrument and settings, and with a history "
+                "from the same one",
             )
         x, y = self.pointing.detector_offsets_arcsec(*offset_arcsec, -1)
         place = size * jnp.stack((x, y))
@@ -570,7 +571,7 @@ def _made_of(ready, wavefront) -> tuple:
     A wavefront stands as its mean and its covariance: a scatter has many roots.
     """
     detector, instrument = ready.detector, ready.instrument
-    added = _wavefront(ready, wavefront)
+    added = instrument.optics.point_wavefront(_wavefront(ready, wavefront))
     if added is not None and added.names:
         spread = added.spread_nm
         covariance = None if spread is None else spread @ spread.T

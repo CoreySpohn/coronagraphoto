@@ -29,6 +29,9 @@ time: one drift runs through all. Each detector, and each star image, has its ow
 and its own unknown per pixel. Such a group shares nothing with the others but the
 values and the drift, so ``pixels`` of the law is then a ``priorities.GroupedLaw``.
 
+**A known history** of the wavefront (``Telescope.history``) is no unknown. It moves
+``m``, and ``J`` with it, and ``w`` is what is left: the drift about the history.
+
 A sequence may be scored in parts. A :class:`State` carries over what is needed, and
 then two calls give what one gives::
 
@@ -53,6 +56,7 @@ from hwoutils.status import is_unknown
 from jax import Array
 from jax.scipy.linalg import block_diag
 from jax.typing import ArrayLike
+from optixstuff.history import WavefrontHistory
 from optixstuff.light import Wavefront
 from priorities import (
     Gaussian,
@@ -176,6 +180,9 @@ class State(eqx.Module):
         shared: The shared values.
         drift: The drift that it was made with. A law refuses a state of another one:
             what data have said about one drift is not true of the next.
+        history: The known history that the drift is a departure from.
+        learned: Whether frames have been scored. From then on a law refuses another
+            history. Before that a fit may move it, with one state for all trials.
     """
 
     clock_s: Array | None = eqx.field(converter=optional(as_float_leaf))
@@ -184,6 +191,8 @@ class State(eqx.Module):
     belief: Gaussian = eqx.field(converter=_as_square)
     shared: tuple[Shared, ...]
     drift: Process
+    history: WavefrontHistory | None
+    learned: Array
 
 
 def _same(value, other, why):
@@ -252,7 +261,8 @@ def settled(
         jnp.concatenate((*(value.ravel() for value in values), still.mean)),
         block_diag(jnp.diag(jnp.concatenate((jnp.zeros(0), *widths))), still.root),
     )
-    return State(clock_s, None, still, belief, shared, drift)
+    past = observatory.telescope.history
+    return State(clock_s, None, still, belief, shared, drift, past, jnp.array(False))
 
 
 class FrameLaw(eqx.Module):
@@ -291,7 +301,8 @@ class FrameLaw(eqx.Module):
 
     def _state(self, belief: Gaussian) -> State:
         """Return the state at the end for a belief about the unknowns of ``pixels``."""
-        return replace(self.after, belief=belief.select(self.after.belief.names))
+        belief = belief.select(self.after.belief.names)
+        return replace(self.after, belief=belief, learned=jnp.array(True))
 
     @property
     def belief(self) -> Gaussian:
@@ -778,7 +789,19 @@ def law(
         "the state holds for a later time. Exposures that overlap, on any detectors, "
         "are scored in one call",
     )
-    before = replace(state, clock_s=clock_s, epoch=prepared[0].scene.epoch)
+    past = observatory.telescope.history
+    with jax.ensure_compile_time_eval():
+        differ = jnp.logical_not(eqx.tree_equal(state.history, past))
+        differ = state.learned & differ
+    clock_s = _refuse_if(
+        differ,
+        clock_s,
+        "the state has learned from frames about the drift around another history than "
+        "that of this telescope. Make it anew with settled, and score all exposures "
+        "again",
+    )
+    epoch = prepared[0].scene.epoch
+    before = replace(state, clock_s=clock_s, epoch=epoch, history=past)
 
     windows = [(one.start_s, one.stop_s) for one in prepared]
     means = [f"{name}:{state}" for name in names for state in states]
