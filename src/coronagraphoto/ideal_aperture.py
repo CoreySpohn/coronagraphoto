@@ -6,6 +6,7 @@ from chargedup.integration import AbstractDetector
 from hwoutils.status import as_status
 from jax.typing import ArrayLike
 from optixstuff import FramePlan
+from optixstuff.light import Image
 
 from coronagraphoto.aperture_counts import Counts, Subtraction, _read_maps
 
@@ -42,11 +43,19 @@ def ideal_counts(
         status: One word of ``hwoutils.status`` for what the light does not know.
     """
     grid = detector.charge_grid.shape
-    light = jnp.broadcast_to(jnp.asarray(electrons)[:, None, None], (5, *grid))
+    row, column = grid[0] // 2, grid[1] // 2
+    # What the pixel takes of even light: its flat, as an image would have it.
+    cells = detector.cells()
+    per_area = jnp.full(cells.shape, 1 / detector.grid.pixel_area)
+    words = jnp.zeros(cells.shape, dtype=as_status(0).dtype)
+    # An even density has no detail: any small cutoff states that.
+    even = Image(per_area, words, cells, (), "density", cutoff=1e-9)
+    flat = detector.gather(even).data[row, column]
+    light = jnp.asarray(electrons)[:, None, None] * flat
+    light = jnp.broadcast_to(light, (5, *grid))
     light = jnp.concatenate((light, detector.dark_charge(plan)[None]))
     words = jnp.full(grid, 0, dtype=as_status(0).dtype)
     maps = _read_maps(detector, plan, light, words)
-    row, column = grid[0] // 2, grid[1] // 2
     status = as_status(status) | maps["words"][row, column]
     # Background.counts forms these sums from weights on a patch of pixels. One
     # function could serve both, from the maps and the sums of the weights.
@@ -54,7 +63,7 @@ def ideal_counts(
     read = pixels * maps["terms"][:, row, column]
     reference = pixels * maps["reference"][:, row, column] + read[1]
     slopes = jnp.maximum(maps["slopes"][:, row, column], 0)
-    response = slopes[:, None] * jnp.asarray(response)
+    response = slopes[:, None] * jnp.asarray(response) * flat
     return Counts(
         background,
         response,
