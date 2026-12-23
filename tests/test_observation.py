@@ -123,7 +123,7 @@ def system(axes=(1.0,), valid=None, dust=False):
     )
 
 
-def camera(optic=None, shape=(3, 3), pitch=0.063, **parts):
+def camera(optic=None, shape=(3, 3), pitch=0.063, area=25.4, **parts):
     """Two integrations with detector backgrounds and an electronic offset."""
     if optic is None:
         optic = Relay(Support(0.03, 0.01, "uniform exterior test density"))
@@ -139,7 +139,7 @@ def camera(optic=None, shape=(3, 3), pitch=0.063, **parts):
     detector = IntegratingDetector(hardware, offset_e=3.0)
     gain = Transmission([3300, 3310], [0.5, 0.5])
     instrument = Instrument(optic, "array", RULE, gain, Pose([0.0, 0.0]))
-    return Observatory(Telescope(25.4), {"array": detector}, {"band": instrument})
+    return Observatory(Telescope(area), {"array": detector}, {"band": instrument})
 
 
 def visit(roll=0.0, start=-10.0, plan=PLAN, **parts):

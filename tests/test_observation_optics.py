@@ -149,7 +149,9 @@ def test_live_and_settings():
     pupil = po.Field((x * x + y * y < 0.25) * 1.0, grid, po.PlaneKind.PUPIL)
     stop = po.SampledOptic(jnp.ones(grid.shape), grid, po.PlaneKind.PUPIL)
     live = LiveOptics(pupil, po.OpticalPath((po.Stage("stop", stop),)), BAND, 6.5)
-    obs = camera(live, shape=(11, 11), pitch=0.03)
+    obs = camera(
+        live, shape=(11, 11), pitch=0.03, area=live.open_area_m2()
+    )
 
     def transmission(o):
         return o.instruments["band"].optics.path.stages[0].op.transmission

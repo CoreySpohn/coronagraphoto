@@ -485,7 +485,7 @@ def test_the_default_field_is_the_instruments_and_zero_keeps_the_layout():
             return 100.0
 
     wide_disk = eqx.tree_at(
-        lambda s: s.disk, scene, WideFieldExozodi(), is_leaf=lambda x: x is None
+        lambda s: s.disk, scene, WideFieldExozodi(3.0), is_leaf=lambda x: x is None
     )
     truth = Quadrature.build(
         (_BAND,), instrument.select("imager"), zodi, order=4, field_lod=None
