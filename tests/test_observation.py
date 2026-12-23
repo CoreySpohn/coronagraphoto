@@ -48,6 +48,7 @@ class Relay(AbstractOptics):
 
     support: Support | None
     inner_arcsec: float = eqx.field(static=True, default=0.0)
+    cutoff: float = eqx.field(static=True, default=1.0)
 
     def cells(self, grid):
         """One square, centered on the mask."""
@@ -64,7 +65,7 @@ class Relay(AbstractOptics):
             ok = ok & (radius >= self.inner_arcsec)
         status = self.mark_source(ok, offset_arcsec, diameter_arcsec, grid, pose)
         data = jnp.full(grid.shape, jnp.where(ok, density, 0))
-        return Image(data, status, grid, (), "density", 1.0)
+        return Image(data, status, grid, (), "density", self.cutoff)
 
 
 class GradientDisk(AbstractDisk):
@@ -771,10 +772,16 @@ def test_a_spectrograph_is_refused_where_it_would_mislead():
     # A law of the sky holds the light of its planet, so only its change is left there.
     ready = prepare(sky, obs, visit())
     seen = sources(ready.scene, ready.instrument.rule, ready.start_s, ready.stop_s)
-    at = seen.offset_arcsec[1] + 1e-3
-    with pytest.raises(ValueError, match="planet 0 of the scene is within a pixel"):
-        source_response(sky, obs, visit(), offset_arcsec=at)
-    found = source_response(sky, obs, visit(), offset_arcsec=-at)
+    # An image with a cutoff of 8 per arcsec tells sources 0.125 arcsec apart, which
+    # is more than a pixel.
+    optic = Relay(Support(0.03, 0.01, "uniform exterior test density"), cutoff=8.0)
+    obs = dispersed(optic)
+    for away in (1e-3, 0.08):
+        with pytest.raises(ValueError, match="planet 0 of the scene is within"):
+            source_response(
+                sky, obs, visit(), offset_arcsec=seen.offset_arcsec[1] + away
+            )
+    found = source_response(sky, obs, visit(), offset_arcsec=-seen.offset_arcsec[1])
     assert not found.held.any() and found.image.data.any()
     assert "through ToySpectrograph" in str(obs)
 
