@@ -35,7 +35,8 @@ exposure time are explained in
   planet rate by hand, reads it from an aperture and solves for the exposure time.
 - Want each source separately: [per-source records](tutorials/per_source_records).
 - A specific task: the how-to pages change the band, roll or frame plan, compute exposure times across a
-  season, or use the local zodi along a telescope orbit.
+  season, use the local zodi along a telescope orbit, or
+  [play back starlight that somebody else computed](how-to/play_delivered_starlight).
 - Why it is built this way: the explanation pages cover [rate contracts](explanation/rate_vs_readout),
   [image orientation](explanation/image_orientation), [aperture rates](explanation/exposure_time),
   [JAX and memory](explanation/performance) and the [architecture](explanation/architecture).
@@ -67,6 +68,7 @@ tutorials/per_source_records
 how-to/change_the_observation
 how-to/exposure_times_for_a_scene
 how-to/local_zodi_from_telescope_orbit
+how-to/play_delivered_starlight
 ```
 
 ```{toctree}
