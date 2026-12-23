@@ -174,7 +174,9 @@ def test_hand_count():
     for nodes in (None, 1):
         record, light = expected(*args, nodes=nodes)
         assert light.charge.axes == ("component",) and record.measure == "total"
-        wanted = np.broadcast_to(truth[:, None, None], (4, 3, 3))
+        wanted = np.broadcast_to(
+            np.append(truth, 0)[:, None, None], (5, 3, 3)
+        )  # none warm
         np.testing.assert_allclose(light.charge.data, wanted, rtol=rtol)
         np.testing.assert_allclose(record.data, truth.sum() + 3.26, rtol=rtol)
         np.testing.assert_allclose(light.starlight_e, 203200.0, rtol=rtol)
@@ -252,7 +254,7 @@ def test_missing_and_padded():
     # Each planet has a thousandth of the light of the star.
     np.testing.assert_array_equal(missing[0], 0)
     np.testing.assert_allclose(
-        missing[1], [0, 2 * 203.2, 0, 0], rtol=float(ulps(128, 1.0))
+        missing[1], [0, 2 * 203.2, 0, 0, 0], rtol=float(ulps(128, 1.0))
     )
     assert is_unknown(words[1, 1, 25, 15])
     rotated = mapped(obs, masks[::-1], exposures).charge.status
@@ -781,7 +783,7 @@ def test_the_response_to_a_source_is_the_planet_in_the_frame(through, moves):
     levels = source_response(dusty, obs, exposure, planet=0).levels
     assert list(levels) == ["a.disk", "a.local_sky"] and found.levels == {}
     charge = collect(prepare(dusty, obs, exposure)).charge
-    for level, one in zip(levels.values(), charge.data[2:], strict=True):
+    for level, one in zip(levels.values(), charge.data[2:4], strict=True):
         due = ready.detector.hardware.ipc.couple(one)
         assert jnp.max(due) > 0
         np.testing.assert_allclose(level, due, atol=1e-12 * jnp.max(due))
