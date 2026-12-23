@@ -42,7 +42,7 @@ SKY = sky(star=STAR)
 
 @pytest.fixture(scope="module")
 def process():
-    """The drift of a dug dark hole, 0.03 nm rms in each of eight modes."""
+    """The drift of a dug dark hole, 0.003 nm rms in each of eight modes."""
     live = dig()
     phase = 2j * np.pi * live.modes.opd() / NM
     entrance = Field(live.entrance.data * jnp.exp(phase), PUPIL, live.entrance.plane)
@@ -52,7 +52,7 @@ def process():
     basis = ModeBasis(live.modes.B[rows], jnp.zeros(len(DRIFT)), names=DRIFT)
     model = linearize(path, entrance, basis, wavelength_nm=NM)
     return model.to_speckle_process(
-        per_mode_rms=0.03, knee_hz=1 / (2 * np.pi * MEMORY_S)
+        per_mode_rms=0.003, knee_hz=1 / (2 * np.pi * MEMORY_S)
     )
 
 
@@ -97,10 +97,11 @@ def test_exposures_have_the_moments_that_the_process_states(process, memories):
     Exposures of a hundredth of a memory, which is an instant, and of ten memories, with
     20 samples in each. The charge is that of a star of 1e6 photons, in absolute
     numbers. The mean over the hole is right within 3 of its errors, 2.2 percent for the
-    instant and 0.7 for the long exposure, and so is the variance of a pixel, 6.4 and
-    3.1 percent. In the long exposure the variance is 11 times smaller than at an
-    instant: the interference with the still light by ``exposure_neff``, and the halo by
-    the same integral over the square of the autocorrelation.
+    instant and 0.7 for the long exposure, and so is the variance of a pixel, 4.9 and
+    2.4 percent. The interference with the still light is 36 percent of the variance at
+    an instant. In the long exposure the variance is 8 times smaller: the interference
+    by ``exposure_neff``, and the halo by the same integral over the square of the
+    autocorrelation.
     """
     seconds, draws = memories * MEMORY_S, 800
     exposure = visit("one", 500.0, seconds=seconds)
