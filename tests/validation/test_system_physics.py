@@ -53,7 +53,7 @@ def test_aperture_closure_two_samplings():
     system = make_system(
         separation_arcsec=0.5 * lod_arcsec, sky_pa_deg=270.0, disk=disk
     )
-    zodi = PrecomputedZodi(jnp.array([500.0, 600.0]), jnp.full(2, 1e12))
+    zodi = PrecomputedZodi(jnp.array([500.0, 600.0]), jnp.full(2, 1e12), held="linear")
     rule = Circular(0.7)
     record = coro.curves(rule)
     phi_p = float(system.planet_flux_densities(550.0, jnp.array([0.0]))[0, 0])

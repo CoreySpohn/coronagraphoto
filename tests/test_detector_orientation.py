@@ -88,12 +88,17 @@ def test_cardinal_centroids(sky_pa, roll, expected):
             jnp.array([1e-10, 2e-10])[:, None, None], (2, 4, 3)
         )
         combined = (
-            Planet(jnp.ones(2), GridPhysicalModel(wavelengths, phases, contrasts)),
+            Planet(
+                jnp.ones(2),
+                GridPhysicalModel(wavelengths, phases, contrasts, held="linear"),
+            ),
         )
         split = tuple(
             Planet(
                 jnp.ones(1),
-                GridPhysicalModel(wavelengths, phases, contrasts[k : k + 1]),
+                GridPhysicalModel(
+                    wavelengths, phases, contrasts[k : k + 1], held="linear"
+                ),
             )
             for k in range(2)
         )

@@ -448,6 +448,7 @@ def make_system(
             wavelengths_nm=np.array([400.0, 550.0, 700.0]),
             times_d=np.array([0.0]),
             flux_density_jy=np.array([[1.0], [2.0], [1.5]]),
+            held="linear",
         )
     star = FlatStar(flux_phot_per_nm_m2=1e6) if star is None else star
     wavelengths = xp.asarray(wavelengths_nm)
@@ -460,6 +461,7 @@ def make_system(
             wavelengths,
             xp.array([0.0, 90.0, 180.0]),
             xp.broadcast_to(values[None, :, None], (1, wavelengths.size, 3)),
+            held="linear",
         )
     planet = Planet(jnp.ones(1), model)
     return Scene.from_classical(
@@ -521,7 +523,7 @@ def make_path(
 
 
 def worked_setup(*, n_wavelengths=1201):
-    """AB=5 flat F_nu, dense cubic photon interpolation, linear contrast.
+    """AB=5 flat F_nu as dense points, linear contrast.
 
     The coronagraph tables reach 12 lambda/D (n=96 at 0.25) so that the 7.2
     lambda/D detector half-width is supported at the 400 nm node, where the
@@ -533,6 +535,7 @@ def worked_setup(*, n_wavelengths=1201):
         wavelengths_nm=wave,
         times_d=jnp.array([0.0]),
         flux_density_jy=jnp.full((wave.size, 1), 3631.0 * 10 ** (-0.4 * 5)),
+        held="linear",
     )
     contrast = 1e-10 * (1 - 0.004 * (jnp.array([400.0, 500.0, 600.0, 700.0]) - 550))
     return make_system(star=star, contrast=contrast), make_path(
@@ -679,7 +682,7 @@ def closure_system(scale):
         reference_wavelength_nm=550.0,
         n_los_nodes=24,
     )
-    zodi = PrecomputedZodi(jnp.array([500.0, 600.0]), jnp.full(2, 1e12))
+    zodi = PrecomputedZodi(jnp.array([500.0, 600.0]), jnp.full(2, 1e12), held="linear")
     return with_zodi(
         make_system(
             contrast=1e-9, separation_arcsec=2.3 * scale, sky_pa_deg=250.0, disk=disk
