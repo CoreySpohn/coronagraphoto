@@ -347,8 +347,8 @@ that is rolled.
 
 ## What the image does not know
 
-An image can be wrong without looking wrong. A package may end before the pixels do, or a
-planet may lie where no image was delivered. So each pixel of a record has a second number,
+An image can be wrong without looking wrong. A planet may lie where no image was
+delivered, or dust far from the star may be known less well. So each pixel of a record has a second number,
 a *status word*. It is zero if there is nothing to say, and `status_names` puts any other
 word into words:
 
@@ -358,14 +358,17 @@ from hwoutils.status import status_names
 words = np.asarray(record.status)
 print(f"{np.sum(words != 0)} of {words.size} pixels have something to say:")
 print(*[status_names(int(word)) for word in np.unique(words[words != 0])])
-print("without the two outermost rows and columns:", np.sum(words[2:-2, 2:-2] != 0))
+from_star = np.hypot(*record.grid.coordinates()) / lod_arcsec
+print(f"nearest of them to the star: {from_star[words != 0].min():.1f} lambda/D")
 for name, status in zip(COMPONENTS, collected.charge.status):
     print(f"{name:10s} {int(np.sum(np.asarray(status) != 0))}")
 ```
 
-Only the two outermost rows on each side speak, and only for the disk. This package can
-place light of the disk up to about there. The light of dust farther out is missing, and
-those pixels say so, while the rest of the image can be used.
+Only the disk speaks, and only far from the star. This package draws the dust point by
+point as far as the corners of the detector and hardly beyond. Dust farther out shines into
+the outer pixels too, through the faint wings of its images. That light is estimated, and it
+is in the image. A pixel is marked where the estimate can be wrong by more than a thousandth
+of the light of the dust in it, so nothing here keeps you from using the image.
 [From light to a record](../explanation/charge_and_record.md) lists what else a status can
 say.
 
