@@ -80,9 +80,11 @@ def test_a_moved_detector_moves_every_kind_of_light_alike():
     glow = {"mirror": WarmSurface(2000.0, 0.1)}
     sky, still = {"a": field.scene(galaxy=2.0)}, field.camera()
     pitch = 0.45 * field.LOD
+    # Its points reach past the detector at both places.
+    optics = replace(still.instruments["cam"].optics, order=60)
 
     def images(shift):
-        part = replace(still.instruments["cam"], pose=Pose(shift))
+        part = replace(still.instruments["cam"], optics=optics, pose=Pose(shift))
         telescope = replace(still.telescope, warm_surfaces=glow)
         moved = Observatory(telescope, still.detectors, {"cam": part})
         return np.asarray(charges(sky, moved, field.visit(roll=37.0)))
