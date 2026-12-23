@@ -59,9 +59,7 @@ def test_a_small_detector_sees_what_a_large_one_sees_there():
     """Fails if light from beyond the edge of a detector is lost.
 
     The planet stands beside the small detector and its wings reach in, and so do those
-    of dust that falls as 1/r^2. Dust farther from the detector than the support of the
-    optic, four lambda/D, is left out by design. That is 2e-5 of the peak here, and
-    without any margin it would be 2e-3.
+    of dust that falls as 1/r^2, however far from the detector it is.
     """
     scene = {"a": sky_with(AYOExozodi(3.0, inner_radius_AU=0.1), axis_lod=4.5)}
     large = charges(scene, behind(leaky(44), 32), visit(30.0))[:4, 8:24, 8:24]

@@ -168,9 +168,11 @@ for name in ("star", "planets", "disk", "local_sky"):
 The speckles move outward in the red, because the pattern behind a coronagraph grows with
 the wavelength. A planet does not move. That is the second way to tell the two apart.
 
-A band on the blue side needs finer pixels, because $\lambda/D$ is smaller there. With
-pixels wider than half of it, tell the detector to sample each pixel twice along each side,
-`IntegratingDetector(chip, 2)`.
+A band on the blue side needs finer samples of the image, because $\lambda/D$ is smaller
+there. The pixels may stay as they are. If they are wider than half of $\lambda/D$, the
+`Observatory` refuses them when it is made, and says how many samples to take along each
+side of a pixel, for example `IntegratingDetector(chip, 2)`. In the same way it refuses a
+band that the optics were not made for.
 
 ## Hardware that changed between two exposures
 

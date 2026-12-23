@@ -131,7 +131,7 @@ These are the reasons that a camera image meets most often:
 
 | Name | Kind | What happened |
 |---|---|---|
-| `SOURCE_LEFT_OUT` | left out | the optics cannot place a source, or the dust that a pixel looks at |
+| `SOURCE_LEFT_OUT` | left out | the optics cannot place a source, or bright dust beyond their reach shines into this pixel and its light is only estimated |
 | `SOURCE_UNKNOWN` | unknown | such a source may be bright in this pixel |
 | `PIXEL_UNKNOWN` | unknown | the data of the optics end here, or the wavelengths are too few for a pixel this far out |
 | `BLUR_LEFT_OUT` | left out | something moved by more than $\lambda/D$ during the exposure |
