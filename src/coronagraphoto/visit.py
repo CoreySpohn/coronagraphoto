@@ -719,6 +719,15 @@ def law(
     trial gains by predicting less light, and errors come out too small at few counts.
     ``Exposure.noise`` takes the place of the detector's.
 
+    **A detector that counts photons** (``chargedup.counting``) gets a normal law with
+    the exact mean and variance of its counts at the charge of the model. At that charge
+    real errors were 0.98 to 1.06 times the quoted ones, for 400 visits each at S/N
+    5 and 30 with 0.01 to 1.5 electrons in the brightest pixel of a planet in one
+    frame, also with a drift of 3 nm. The record bends: a law expanded without a planet
+    of ``x`` electrons per frame reads it low by about ``x / 5``, so a fit expands again
+    where it ends. Much fuller frames, and the binomial tails of a few counts, were not
+    tried.
+
     Args:
         sky: The scene of each target, by name.
         observatory: The observatory. Its telescope says how the wavefront drifts.
@@ -927,11 +936,6 @@ def _groups_of(names, detectors, images) -> list[tuple[tuple[int, ...], object]]
 
 def _check_call(prepared, state) -> None:
     """Refuse a call whose parts do not belong together."""
-    if not all(one.detector.gaussian_reads for one in prepared):
-        raise ValueError(
-            "this detector counts, and no Gaussian law describes that. Score each read "
-            "with detector.law, and give what the reads share a value in the fit"
-        )
     epoch = prepared[0].scene.epoch
     if state.epoch not in (None, epoch):
         raise ValueError(

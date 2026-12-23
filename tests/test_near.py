@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from chargedup import IntegratingDetector as Hardware
 from chargedup import InterpixelCapacitance
+from chargedup.counting import CountingDetector
 from chargedup.integration import IntegratingDetector
 from hwoutils.conversions import lambda_d_to_arcsec
 from hwoutils.status import PIXEL_UNKNOWN
@@ -385,6 +386,16 @@ def test_a_state_that_has_seen_frames_is_refused():
     state = dataclasses.replace(state, belief=moved)
     with pytest.raises(ValueError, match="has seen frames"):
         law_near(sky, observatory, ROLLS, PLACE, state)
+
+
+def test_a_detector_that_counts_is_refused():
+    """Fails if starlight is added to a record that bends as if it did not."""
+    sky, observatory = hole(read_noise_e_rms=60.0)
+    chip = observatory.detectors["array"].hardware
+    counter = CountingDetector(chip, em_gain=1000.0, threshold_e=300.0)
+    observatory = dataclasses.replace(observatory, detectors={"array": counter})
+    with pytest.raises(ValueError, match="not linear"):
+        law_near(sky, observatory, ROLLS, PLACE)
 
 
 def of_size(size_m, built):

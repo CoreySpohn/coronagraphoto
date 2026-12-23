@@ -609,11 +609,11 @@ def place_responses(
         without light, and the finest detail that the optic's image of a source
         has, in cycles per arcsec, or None. It is as fine in the place of the source.
 
-    Raises:
-        ValueError: If the record of the detector is not linear in the light.
+    Each record is the slope at no light. For a detector that counts photons, whose
+    record bends, an electron adds less in a pixel that already holds some. Multiply by
+    the slope of ``detector.read_out`` at the charge of the exposure over that at no
+    charge.
     """
-    if not ready.detector.gaussian_reads:
-        raise ValueError("the record of this detector is not linear in the light")
     upright = replace(ready, pointing=Pointing(0.0))
 
     def at(place):

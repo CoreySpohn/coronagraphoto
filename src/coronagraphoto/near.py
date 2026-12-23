@@ -569,6 +569,8 @@ def _check(exposures, ready, state, drift) -> None:
             raise ValueError("light that a slew adds is not in this law")
         if one.instrument.camera is not None:
             raise ValueError("this law holds images, and not spectra")
+        if not one.detector.gaussian_reads:
+            raise ValueError("the record of this detector is not linear in the light")
     modes = state.belief.select(drift.names)
     if is_concrete((modes, drift)):
         width = np.sqrt(np.sum(np.asarray(modes.root) ** 2, axis=1))
