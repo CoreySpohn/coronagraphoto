@@ -199,6 +199,8 @@ def _values(sky, observatory, shared) -> list[Array]:
         value = one.where(sky, observatory)
         if not jnp.issubdtype(jnp.result_type(value), jnp.floating):
             raise TypeError(f"{one.name!r} must pick one array of real numbers")
+        if not jnp.size(value):
+            raise ValueError(f"{one.name!r} picks an array without entries")
         values.append(as_float_leaf(value).astype(float_dtype()))
     return values
 
