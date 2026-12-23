@@ -20,6 +20,7 @@ import numpy as np
 from hwoutils.constants import arcsec2rad
 from hwoutils.status import BLUR_LEFT_OUT, PIXEL_UNKNOWN, SOURCE_LEFT_OUT
 from jax import Array
+from optixstuff import Pointing
 from optixstuff.light import Image, Wavefront
 from optixstuff.spectrum import SourceResponse
 from skyscapes.light import background, lattice_flux, sources
@@ -32,7 +33,9 @@ __all__ = [
     "COMPONENTS",
     "Collected",
     "collect",
+    "detector_places",
     "expected",
+    "place_responses",
     "read",
     "source_response",
 ]
@@ -520,16 +523,79 @@ def _closest_arcsec(ready, offset, wavefront):
     It is one over the cutoff of the optic's image, a wavelength over the diameter at
     the blue end of the band, and never less than a pixel.
     """
-    instrument, detector = ready.instrument, ready.detector
-    camera = instrument.camera
-    grid = detector.cells() if camera is None else camera.cells()
+    cutoff = _cutoff(ready, offset, wavefront)
+    pixel = float(ready.detector.hardware.pixel_scale_arcsec)
+    return pixel if cutoff is None else max(pixel, 1 / cutoff)
+
+
+def _cutoff(ready, offset, wavefront):
+    """Return the finest detail in the optic's image of a source, or None."""
+    instrument, camera = ready.instrument, ready.instrument.camera
+    grid = ready.detector.cells() if camera is None else camera.cells()
     rest = grid, _wavefront(ready, wavefront), instrument.pose
     image = jax.eval_shape(
         lambda nm: instrument.optics.columns(offset, None, nm, *rest),
         jnp.asarray(instrument.rule.nodes_nm[:1]),
     )
-    pixel = float(detector.hardware.pixel_scale_arcsec)
-    return pixel if image.cutoff is None else max(pixel, 1 / image.cutoff)
+    return image.cutoff
+
+
+def detector_places(ready: PreparedExposure, offset_arcsec) -> Array:
+    """Return where on the detector :func:`source_response` draws a still source.
+
+    Args:
+        ready: The exposure as numbers.
+        offset_arcsec: Positions (east, north) from the star, shape (..., 2).
+
+    Returns:
+        Positions (x, y) from the optical axis along the detector's axes, in arcsec,
+        shape (K, ..., 2). K is 1, or 2 under a turning roll, where each holds half of
+        the light.
+    """
+    offset = jnp.asarray(offset_arcsec)
+    _, places = _follow(ready.pointing, offset, jnp.zeros_like(offset))
+    if ready.pointing.roll_stop_deg is None:
+        places = places[:1]
+    return jnp.stack(places)
+
+
+@eqx.filter_jit
+def place_responses(
+    ready: PreparedExposure, places_arcsec, spectrum, *, batch_size: int = 32
+) -> tuple[Image, float | None]:
+    """Return what a still source at places on the detector adds to the record.
+
+    These are the images of :func:`source_response` for many places at once, with
+    their places given on the detector, so that no roll and no pointing is in them.
+
+    Args:
+        ready: The exposure as numbers. Its pointing is not read.
+        places_arcsec: Positions (x, y) from the optical axis along the detector's
+            axes, in arcsec, shape (S, 2).
+        spectrum: Flux of the source in photons/s/m^2/nm at the nodes of the
+            instrument's rule, shape (Q,).
+        batch_size: Places that are drawn side by side.
+
+    Returns:
+        The records with the axis ``"source"``, one per place, marked as records
+        without light, and the finest detail that the optic's image of a source
+        has, in cycles per arcsec, or None. It is as fine in the place of the source.
+
+    Raises:
+        ValueError: If the record of the detector is not linear in the light.
+    """
+    if not ready.detector.gaussian_reads:
+        raise ValueError("the record of this detector is not linear in the light")
+    upright = replace(ready, pointing=Pointing(0.0))
+
+    def at(place):
+        # At roll zero, +x of the detector is west and +y is north.
+        offset = place * jnp.array([-1.0, 1.0])
+        image, _ = _response(upright, offset, None, None, ())
+        return image.weigh("node", jnp.asarray(spectrum))
+
+    images = jax.lax.map(at, jnp.asarray(places_arcsec), batch_size=batch_size)
+    return replace(images, axes=("source",)), _cutoff(upright, jnp.zeros(2), None)
 
 
 @eqx.filter_jit
