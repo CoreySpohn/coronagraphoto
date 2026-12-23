@@ -1,0 +1,67 @@
+"""The counts of an ideal aperture in even light, for a calculation without an image."""
+
+import equinox as eqx
+import jax.numpy as jnp
+from chargedup.integration import AbstractDetector
+from hwoutils.status import as_status
+from jax.typing import ArrayLike
+from optixstuff import FramePlan
+
+from coronagraphoto.aperture_counts import Counts, Subtraction, _read_maps
+
+
+@eqx.filter_jit
+def ideal_counts(
+    detector: AbstractDetector,
+    plan: FramePlan,
+    electrons: ArrayLike,
+    pixels: ArrayLike,
+    response: ArrayLike,
+    passed: ArrayLike,
+    subtraction: Subtraction,
+    status: ArrayLike = 0,
+) -> Counts:
+    """Return the sums of an ideal aperture whose pixels all take the same light.
+
+    It is what :meth:`~coronagraphoto.aperture_counts.Background.counts` returns for an
+    ``IdealCircle`` on an even image, through the same code for the noise. The pixel in
+    the middle of the array stands for all of them, its dark charge, flat and reads
+    included.
+
+    Args:
+        detector: The detector.
+        plan: Frames of one exposure.
+        electrons: Electrons of light in one pixel in one exposure, by ``COMPONENTS``
+            (star, planets, disk, local_sky, thermal), shape (5,), without the planet
+            of interest. The dark charge is the detector's own.
+        pixels: Number of pixels under the aperture, a fraction allowed.
+        response: Electrons in the whole aperture in one exposure for one
+            photon/s/m^2/nm from the planet at each node, shape (Q,).
+        passed: The planet's light that passes here over that at the best place.
+        subtraction: How the light around the planet is taken away.
+        status: One word of ``hwoutils.status`` for what the light does not know.
+    """
+    grid = detector.charge_grid.shape
+    light = jnp.broadcast_to(jnp.asarray(electrons)[:, None, None], (5, *grid))
+    light = jnp.concatenate((light, detector.dark_charge(plan)[None]))
+    words = jnp.full(grid, 0, dtype=as_status(0).dtype)
+    maps = _read_maps(detector, plan, light, words)
+    row, column = grid[0] // 2, grid[1] // 2
+    status = as_status(status) | maps["words"][row, column]
+    # Background.counts forms these sums from weights on a patch of pixels. One
+    # function could serve both, from the maps and the sums of the weights.
+    background = pixels * maps["parts"][:, :, row, column]
+    read = pixels * maps["terms"][:, row, column]
+    reference = pixels * maps["reference"][:, row, column] + read[1]
+    slopes = jnp.maximum(maps["slopes"][:, row, column], 0)
+    response = slopes[:, None] * jnp.asarray(response)
+    return Counts(
+        background,
+        response,
+        read,
+        reference,
+        passed,
+        plan.live_time_s,
+        status,
+        subtraction,
+    )
