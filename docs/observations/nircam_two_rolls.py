@@ -24,9 +24,9 @@ def camera(low_nm, high_nm, detector, electrons_per_s_per_jy):
     # Relative electrons per photon: mirrors, filter and detector together.
     curve = Transmission([low_nm, high_nm], [0.95, 1.0])
     return Instrument(
-        # An order of 152 reaches the edges of the arrays in every filter.
+        # An order of 160 reaches the edges of the arrays in every filter.
         optics=ToyCoronagraph(
-            Band(low_nm, high_nm), diameter_m=6.5, period_arcsec=2.0, order=152
+            Band(low_nm, high_nm), diameter_m=6.5, period_arcsec=2.0, order=160
         ),
         detector=detector,
         rule=BandRule.from_band(Band(low_nm, high_nm), curve),

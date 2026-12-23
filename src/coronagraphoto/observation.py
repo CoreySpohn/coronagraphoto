@@ -16,11 +16,12 @@ from operator import add
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
 from hwoutils.status import BLUR_LEFT_OUT, SOURCE_LEFT_OUT
 from jax import Array
 from optixstuff.light import Image, Wavefront
 from optixstuff.spectrum import SourceResponse
-from skyscapes.light import background, cell_flux, sources
+from skyscapes.light import background, lattice_flux, sources
 from skyscapes.scene import Scene
 
 from coronagraphoto.exposure import Exposure, PreparedExposure, prepare
@@ -61,8 +62,8 @@ class Collected(eqx.Module):
         missing_e: The same for the sources of each component that the optics could not
             place, shape (4,). Their light is not in ``charge``, and near them a pixel
             is unknown. The disk and the local sky have no sources, so theirs is 0.
-            Pixels that look beyond the cells of the optics get no light of a disk, and
-            carry ``SOURCE_LEFT_OUT``.
+            Pixels that look beyond the room of the lattice of the optics get no light
+            of a disk, and carry ``SOURCE_LEFT_OUT``.
     """
 
     charge: Image
@@ -167,12 +168,11 @@ def collect(
     components together, and the frame is the sum of what it puts on the detector. A
     source beside its entrance gives no charge, and nothing marks that.
 
-    **Detail of a disk.** Its light is integrated over the cells of the optics and put
-    at their centers, with a second difference that corrects for their width. With cells
-    of 0.9 lambda/D, a smooth disk with detail of 2.7 lambda/D is off by 0.4 to 0.7
-    percent of the peak of its image, and one with a sharp inner edge by 3 to 12
-    percent. With cells of half that width it is 0.03 to 0.05 and 0.4 to 3 percent.
-    Nothing marks this: an optic with narrower ``cells`` shows it.
+    **Detail of a disk.** Its light is put on the points of the lattice of the optics,
+    which hold all that the telescope can see, and the image is that of those points
+    (:func:`~skyscapes.light.lattice_flux`). Behind a charge six vortex a belt
+    0.1 lambda/D wide is then right to 4e-6 of the peak of its image, and a sharp
+    inner edge to 4e-4.
 
     Args:
         ready: The exposure as numbers.
@@ -237,27 +237,21 @@ def collect(
         counts, center = electrons(sky.flux), places[0][0]
         dust = even = None
         if scene.disk is not None:
-            cells = optics.cells(grid)
-            wide = cells.padded(1)
+            lattice = optics.lattice(grid)
             seen = views[:1] if ready.pointing.roll_stop_deg is None else views
-            flux = [cell_flux(scene, rule, middle, wide, view) for view in seen]
+            flux = [lattice_flux(scene, rule, middle, lattice, view) for view in seen]
             flux = sum(flux) / len(flux)
             dust = jnp.moveaxis(electrons(jnp.moveaxis(flux, 0, -1)), -1, 0)
-            # A sum over points needs the light at their places. Its mean over a cell
-            # of width p differs from it by p**2 / 24 times the curvature.
-            here = dust[:, 1:-1, 1:-1]
-            beside = dust[:, 1:-1, 2:] + dust[:, 1:-1, :-2]
-            beside = beside + dust[:, 2:, 1:-1] + dust[:, :-2, 1:-1]
-            dust = here - (beside - 4 * here) / 24
-            # Where a sample looks past the last cell, no dust was given to the optics.
+            # A sample that looks past the room of the lattice has got no dust there.
             x, y = grid.coordinates()
             arc = jnp.hypot(x - center[0], y - center[1]) * turn_rad
             if instrument.pose is not None:
                 shift = instrument.pose.shift_arcsec
                 x, y = x - shift[0], y - shift[1]
-            (ny, nx), (i, j) = cells.shape, cells.unit_to_pixel(x, y)
-            beyond = (jnp.abs(i - (nx - 1) / 2) > nx / 2) | (
-                jnp.abs(j - (ny - 1) / 2) > ny / 2
+            (ny, nx), (i, j) = lattice.grid.shape, lattice.grid.unit_to_pixel(x, y)
+            across, up = np.hypot(*np.asarray(lattice.grid.basis))
+            beyond = (jnp.abs(i - (nx - 1) / 2) * across > lattice.room_arcsec) | (
+                jnp.abs(j - (ny - 1) / 2) * up > lattice.room_arcsec
             )
         if scene.local_zodi is not None:
             even = electrons(background(scene, rule, middle))
@@ -272,7 +266,8 @@ def collect(
                 both = [jax.tree.map(lambda x: x[1:], slot) for slot in slots]
                 planets = _sum(one, jax.tree.map(lambda *x: jnp.concatenate(x), *both))
             if dust is not None:
-                image = _mark_blur(optics.apply(dust, nodes_nm, *rest), arc)
+                image = optics.apply(dust, nodes_nm, *rest, lattice=lattice)
+                image = _mark_blur(image, arc)
                 disk = _mark(image, beyond, SOURCE_LEFT_OUT), dark[1]
             if even is not None:
                 local_sky = optics.uniform(even, nodes_nm, *rest), dark[1]
@@ -383,9 +378,11 @@ def source_response(
 
     The source is drawn as :func:`collect` draws a planet in one time bin, at two places
     if it moves or if the roll turns, and with the same marks. The images are the slope
-    of the record in the light, so an offset or a dark charge costs them no digits. The
-    exozodiacal and the local zodiacal light of the scene come as two levels, named
-    ``target.disk`` and ``target.local_sky``.
+    of the record in the light, so an offset or a dark charge costs them no digits.
+    Their marks are those of the optics, the grid and the detector without light: how
+    full a pixel gets is in the status of the law and of the frames. The exozodiacal and
+    the local zodiacal light of the scene come as two levels, named ``target.disk`` and
+    ``target.local_sky``.
 
     Args:
         sky: The scene of each target, by name, as the law has it.
@@ -394,8 +391,10 @@ def source_response(
         planet: A planet of the scene. Its place and motion come from its orbit, and
             what a law of this sky holds of its light comes with them.
         offset_arcsec: In its place, position (east, north) from the star of a source
-            that stands still and that the sky does not have. The place of a planet of
-            the sky is refused: what is measured there would be a change of its light.
+            that stands still and that the sky does not have. A place within one
+            wavelength over the diameter (or within a pixel, if that is more) of a
+            planet of the sky is refused: what is measured there would be a change of
+            its light.
         wavefront: As for :func:`collect`.
 
     Returns:
@@ -412,11 +411,13 @@ def source_response(
         offset, moved = jnp.asarray(offset_arcsec), None
         held = jnp.zeros_like(seen.flux[0])
         apart = jnp.hypot(*(seen.offset_arcsec[1:] - offset).T)
-        near = scene.valid & (apart < ready.detector.hardware.pixel_scale_arcsec)
+        radius = _closest_arcsec(ready, offset, wavefront)
+        near = scene.valid & (apart < radius)
         if near.any():
             raise ValueError(
-                f"planet {near.argmax()} of the scene is within a pixel of this place, "
-                "and a law of this sky holds its light: give planet, or take it out"
+                f"planet {near.argmax()} of the scene is within {radius:.3g} arcsec of "
+                "this place, and a law of this sky holds its light: give planet, or "
+                "take it out"
             )
     else:
         if not 0 <= planet < scene.n_planets or not scene.valid[planet]:
@@ -432,10 +433,29 @@ def source_response(
         rule,
         jnp.stack([ready.start_s, ready.stop_s]),
         exposure.identity,
+        exposure.target,
         seen.flux[0],
         held,
         dict(zip(names, levels, strict=True)),
     )
+
+
+def _closest_arcsec(ready, offset, wavefront):
+    """Return how close two sources may stand and still be told apart.
+
+    It is one over the cutoff of the optic's image, a wavelength over the diameter at
+    the blue end of the band, and never less than a pixel.
+    """
+    instrument, detector = ready.instrument, ready.detector
+    camera = instrument.camera
+    grid = detector.cells() if camera is None else camera.cells()
+    rest = grid, _add_command(ready, wavefront), instrument.pose
+    image = jax.eval_shape(
+        lambda nm: instrument.optics.columns(offset, None, nm, *rest),
+        jnp.asarray(instrument.rule.nodes_nm[:1]),
+    )
+    pixel = float(detector.hardware.pixel_scale_arcsec)
+    return pixel if image.cutoff is None else max(pixel, 1 / image.cutoff)
 
 
 @eqx.filter_jit
@@ -453,8 +473,15 @@ def _response(ready, offset, moved_arcsec, wavefront, components):
         places = places[:1]
 
     def slope(charge):
-        dark = jnp.zeros_like(charge)
-        return jax.jvp(lambda x: detector.read_out(x, plan), (dark,), (charge,))[1]
+        """Return what a charge adds to the record, marked as a record without it."""
+
+        def record(data):
+            image = read(ready, replace(charge, data=data))
+            return image.data, image
+
+        dark = jnp.zeros_like(charge.data)
+        _, added, marked = jax.jvp(record, (dark,), (charge.data,), has_aux=True)
+        return eqx.tree_at(lambda x: x.data, marked, added)
 
     def at_node(node):
         nm, value = node[0], node[1] / len(places)
@@ -465,14 +492,14 @@ def _response(ready, offset, moved_arcsec, wavefront, components):
         image, _ = _sum(at, jnp.stack(places))
         if camera is not None:
             image = camera.disperse(image, nm, detector.cells())
-        charge = detector.gather(image)
-        record = read(ready, charge)
-        return eqx.tree_at(lambda x: x.data, record, slope(charge.data))
+        return slope(detector.gather(image))
 
     nodes = jnp.asarray(rule.nodes_nm), each * plan.live_time_s
     image = replace(jax.lax.map(at_node, nodes), axes=("node",))
     levels = ()
     if components:
-        charge = collect(ready, wavefront).charge.data
-        levels = tuple(slope(charge[i]) for i in components)
+        charge = collect(ready, wavefront).charge
+        for i in components:
+            one = replace(charge, data=charge.data[i], status=charge.status[i], axes=())
+            levels += (slope(one).data,)
     return image, levels

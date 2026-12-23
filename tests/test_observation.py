@@ -8,6 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+import skyscapes.light
 from chargedup import IntegratingDetector as Hardware
 from chargedup import InterpixelCapacitance
 from chargedup.counting import CountingDetector
@@ -24,11 +25,11 @@ from hwoutils.testing import ulps
 from jax.test_util import check_grads
 from optixstuff import FramePlan, Pointing
 from optixstuff.grids import PixelGrid
-from optixstuff.light import BandRule, Image, Pose, Wavefront
+from optixstuff.light import BandRule, Image, Lattice, Pose, Wavefront
 from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, Transmission
 from optixstuff.toy_optics import ToyCoronagraph, ToySpectrograph
-from skyscapes.disk import AbstractDisk
+from skyscapes.disk import AbstractDisk, AYOExozodi
 from skyscapes.light import sources
 from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import FlatStar, Planet, PrecomputedZodi, Scene
@@ -44,14 +45,20 @@ PLAN = FramePlan(10.0, 2)
 
 
 class Relay(AbstractOptics):
-    """A uniform calibration patch with one sky cell and a finite field."""
+    """A uniform calibration patch with a small lattice and a finite field.
+
+    Dust fills the square of 0.2 arcsec between the outer points. An even sky lies on
+    all nine points, 0.09 square arcsec.
+    """
 
     support: Support | None
     inner_arcsec: float = eqx.field(static=True, default=0.0)
+    cutoff: float = eqx.field(static=True, default=1.0)
 
-    def cells(self, grid):
-        """One square, centered on the mask."""
-        return PixelGrid.regular((1, 1), 0.2, "arcsec")
+    def lattice(self, grid):
+        """A square of 0.2 arcsec for extended light, centered on the mask."""
+        points = PixelGrid.regular((3, 3), 0.1, "arcsec")
+        return Lattice(points, 1.0, half=None)
 
     def columns(
         self, offset_arcsec, diameter_arcsec, nodes_nm, grid, wavefront=None, pose=None
@@ -64,7 +71,7 @@ class Relay(AbstractOptics):
             ok = ok & (radius >= self.inner_arcsec)
         status = self.mark_source(ok, offset_arcsec, diameter_arcsec, grid, pose)
         data = jnp.full(grid.shape, jnp.where(ok, density, 0))
-        return Image(data, status, grid, (), "density", 1.0)
+        return Image(data, status, grid, (), "density", self.cutoff)
 
 
 class GradientDisk(AbstractDisk):
@@ -157,12 +164,12 @@ def test_hand_count():
     """Known photon budget with a 256 ULP allowance for quadrature and FFT.
 
     The star gives 100 photons/s/m^2/nm on 25.4 m^2 for 20 s in 10 nm, of which 0.4 are
-    counted. The dust that goes on beyond the one cell of the optic is no mark.
+    counted. The dust that goes on beyond the square of the optic is no mark.
     """
     scene = system(dust=True)
     obs, exposure = camera(), visit()
     args = {"a": scene}, obs, exposure
-    truth = np.array([0.08065008, 0.2016252, 4.032504, 0.4032504])
+    truth = np.array([0.08065008, 0.2016252, 4.032504, 0.9073134])
     rtol = float(ulps(256, 1.0))
     for nodes in (None, 1):
         record, light = expected(*args, nodes=nodes)
@@ -171,7 +178,7 @@ def test_hand_count():
         np.testing.assert_allclose(light.charge.data, wanted, rtol=rtol)
         np.testing.assert_allclose(record.data, truth.sum() + 3.26, rtol=rtol)
         np.testing.assert_allclose(light.starlight_e, 203200.0, rtol=rtol)
-        # The one cell of this optic ends where the recorded pixels do.
+        # The square of this optic ends where the recorded pixels do.
         assert not np.any(is_unknown(light.charge.status))
         assert not np.any(is_unknown(record.status))
         np.testing.assert_array_equal(light.missing_e, 0)
@@ -199,7 +206,7 @@ def test_condense_after_spectral_losses():
     for nodes in (None, 1):
         sky_e = charges(sky, obs, visit(), nodes=nodes)[3]
         np.testing.assert_allclose(
-            sky_e, 0.4032504 / 5 * 0.32 / 0.5, rtol=float(ulps(1024, 1.0))
+            sky_e, 0.9073134 / 5 * 0.32 / 0.5, rtol=float(ulps(1024, 1.0))
         )
 
 
@@ -270,7 +277,7 @@ def test_light_beyond_the_reach_of_the_optics_is_marked():
     """Fails if a planet counts as lost because its image ends, or dust ends in silence.
 
     The field reaches 0.66 arcsec from the axis, the images of sources 0.4 to the right,
-    and the one cell of this optic 0.1. The detector spreads a mark over six neighbors.
+    and its dust square 0.1. The detector spreads a mark over six neighbors.
     """
     optic = Ending(Support(0.03, 0.01, "uniform exterior test density"))
     scene = {"a": system(dust=True)}
@@ -279,7 +286,7 @@ def test_light_beyond_the_reach_of_the_optics_is_marked():
     planet, dust = np.asarray(collected.charge.status)[1:3]
     assert planet[10, 2] == 0 and planet[10, 20] == SOURCE_LEFT_OUT
     np.testing.assert_array_equal(dust[[0, 0, 20, 20], [0, 20, 0, 20]], SOURCE_LEFT_OUT)
-    whole = camera(ToyCoronagraph(BAND, 6.5, 1.4, stop=0.6, order=24), (9, 9), 0.04)
+    whole = camera(ToyCoronagraph(BAND, 6.5, 1.4, stop=0.6, order=36), (9, 9), 0.04)
     status = expected(scene, whole, visit(), nodes=1)[1].charge.status
     np.testing.assert_array_equal(status[2], 0)
 
@@ -557,37 +564,59 @@ def test_a_moving_source_keeps_the_mean_and_the_spread_of_its_path(
         assert 12 < errors[0] / errors[1] < 20
 
 
-class Narrow(ToyCoronagraph):
-    """A toy that wants light in narrower cells."""
+@vv.case("image-radiometry", "code-verification")
+@pytest.mark.medium(reason="a disk on four times the cells, through the optics twice")
+@pytest.mark.parametrize(
+    ("disk", "most"),
+    [("belt", 1e-5), ("sharp edge", 1e-3)],
+)
+def test_detail_of_a_disk(monkeypatch, disk, most):
+    """Fails if the detail of a disk is lost on the way to the lattice of the optics.
 
-    split: int = eqx.field(static=True, kw_only=True)
+    A spot with an rms width of 0.2 lambda/D, read once in each cell, and dust that
+    falls as 1/r^2 from a sharp inner edge at 1 lambda/D, integrated over each cell.
+    The truth has cells of 0.045 lambda/D. One sample in each cell would leave 1e-2 at
+    the edge.
+    """
+    lod = float(lambda_d_to_arcsec(1.0, BAND.low_nm, 6.5))
+    disks = {
+        "belt": Spot(jnp.array(1e3), 0.2 * lod),
+        "sharp edge": AYOExozodi(1e3, inner_radius_AU=10 * lod),
+    }
+    scene = eqx.tree_at(lambda s: s.disk, system(dust=True), disks[disk])
+    # Room for both: it ends 4.5 lambda/D from the axis.
+    toy = ToyCoronagraph(BAND, 6.5, 1.4, stop=0.6, order=36)
+    chip = camera(toy, shape=(9, 9), pitch=0.04)
 
-    def cells(self, grid):
-        """Divide each cell of the toy along both axes."""
-        return super().cells(grid).refined(self.split)
+    def image():
+        return charges({"a": scene}, chip, visit(), nodes=1)[2]
+
+    as_built = image()
+    monkeypatch.setattr(skyscapes.light, "_CELLS_PER_WAVE", 22)
+    # The compiled program holds the number of cells: make it again.
+    jax.clear_caches()
+    truth = image()
+    off = abs(as_built - truth).max() / truth.max()
+    assert 0 < off < most
 
 
 @vv.case("image-radiometry", "code-verification")
-@pytest.mark.medium(reason="a disk on several thousand cells, one propagation each")
-def test_detail_of_a_disk():
-    """Fails if light in a cell counts as a point at its center.
+def test_a_star_never_goes_through_the_lattice(monkeypatch):
+    """Fails if the light of a star is put on the points of the optics.
 
-    A spot with an rms width of 1.05 cells, against cells a fifth as wide. Without the
-    second difference the error is about 3 percent of the peak.
+    An error of 1e-6 of a star is 10,000 times an Earth. With no dust nothing may reach
+    ``apply``, and an optic that cannot give a lattice must still image the scene.
     """
-    cell = 0.8 * float(lambda_d_to_arcsec(1.0, BAND.low_nm, 6.5))
-    scene = eqx.tree_at(
-        lambda s: s.disk, system(dust=True), Spot(jnp.array(1e3), 1.05 * cell)
-    )
 
-    def disk(split):
-        toy = Narrow(BAND, 6.5, 1.4, stop=0.6, order=40, split=split)
-        chip = camera(toy, shape=(9, 9), pitch=0.04)
-        return charges({"a": scene}, chip, visit(), nodes=1)[2]
+    def refuse(*args, **kwargs):
+        raise AssertionError("light went through the lattice")
 
-    truth = disk(5)
-    for split, most in ((1, 1e-2), (3, 1.5e-4)):
-        assert abs(disk(split) - truth).max() < most * truth.max()
+    monkeypatch.setattr(ToyCoronagraph, "apply", refuse)
+    monkeypatch.setattr(ToyCoronagraph, "lattice", refuse)
+    toy = ToyCoronagraph(BAND, 6.5, 1.4, stop=0.6, order=24)
+    chip = camera(toy, shape=(9, 9), pitch=0.04)
+    light = charges({"a": system()}, chip, visit())
+    assert light[0].max() > 0 and light[1].max() > 0 and not light[2:].any()
 
 
 def test_one_program_serves_a_survey():
@@ -658,7 +687,7 @@ def test_a_dispersed_frame_holds_the_light_of_its_image():
     Fails if a wavelength is lost or counts twice, or if the components mix.
     """
     record, light = expected({"a": system(dust=True)}, dispersed(), visit())
-    per_pixel = np.array([0.08065008, 0.2016252, 4.032504, 0.4032504])
+    per_pixel = np.array([0.08065008, 0.2016252, 4.032504, 0.9073134])
     due = per_pixel * 25 * 0.05**2 / 0.063**2
     found = light.charge.data.sum((1, 2))
     np.testing.assert_allclose(found, due, rtol=1e-5)
@@ -774,10 +803,16 @@ def test_a_spectrograph_is_refused_where_it_would_mislead():
     # A law of the sky holds the light of its planet, so only its change is left there.
     ready = prepare(sky, obs, visit())
     seen = sources(ready.scene, ready.instrument.rule, ready.start_s, ready.stop_s)
-    at = seen.offset_arcsec[1] + 1e-3
-    with pytest.raises(ValueError, match="planet 0 of the scene is within a pixel"):
-        source_response(sky, obs, visit(), offset_arcsec=at)
-    found = source_response(sky, obs, visit(), offset_arcsec=-at)
+    # An image with a cutoff of 8 per arcsec tells sources 0.125 arcsec apart, which
+    # is more than a pixel.
+    optic = Relay(Support(0.03, 0.01, "uniform exterior test density"), cutoff=8.0)
+    obs = dispersed(optic)
+    for away in (1e-3, 0.08):
+        with pytest.raises(ValueError, match="planet 0 of the scene is within"):
+            source_response(
+                sky, obs, visit(), offset_arcsec=seen.offset_arcsec[1] + away
+            )
+    found = source_response(sky, obs, visit(), offset_arcsec=-seen.offset_arcsec[1])
     assert not found.held.any() and found.image.data.any()
     assert "through ToySpectrograph" in str(obs)
 
