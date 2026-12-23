@@ -1034,13 +1034,13 @@ def star_only(**where):
 @pytest.mark.medium(reason="a live optic makes its images of an even sky, three times")
 @pytest.mark.parametrize("temperature_K, nm", [(270.0, 2000.0), (290.0, 1600.0)])
 def test_warm_parts_are_a_black_body_into_the_etendue(temperature_K, nm):
-    """Fails if warm light misses a loss, the stop, a pixel's solid angle or takes two.
+    """Fails if warm light misses a loss or a solid angle, or the stop cuts it behind.
 
     The Planck photon radiance times the emissivity is integrated here over 10 nm. A
     pixel sees it with 30 m^2 times its solid angle, half of it passes the filter and
-    0.8 of that becomes electrons, for an hour. Behind the stop it is less by the share
-    of the pupil's light that the stop passes, and the same in every pixel. Ahead of
-    the coronagraph it is an even sky: mask and stop act on it as on the local sky.
+    0.8 of that becomes electrons, for an hour. From behind the stop that is what every
+    pixel gets: the stop takes none of it, though it passes less than the pupil. Ahead
+    of the coronagraph it is an even sky: mask and stop act on it as on the local sky.
     """
     ends = [nm - 5, nm + 5]
     wave = np.linspace(*ends, 4001)
@@ -1051,12 +1051,6 @@ def test_warm_parts_are_a_black_body_into_the_etendue(temperature_K, nm):
 
     band = Band(*ends)
     optics = vortex(band)
-    pupil, stop = (
-        np.abs(np.asarray(part)) ** 2
-        for part in (optics.entrance.data, optics.path.stages[1].op.transmission)
-    )
-    passed = np.sum(pupil * stop) / np.sum(pupil)
-    assert 0.5 < passed < 0.8
 
     surface = WarmSurface(temperature_K, Transmission(ends, [0.04, 0.06]))
     flat_sky = PrecomputedZodi(ends, jnp.ones(2) / arcsec2rad**2, held="linear")
@@ -1074,7 +1068,7 @@ def test_warm_parts_are_a_black_body_into_the_etendue(temperature_K, nm):
     cold = light({}, {})
     np.testing.assert_array_equal(cold[4], 0.0)
     behind = light({}, {"filter": surface})
-    np.testing.assert_allclose(behind[4], electrons * passed, rtol=1e-6)
+    np.testing.assert_allclose(behind[4], electrons, rtol=1e-6)
     np.testing.assert_array_equal(behind[:4], cold[:4])
     # The same black body ahead of the coronagraph is an even sky of that radiance.
     ahead = light({"primary": surface}, {})[4]
@@ -1094,16 +1088,10 @@ def test_a_pixel_gets_the_rate_of_pyedith():
     ``calculate_CRbth`` of pyEDITH (``exposure_time_calculator.py``, commit 6019fc5)
     gives ``PYEDITH`` electrons per second for mirrors of 290 K and emissivity 0.638,
     at 1.8 micron over 1 nm, 28.27433388 m^2 and a solid angle of (lambda / 6 m)^2,
-    with every photon counted. The pixel here has that solid angle, and no mask and no
-    stop stand in the way.
+    with every photon counted. The pixel here has that solid angle, and the surface
+    sits behind the stop.
     """
     band = Band(1799.5, 1800.5)
-    optics = vortex(band).without_mask()
-    pupil, stop = (
-        np.abs(np.asarray(part)) ** 2
-        for part in (optics.entrance.data, optics.path.stages[0].op.transmission)
-    )
-    passed = np.sum(pupil * stop) / np.sum(pupil)
     # Sixteen pixels, fine enough to sample the light, fill that solid angle.
     side_arcsec = 1.8e-6 / 6.0 / arcsec2rad
     detector = IntegratingDetector(
@@ -1111,13 +1099,13 @@ def test_a_pixel_gets_the_rate_of_pyedith():
     )
     rule = BandRule.from_band(band, order=2)
     gain = Transmission([band.low_nm, band.high_nm], [1.0, 1.0])
-    instrument = Instrument(optics, "chip", rule, gain)
-    mirrors = {"mirrors": WarmSurface(290.0, 0.638)}
-    telescope = Telescope(28.27433388, warm_surfaces=mirrors)
+    warm = {"filter": WarmSurface(290.0, 0.638)}
+    instrument = Instrument(vortex(band), "chip", rule, gain, warm_surfaces=warm)
+    telescope = Telescope(28.27433388)
     cam = Observatory(telescope, {"chip": detector}, {"cam": instrument})
     got = expected({"a": star_only()}, cam, visit())[1].charge.data[4].sum()
     # The pixel counts the whole nanometer, and pyEDITH the radiance at its middle.
-    np.testing.assert_allclose(got / 3600.0, PYEDITH * passed, rtol=2e-5)
+    np.testing.assert_allclose(got / 3600.0, PYEDITH, rtol=2e-5)
 
 
 @vv.case("image-radiometry", "code-verification")
@@ -1155,7 +1143,9 @@ def test_warm_parts_reach_the_law_the_frames_and_the_time():
     assert list(found.levels) == ["a.disk", "a.local_sky", "a.thermal"]
     np.testing.assert_allclose(found.levels["a.thermal"], glow, rtol=1e-9)
 
-    # A spot says what an even sky passes, and not what its stops do without a mask.
-    table_like = camera(warm_surfaces={"filter": WarmSurface(1000.0, 0.5)})
-    with pytest.raises(NotImplementedError, match="warm parts behind the stop"):
-        expected(sky, table_like, exposure)
+    # Behind the stop the optics are not asked: an optic that cannot take its mask
+    # out gives an even glow too.
+    behind = camera(warm_surfaces={"filter": WarmSurface(1000.0, 0.5)})
+    even = expected(sky, behind, exposure)[1].charge.data[4]
+    assert even.min() > 1
+    np.testing.assert_allclose(even, even[0, 0], rtol=1e-12)

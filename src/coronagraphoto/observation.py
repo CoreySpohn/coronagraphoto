@@ -17,6 +17,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+from hwoutils.constants import arcsec2rad
 from hwoutils.status import BLUR_LEFT_OUT, SOURCE_LEFT_OUT
 from jax import Array
 from optixstuff.light import Image, Wavefront
@@ -172,11 +173,13 @@ def collect(
     percent of the peak in the worst pixel, at one electron per frame in the peak. That
     falls in proportion to its light, and as the square of the path.
 
-    **Warm parts** of the telescope shine as an even sky behind mask and stops. Those
-    of the instrument sit behind the stop, and shine as an even sky would with the mask
-    taken out. A pixel of solid angle W that is A m^2 of open pupil away from them gets
-    A W times their radiance, times what the stops pass, times ``instrument.response``.
-    Neither turns with the roll or changes with the date.
+    **Warm parts** of the telescope shine as an even sky: mask and stops act on their
+    light. Those of the instrument sit behind the stop, and their light is even over the
+    detector: a pixel of solid angle W gets their radiance times A W times
+    ``instrument.response``, with A the open area of the whole pupil, whatever the
+    optics are. This takes the parts to fill the beam of the whole pupil and no more:
+    behind a cold stop that leaves 0.8 of that area in view, give 0.8 of the
+    emissivity. Neither light turns with the roll or changes with the date.
 
     **A spectrograph** takes the light of the optics one wavelength at a time, all
     components together, and the frame is the sum of what it puts on the detector. A
@@ -224,7 +227,6 @@ def collect(
     turn_rad = _turn_rad(ready.pointing, time_bins)
     ahead = _glow(ready.telescope.warm_surfaces, rule.nodes_nm)
     behind = _glow(instrument.warm_surfaces, rule.nodes_nm)
-    stops = None if behind is None else optics.without_mask()
 
     def electrons(flux):
         # The sky and the losses are cheap and stay on the full rule. Only the optics
@@ -293,8 +295,9 @@ def collect(
             if ahead is not None:
                 thermal = optics.uniform(ahead, nodes_nm, *rest), dark[1]
             if behind is not None:
-                image = stops.uniform(behind, nodes_nm, *rest)
-                thermal = thermal[0] + image, dark[1]
+                # Light from behind the stop meets no optics, and is even.
+                glow = thermal[0].data + behind.sum() * arcsec2rad**2
+                thermal = replace(thermal[0], data=glow), dark[1]
             parts = star, planets, disk, local_sky, thermal
             images, missing = zip(*parts, strict=True)
             together = Image(

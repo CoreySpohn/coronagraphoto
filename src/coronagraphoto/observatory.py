@@ -209,10 +209,12 @@ class Instrument(eqx.Module):
             empty tuple says that the optics are exact. None says nothing, and then what
             depends on it refuses.
         warm_surfaces: What is warm behind the stop and ahead of the camera, by name:
-            relay mirrors, filters, windows. No mask acts on its light, which fills the
-            pixels as the stops let it, and then passes all losses in the table above,
-            so its emissivity is counted ahead of those losses. The optics have to say
-            what their stops pass, with ``without_mask``.
+            relay mirrors, filters, windows. No mask or stop acts on its light, which
+            is even over the detector and comes with the area of the whole pupil. It
+            passes all losses in the table above, so its emissivity is counted ahead of
+            those losses. This takes the parts to fill the beam of the whole pupil and
+            no more: behind a cold stop that leaves 0.8 of that area in view, give 0.8
+            of the emissivity.
     """
 
     optics: AbstractOptics
