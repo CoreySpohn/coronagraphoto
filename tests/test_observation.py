@@ -184,8 +184,8 @@ def test_hand_count():
         record, light = expected(*args, nodes=nodes)
         assert light.charge.axes == ("component",) and record.measure == "total"
         wanted = np.broadcast_to(
-            np.append(truth, 0)[:, None, None], (5, 3, 3)
-        )  # none warm
+            np.append(truth, [0, 0])[:, None, None], (6, 3, 3)
+        )  # nothing warm, nothing behind
         np.testing.assert_allclose(light.charge.data, wanted, rtol=rtol)
         np.testing.assert_allclose(record.data, truth.sum() + 3.26, rtol=rtol)
         np.testing.assert_allclose(light.starlight_e, 203200.0, rtol=rtol)
@@ -263,7 +263,7 @@ def test_missing_and_padded():
     # Each planet has a thousandth of the light of the star.
     np.testing.assert_array_equal(missing[0], 0)
     np.testing.assert_allclose(
-        missing[1], [0, 2 * 203.2, 0, 0, 0], rtol=float(ulps(128, 1.0))
+        missing[1], [0, 2 * 203.2, 0, 0, 0, 0], rtol=float(ulps(128, 1.0))
     )
     assert is_unknown(words[1, 1, 25, 15])
     rotated = mapped(obs, masks[::-1], exposures).charge.status
@@ -313,7 +313,7 @@ def test_coupled_window():
     obs = eqx.tree_at(lambda o: o.detectors["array"], obs, chip)
     image, collected = expected({"a": system()}, obs, visit())
     charge = collected.charge
-    assert charge.data.shape == (5, 5, 5) and image.data.shape == (3, 3)
+    assert charge.data.shape == (6, 5, 5) and image.data.shape == (3, 3)
     total = 0.08065008 + 0.2016252 + 0.26
     np.testing.assert_allclose(charge.data[1], 0.2016252, rtol=float(ulps(128, 1.0)))
     np.testing.assert_allclose(image.data, total + 7, rtol=float(ulps(128, 1.0)))
@@ -933,7 +933,7 @@ def test_a_spectrograph_is_refused_where_it_would_mislead():
     optic = Relay(Support(0.03, "uniform exterior test density"), cutoff=8.0)
     obs = dispersed(optic)
     for away in (1e-3, 0.08):
-        with pytest.raises(ValueError, match="planet 0 of the scene is within"):
+        with pytest.raises(ValueError, match=r"planet\[0\] of the scene is within"):
             source_response(
                 sky, obs, visit(), offset_arcsec=seen.offset_arcsec[1] + away
             )

@@ -250,7 +250,7 @@ def test_an_image_is_the_sum_of_what_is_in_the_sky():
 def test_the_wings_of_a_star_hold_across_the_detector():
     """Fails if a star at one corner has the wavelengths of the star in the middle.
 
-    With those nodes the rings at the far corner are wrong by 7 percent of the light
+    With those nodes the rings at the far corner are wrong by 1 percent of the light
     there. From a star outside of the frame the pixels say that their rings are not
     smeared, and stay usable.
     """

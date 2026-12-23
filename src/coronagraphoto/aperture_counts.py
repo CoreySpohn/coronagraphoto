@@ -125,7 +125,7 @@ class Counts(eqx.Module):
     one exposure, in what the detector records: electrons, or frames that count.
 
     Attributes:
-        background: All but the planet of interest, shape (2, 6), by ``BACKGROUND``.
+        background: All but the planet of interest, shape (2, 7), by ``BACKGROUND``.
         response: For one photon/s/m^2/nm from the planet at each node, shape (2, Q).
         read: What the reads add, shape (2,).
         reference: Variance of the sum on a reference at its own charge, reads
@@ -220,7 +220,7 @@ class Background(eqx.Module):
     A leading axis of 2 is what a pixel adds to a weighted sum's mean and variance.
 
     Attributes:
-        parts: The background by ``BACKGROUND``, shape (2, 6, y, x).
+        parts: The background by ``BACKGROUND``, shape (2, 7, y, x).
         slopes: One more electron in a pixel, shape (2, y, x), a tangent for counts.
         terms: What the reads add, shape (2, y, x).
         reference: Variance from a reference's charge, shape (2, y, x), as ``Counts``.
@@ -230,7 +230,7 @@ class Background(eqx.Module):
         offset_arcsec, flux: Place east and north of the star, and photons/s/m^2/nm at
             the nodes, of the planet of interest, or None without one.
         moved_arcsec: How far that planet moves in the exposure.
-        light: Electrons in the pixels by ``BACKGROUND``, shape (6, y, x).
+        light: Electrons in the pixels by ``BACKGROUND``, shape (7, y, x).
         local_sky: Photons/s/m^2/nm/sr of the local sky at the nodes, shape (Q,).
         round_dust: Whether the dust is known to look the same at every roll.
         roll_error_deg: ``Telescope.roll_error_deg``, which ``pointing`` holds.
