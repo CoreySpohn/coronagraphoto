@@ -1027,7 +1027,7 @@ def test_one_image_serves_other_dates_and_rolls(kind):
 
 def test_a_survey_maps_the_dates_of_one_image():
     """Fails if a date needs a program of its own, or if mapping changes a number."""
-    sky = scene(valid=jnp.zeros(2, bool))
+    sky = scene(valid=jnp.zeros(2, bool), falling=True)  # one image needs round dust
     ready = ready_for(sky=sky)
     around = collect_background(ready)
     table = reduce_to_apertures(ready, CIRCLE, lattice())
