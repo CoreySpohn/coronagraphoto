@@ -51,7 +51,8 @@ observatory = Observatory(
             Hardware(pixel_scale_arcsec=0.031, shape=(128, 128), read_noise_e_rms=12.0)
         ),
         "long wave": IntegratingDetector(
-            Hardware(pixel_scale_arcsec=0.063, shape=(64, 64), read_noise_e_rms=10.0)
+            Hardware(pixel_scale_arcsec=0.063, shape=(64, 64), read_noise_e_rms=10.0),
+            oversample=2,  # a pixel is wider than half of lambda/D in F335M
         ),
     },
     instruments={
