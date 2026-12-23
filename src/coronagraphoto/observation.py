@@ -370,10 +370,10 @@ def collect(
         counts, center = electrons(sky.flux), places[0][0]
         behind = jnp.asarray(few.nodes_nm), counts.T
         if far is not ready:
-            rule, passed = far.instrument.rule, far.instrument.response
+            rule = far.instrument.rule
+            passed = far.instrument.response(ready.telescope, detector)
             light = sources(scene, far.passband, start, stop, observer).flux
-            light = electrons(light, rule, passed(ready.telescope, detector))
-            behind = jnp.asarray(rule.nodes_nm), light.T
+            behind = jnp.asarray(rule.nodes_nm), electrons(light, rule, passed).T
         spread, even = {}, None
         if scene.disk is not None:
             spread["disk"] = lattice_flux
