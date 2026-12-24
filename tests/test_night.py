@@ -7,9 +7,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.files import difference, load, save
 from hwoutils.testbudget.compiles import cache_hit_count, compile_count
 from optixstuff.grids import PixelGrid
 from optixstuff.light import Wavefront
+from optixstuff.star_field import StarField
 from physicaloptix.core import Field, PlaneKind
 from physicaloptix.elements import ModeBasis
 from physicaloptix.live import LiveOptics
@@ -95,7 +97,7 @@ def test_what_a_frame_alone_refuses():
 @vv.case("night", "code-verification")
 @pytest.mark.medium(reason="a live optic of two Lyot planes, four places in a pixel")
 @pytest.mark.parametrize("basis", [None, ((0.0, -0.045), (0.05, 0.02))])
-def test_the_square_of_the_stars_field_is_its_charge(basis):
+def test_the_square_of_the_stars_field_is_its_charge(basis, tmp_path):
     """Fails if the field that a loop believes in is not the light of the camera.
 
     On pixels that are square, and on some turned by a right angle with a shear, where
@@ -124,6 +126,9 @@ def test_the_square_of_the_stars_field_is_its_charge(basis):
 
     light = ready.plan.live_time_s * jnp.sum(abs(field) ** 2, axis=0)
     np.testing.assert_allclose(light, charge, rtol=0, atol=2e-3 * charge.max())
+    star = StarField.linearize(star_field(ready, ("tip",)), ("tip",), [45.0])
+    save(tmp_path / "star.fit", star)
+    assert difference(star, load(tmp_path / "star.fit")) is None
 
 
 def test_a_star_that_is_one_line_has_no_field():
