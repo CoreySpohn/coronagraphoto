@@ -25,9 +25,10 @@ from skyscapes.scene import FlatStar, Planet, Scene
 
 from coronagraphoto.exposure import Exposure, Frame, prepare
 from coronagraphoto.frames import _keys_of, simulate
+from coronagraphoto.leftover import Leftover
 from coronagraphoto.observation import collect, read
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
-from coronagraphoto.visit import Shared, StarImage, law, settled
+from coronagraphoto.visit import Shared, law, settled
 
 pytestmark = pytest.mark.float64_only(reason="log densities of thousands of electrons")
 BAND = Band(3300.0, 3310.0)
@@ -263,7 +264,7 @@ def dense(observatory, exposures, image):
             )
         else:
             noise.append(np.diag(np.asarray(exposure.noise.variance).ravel()))
-        sd = float(image.sd) if exposure.identity in image.exposures else 0.0
+        sd = float(image.floor) if exposure.identity in image.exposures else 0.0
         light.append(float(star) * sd * coupling)
     covariance = rows @ unknown @ rows.T
     for e, one in enumerate(noise):
@@ -294,7 +295,7 @@ def test_the_law_is_a_dense_normal_law(pixels):
     """
     coupled = pixels != "alone"
     observatory = telescope(MODES, n=4 if coupled else 5, coupled=coupled)
-    image, four = StarImage(("one", "two", "three"), 3e-9), FOUR
+    image, four = Leftover(("one", "two", "three"), floor=3e-9, common=1), FOUR
     if pixels == "coupled, read apart":
         own = ReadApart(30.0 + 5 * jnp.arange(16.0).reshape(4, 4))
         four = [replace(exposure, noise=own) for exposure in FOUR]
@@ -351,7 +352,7 @@ def test_parts_give_what_the_whole_gives():
     moved = replace(start, belief=truth)
     drawn, _ = law(SKY, observatory, FOUR, moved).sample(jax.random.key(0))
     drawn = {frame.exposure: frame for frame in drawn}
-    image = StarImage(("one", "two", "three"), 3e-9)
+    image = Leftover(("one", "two", "three"), floor=3e-9, common=1)
 
     def score(cuts, image=None, about=None):
         total, state, means = 0.0, start, []
@@ -397,7 +398,7 @@ def test_scores_of_the_law_follow_its_information():
     """
     exposures, observatory = FOUR[:2], telescope(n=3)
     start = np.array([1.0, 20.0, 2.0, 3000.0])
-    image = StarImage(("one", "two"), 3e-9)
+    image = Leftover(("one", "two"), floor=3e-9, common=1)
 
     def build(theta):
         planet, static, sigma, tau = theta
@@ -429,7 +430,9 @@ def test_scores_of_the_law_follow_its_information():
         pixels = build(scale * start).pixels
         root = pixels.belief.root[np.array(pixels.reads)]
         shared = jnp.einsum("eyxk,ekr->eyxr", pixels.response, root).reshape(18, -1)
-        light = (pixels.image[:, None] * jnp.eye(9).reshape(9, 3, 3)).reshape(18, 9)
+        light = (pixels.image.size[:, None] * jnp.eye(9).reshape(9, 3, 3)).reshape(
+            18, 9
+        )
         noise = jnp.diag(pixels.noise.variance.ravel())
         covariance = noise + shared @ shared.T + light @ light.T
         return (pixels.center.ravel(), covariance), covariance

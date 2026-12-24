@@ -19,8 +19,9 @@ from priorities import Gaussian, GridNoise
 import coronagraphoto.visit as visit_module
 from coronagraphoto.exposure import Frame, check_exposures, prepare
 from coronagraphoto.frames import _collect_in_windows, simulate
+from coronagraphoto.leftover import Leftover
 from coronagraphoto.observation import collect, read
-from coronagraphoto.visit import Shared, StarImage, law, settled
+from coronagraphoto.visit import Shared, law, settled
 from tests.test_visit import (
     FOUR,
     MODES,
@@ -185,7 +186,12 @@ def test_a_star_image_is_in_the_units_of_the_record():
     observatory = telescope(n=3, readout=RampReadout(4))
     chip = observatory.detectors["array"]
     exposures = (FOUR[0], visit("two", 1100.0, 110, seconds=300.0))
-    joint = law(SKY, observatory, exposures, image=StarImage(("one", "two"), 4e-8))
+    joint = law(
+        SKY,
+        observatory,
+        exposures,
+        image=Leftover(("one", "two"), floor=4e-8, common=1),
+    )
     for i, exposure in enumerate(exposures):
         ready = prepare(SKY, observatory, exposure)
         light = collect(ready).starlight_e * 4e-8
@@ -194,7 +200,7 @@ def test_a_star_image_is_in_the_units_of_the_record():
             empty, ready.plan
         )
         np.testing.assert_allclose(adds, 0.75 * light, rtol=1e-9)
-        np.testing.assert_allclose(joint.pixels.image[i], adds, rtol=1e-9)
+        np.testing.assert_allclose(joint.pixels.image.size[i], adds, rtol=1e-9)
 
 
 @vv.case("joint-likelihood", "code-verification")
@@ -215,7 +221,8 @@ def test_a_turning_exposure_is_the_sum_of_its_windows():
         return prepare(sky, observatory, replace(exposure, pointing=turning))
 
     whole = ready_for(0.0, 1000.0, 70.0, 110.0)
-    got, _ = _collect_in_windows((whole, nm, pattern), MODES[1:], 1)
+    charge, _, star, starlight_e = _collect_in_windows((whole, nm), MODES[1:], 1)
+    got = charge + starlight_e * pattern
     parts = [
         collect(ready, Wavefront(MODES[1:], one))
         for ready, one in (
@@ -226,6 +233,7 @@ def test_a_turning_exposure_is_the_sum_of_its_windows():
     assert all(one.missing_e[1] == 0 for one in parts)
     want = sum(one.total().data + one.starlight_e * pattern for one in parts)
     np.testing.assert_allclose(got, want, rtol=1e-9)
+    np.testing.assert_allclose(star, sum(one.charge.data[0] for one in parts))
 
 
 @vv.case("joint-likelihood", "code-verification")
@@ -437,7 +445,7 @@ def test_quoted_errors_are_the_scatter_of_real_frames():
     def read_flux(observatory, chosen, sd):
         """The weights of the best estimate of the flux, its error and the law."""
         some = [exposures[i] for i in chosen]
-        image = StarImage([e.identity for e in some], sd)
+        image = Leftover([e.identity for e in some], floor=sd, common=1)
 
         def build(flux):
             one = eqx.tree_at(
@@ -456,7 +464,7 @@ def test_quoted_errors_are_the_scatter_of_real_frames():
     @eqx.filter_jit
     def misses(observatory, sd, weights, mean, keys):
         def one(key):
-            image = StarImage([e.identity for e in exposures], sd)
+            image = Leftover([e.identity for e in exposures], floor=sd, common=1)
             frames = simulate(SKY, observatory, exposures, key, image=image, windows=4)
             data = jnp.stack([frame.data for frame in frames])
             return jnp.einsum("ceyx,eyx->c", weights, data - mean)
@@ -474,7 +482,7 @@ def test_quoted_errors_are_the_scatter_of_real_frames():
     np.testing.assert_allclose(drawn.mean(axis=0) / quoted, 0, atol=4 / 1000**0.5)
 
     one, planet = found["one"][2:]
-    by_hand = [jnp.sum(planet**2 / (one.noise.variance + one.image**2)) ** -0.5]
+    by_hand = [jnp.sum(planet**2 / (one.noise.variance + one.image.size**2)) ** -0.5]
     two, planet = found["two"][2:]
     apart = planet[0] - planet[1]
     by_hand.append(jnp.sum(apart**2 / two.noise.variance.sum(axis=0)) ** -0.5)

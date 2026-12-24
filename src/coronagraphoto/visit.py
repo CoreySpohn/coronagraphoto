@@ -12,8 +12,9 @@ model that are only known to some width, and starlight that the optics do not pr
   wavefront and a drift adds starlight on average.
 - ``t`` are the :class:`Shared` values and ``w`` the mean wavefront of each window.
   ``G`` and ``J`` are derivatives of the camera.
-- ``i`` is a :class:`StarImage`, one unknown per pixel, ``s`` the starlight, and ``K``
-  couples neighboring pixels.
+- ``i`` is the unknown pattern of a :class:`~coronagraphoto.leftover.Leftover`, one
+  value per pixel, ``s`` how large it is in the exposure, and ``K`` couples neighboring
+  pixels.
 
 **Where it fails.** The record is a straight line in the unknowns, and light is not. For
 a drift ``d`` of a mode the line misses ``c * (d**2 - var(d))``, with the leak ``c`` of
@@ -37,7 +38,7 @@ hundred times the noise of a pixel, and the same two numbers say so.
 
 **Several cameras and several stars.** Exposures of any instruments may be scored in
 one call. Those on one detector follow each other, and those on two may run at the same
-time: one drift runs through all. Each detector, and each star image, has its own pixels
+time: one drift runs through all. Each detector, and each leftover, has its own pixels
 and its own unknown per pixel. Such a group shares nothing with the others but the
 values and the drift, so ``pixels`` of the law is then a ``priorities.GroupedLaw``.
 
@@ -95,7 +96,8 @@ from coronagraphoto.exposure import (
     prepare,
     prepare_all,
 )
-from coronagraphoto.observation import collect, read
+from coronagraphoto.leftover import Leftover, LeftoverLight, light_of
+from coronagraphoto.observation import COMPONENTS, collect, detector_places, read
 from coronagraphoto.observatory import Observatory
 
 __all__ = [
@@ -104,7 +106,6 @@ __all__ = [
     "FrameLaw",
     "FrameScore",
     "Shared",
-    "StarImage",
     "State",
     "law",
     "settled",
@@ -139,69 +140,6 @@ class Shared(eqx.Module):
 
     name: str = eqx.field(static=True)
     where: Callable[[Mapping[str, Scene], Observatory], Array] = eqx.field(static=True)
-    sd: Array = eqx.field(converter=as_float_leaf)
-
-
-class StarImage(eqx.Module):
-    """Starlight that the optics do not predict, one unknown per pixel.
-
-    It has one pattern on the detector in all the exposures named here, and follows the
-    starlight of each. They may turn the telescope or point at a reference star. They
-    have to use one instrument, and are scored in one call, which integrates the image
-    out. After a change that makes new speckles, or for another star, name the
-    exposures in another image. No exposure is in two.
-
-    **Two cameras that see the same speckles** get independent images, since the law
-    does not know that link, and one pattern then counts as two. With a single roll,
-    and both cameras limited by speckles in one band, the quoted error of a planet is
-    0.7 of the real one. With a spectrograph it is lower, because each of its channels
-    counts as one more pattern. So score such a pair together only where rolls or a
-    reference star take the pattern out of each camera by itself.
-
-    **One pattern** needs one place of the star on the mask, and one color. Speckles
-    grow with the wavelength and fade with its square. If the mean wavelengths of two
-    stars in the band differ by 3 percent, a speckle of theirs differs by 6 percent in
-    light and at 5 lambda/D by 0.15 lambda/D in place, and nothing here covers that.
-
-    **It is light and not field.** A static wavefront error that the optics do not hold
-    also interferes with the drift, and the law does not know that part.
-
-    **It stands for errors of many shapes**, more than there are pixels under a planet.
-    An error of a few shapes moves the whole pattern together, and this image takes its
-    pixels as independent. For 5 nm in each of three modes real errors of a planet were
-    2.5 times the quoted ones with rolls 40 degrees apart, and 2.9 times with 10 degrees
-    (200 visits each). **No mark says so**: 7 percent of these visits had one. State
-    such an error by its shapes, as modes of ``Telescope.drift`` with ``tau_s=jnp.inf``,
-    and give :func:`law` ``squares=True``. The ratio was then 0.96 and 0.92. A
-    :class:`Shared` value of the optics gave 1.03 and 1.00. It is taken as a straight
-    line, so it is right only beside a larger error that is known: without one, at 10
-    nm, its ratio was 26, and that of the drift 1.12.
-
-    **A speckle is as wide as a planet**, and here each pixel has an unknown of its own.
-    So this image alone cannot say how much of a planet is a speckle: another roll or a
-    reference star has to. With many independent speckles, a planet that one roll sees
-    had real errors of 1.8 times the quoted ones on pixels of half a lambda/D, and 3.3
-    times on pixels half as wide. With a second roll that moves it by 0.5 lambda/D they
-    were 1.10 and 1.9 times, by 1 lambda/D 1.04 and 1.4. A score of one roll carries
-    ``MISFIT_LEFT_OUT``. :func:`~coronagraphoto.near.law_near` knows how wide a speckle
-    is.
-
-    **Its photons** are not in the noise at the charge of the model. Where the image is
-    brighter than the modeled light, give :func:`law` a ``noise_charge`` that holds the
-    light that was seen, or errors come out too small.
-
-    **It is light, so it lies on the** ``charge_grid`` **of the detector**, which has a
-    rim around the recorded pixels where charge leaks in from outside of a window. It
-    reaches the record through the coupling of the detector, also where the exposures
-    state a noise of their own that has none.
-
-    Attributes:
-        exposures: Identities of all exposures that share it.
-        sd: Standard deviation of the charge in a pixel per electron of starlight at the
-            pupil: a number, or a map on that grid.
-    """
-
-    exposures: tuple[str, ...] = eqx.field(static=True, converter=tuple)
     sd: Array = eqx.field(converter=as_float_leaf)
 
 
@@ -356,7 +294,8 @@ class FrameScore(eqx.Module):
         log_prob: Log density of the frames, as ``priorities.Scored`` has it.
         status: Why the score is refused, as there. ``MISFIT_LEFT_OUT`` if ``misfit`` is
             above :data:`MISFIT_LIMIT`, a ``shift`` beyond :data:`SHIFT_LIMIT`, or if
-            one roll alone sees a :class:`StarImage`. :attr:`reason` says which.
+            one roll alone sees leftover light without a grain. :attr:`reason` says
+            which.
         belief: The unknowns after the frames. The mean of a mode in a window is called
             ``"identity:mode"``.
         error: As in ``priorities.Scored``.
@@ -374,9 +313,9 @@ class FrameScore(eqx.Module):
         left_out: What the line leaves out: the mean record at the drift that was found,
             averaged over what is not known of it, less the line there. Zero where there
             is no data. As ``FrameLaw.pixels`` takes data.
-        one_view: Whether one roll alone sees a star image. That an unknown error has
-            only a few shapes spoils an error as much, with any rolls, and nothing here
-            sees it: see :class:`StarImage`.
+        one_view: Whether one roll alone sees leftover light without a grain. That an
+            unknown error has only a few shapes spoils an error as much, with any rolls,
+            and nothing here sees it: see :class:`~coronagraphoto.leftover.Leftover`.
         squares: Whether the law held the squares of the drift.
     """
 
@@ -426,10 +365,11 @@ class FrameScore(eqx.Module):
             )
         if self.one_view:
             why.append(
-                "one roll alone sees a star image, which cannot tell a planet from a "
-                "speckle as wide as it. Add another roll or a reference star, or take "
-                "near.law_near. An error of a few known shapes is no star image: make "
-                "them modes of the drift with tau_s=inf, in a law with squares=True"
+                "one roll alone sees leftover light, which cannot tell a planet from a "
+                "speckle as wide as it. Add another roll or a reference star, or say "
+                "how near pixels go together with a grain or with near.law_near. An "
+                "error of a few known shapes is no leftover: make them modes of the "
+                "drift with tau_s=inf, in a law with squares=True"
             )
         return ". And ".join(why) or "nothing says that the quoted errors do not hold"
 
@@ -458,16 +398,17 @@ class FrameLaw(eqx.Module):
             detectors differ in shape.
         exposures: Identities of the exposures.
         groups: For each group of pixels, the places of its exposures in the call. A
-            group is one detector and one star image.
+            group is one detector and one leftover.
         names: The unknowns of ``pixels`` with the identity of the exposure in place of
             ``i``, as they are called in a belief that leaves this law.
         before: The state that came in.
         after: The state at the end if nothing is learned from the records: the clock
             and the slews have gone on.
-        turned: How far a place on the detector moves between two exposures of one star
-            image, over its distance from the star. It is that of the two farthest
-            rolls, and the least of all images. Infinite without a star image, and where
-            a reference star shows the pattern without the target.
+        turned: How far a place on the detector moves between two exposures of one
+            leftover, over its distance from the star. It is that of the two farthest
+            rolls, and the least of all. Infinite without a leftover, where it has a
+            grain, and where a reference star shows the pattern without the target.
+        leftover: For each group what its leftover is made of, or None.
         camera: What draws the exposures again at another drift.
     """
 
@@ -479,6 +420,7 @@ class FrameLaw(eqx.Module):
     before: State
     after: State
     turned: Array = eqx.field(converter=as_float_leaf)
+    leftover: tuple[LeftoverLight | None, ...]
     camera: "_Camera"
 
     def _state(self, belief: Gaussian) -> State:
@@ -519,6 +461,39 @@ class FrameLaw(eqx.Module):
         }
         return [images[i] for i in range(len(self.exposures))]
 
+    def ordered(self, frames: Iterable[Frame]):
+        """Return the data and status words of some frames as ``pixels`` takes them.
+
+        Args:
+            frames: One record of every exposure, in any order.
+        """
+        ordered = _in_order(frames, self.exposures)
+        return tuple(
+            self.arrange([getattr(frame, field) for frame in ordered])
+            for field in ("data", "status")
+        )
+
+    def near(self, places: Iterable[tuple[float, float, float]]):
+        """Say which recorded pixels lie near some places on the sky.
+
+        Args:
+            places: ``(east, north, radius)`` from the star of each exposure, in arcsec.
+
+        Returns:
+            Booleans, arranged as the data.
+        """
+        masks = []
+        for case in self.camera.cases:
+            ready = case.ready(case.here())
+            x, y = ready.detector.grid.coordinates()
+            mask = jnp.zeros(x.shape, bool)
+            for east, north, radius in places:
+                for at in detector_places(ready, jnp.array([east, north])):
+                    far = jnp.hypot(x - at[0], y - at[1])
+                    mask = mask | (far <= ready.magnified(radius))
+            masks.append(mask)
+        return self.arrange(masks)
+
     def sample(self, key: Array) -> tuple[tuple[Frame, ...], State]:
         """Draw one record of every exposure, from the law and not from the camera.
 
@@ -556,11 +531,7 @@ class FrameLaw(eqx.Module):
         Returns:
             The score, and the state after these data.
         """
-        ordered = _in_order(frames, self.exposures)
-        data, status = (
-            self.arrange([getattr(frame, field) for frame in ordered])
-            for field in ("data", "status")
-        )
+        data, status = self.ordered(frames)
         scored = _score(self.pixels, data, status)
         refused = is_unknown(scored.status)
 
@@ -685,9 +656,11 @@ def _judge(pixels, scored, data, status, again, point, gain) -> tuple:
         light = jnp.where(known[k], variance - each.noise.after, 0.0)
         noise = jnp.maximum(light + each_e * more, 0.0) - light + variance
         share = jnp.where(known[k], noise / variance, 0.0)
-        count += jnp.sum(share)
+        # Patterns of unknown size take some of the values with them.
+        kept = scored.counts[k] / jnp.maximum(jnp.sum(known[k]), 1)
+        count += kept * jnp.sum(share)
         # A photon count has a fourth moment above that of a normal law.
-        spread += jnp.sum(2 * share**2 + each_e**2 * light / variance**2)
+        spread += kept * jnp.sum(2 * share**2 + each_e**2 * light / variance**2)
         along = jnp.einsum("eyxk,eyx->ek", response, own[..., 1])
         moved = moved.at[reads].add(along)
     some = spread > 0
@@ -956,7 +929,8 @@ def _expand(case: _Case, width: int, slopes: bool, squares: bool, options: dict)
         even = jnp.ones(charge.data.shape)
         each = ready.detector.push_forward(even, charge.data, ready.plan)
         gain = jnp.max(each)
-        rest = record.status, charge.data, light.starlight_e * gain, gain
+        starlight = light.charge.data[COMPONENTS.index("star")] * gain
+        rest = record.status, charge.data, starlight, light.starlight_e * gain, gain
         return record.data, rest
 
     def line(function, point):
@@ -1120,7 +1094,7 @@ def law(
     exposures: Iterable[Exposure],
     state: State | None = None,
     *,
-    image: StarImage | Iterable[StarImage] | None = None,
+    image: Leftover | Iterable[Leftover] | None = None,
     about: Gaussian | None = None,
     noise_charge: ArrayLike | tuple[ArrayLike, ...] | None = None,
     nodes: int | None = None,
@@ -1165,7 +1139,8 @@ def law(
             traced have to come in order, without any overlap.
         state: The state in which they find the observatory, or None for one that has
             settled and has no shared values. It has to come from the same drift.
-        image: Star image that some of the exposures share, or several, or None.
+        image: Starlight that the optics do not predict and that some of the exposures
+            share, or several such, or None.
         about: Belief about the mean of each drifting state in each window,
             ``"identity:state"`` in nm, from a score of these exposures or of more, or
             None.
@@ -1315,23 +1290,24 @@ def law(
         raise ValueError(f"noise_charge needs one image for each of {list(names)}")
 
     groups = _groups_of(names, detectors, images)
-    laws, gains = [], []
+    laws, gains, lights = [], [], []
     for places, one in groups:
         line = lines[detectors[places[0]]]
         if len(places) < len(line[0]):  # the detector has other groups too
             at = np.array([row[i] for i in places])
             line = jax.tree.map(lambda x, at=at: x[at], line)
-        mean, response, words, charge, starlight, gain = line
+        mean, response, words, _, starlight, starlight_e, gain = line
         gains.append(gain)
         noise = _join_noise([prepared[i] for i in places], [held[i] for i in places])
         # Starlight that changes between exposures and is smooth in space belongs here,
         # as a term of the noise before the coupling. Its mean is in the mean already.
-        unknown = None
+        light = None
         if one is not None:
             noise = prepared[places[0]].detector.on_charge(noise)
-            sees = jnp.array([names[i] in one.exposures for i in places])
-            size = jnp.where(sees, starlight, 0.0)[:, None, None]
-            unknown = jnp.broadcast_to(size * one.sd, charge.shape)
+            some = [exposures[i] for i in places], [prepared[i] for i in places]
+            light = light_of(one, *some, starlight, starlight_e)
+        lights.append(light)
+        unknown = None if light is None else light.patterns()
         mine = [reads[i] for i in places]
         laws.append(SetLaw(mean, words, noise, unknown, response, belief, mine))
     pixels = laws[0] if len(laws) == 1 else GroupedLaw(laws, belief)
@@ -1346,6 +1322,7 @@ def law(
         before,
         after,
         _least_turn(images, exposures, prepared),
+        tuple(lights),
         _Camera(
             tuple(cases),
             tuple(detectors),
@@ -1361,6 +1338,8 @@ def _least_turn(images, exposures, prepared) -> Array:
     """Return ``FrameLaw.turned`` of a call."""
     least = jnp.inf
     for one in images:
+        if one.grain is not None:
+            continue
         mine = [i for i, e in enumerate(exposures) if e.identity in one.exposures]
         if len({exposures[i].target for i in mine}) > 1:
             continue
@@ -1370,24 +1349,24 @@ def _least_turn(images, exposures, prepared) -> Array:
     return least
 
 
-def _images_of(image, exposures) -> tuple[StarImage, ...]:
-    """Return the star images of a call, and refuse those that cannot be of it."""
-    images = (image,) if isinstance(image, StarImage) else tuple(image or ())
+def _images_of(image, exposures) -> tuple[Leftover, ...]:
+    """Return the leftovers of a call, and refuse those that cannot be of it."""
+    images = (image,) if isinstance(image, Leftover) else tuple(image or ())
     instrument = {e.identity: e.instrument for e in exposures}
     shared = [name for one in images for name in one.exposures]
     if len(shared) != len(set(shared)):
-        raise ValueError(f"an exposure can be in one star image only, got {shared}")
+        raise ValueError(f"an exposure can be in one leftover only, got {shared}")
     missing = [name for name in shared if name not in instrument]
     if missing:
         raise ValueError(
-            f"{missing} share the star image, and are not in this call: all exposures "
-            "of an image have to be scored together"
+            f"{missing} share leftover light, and are not in this call: all exposures "
+            "that share it have to be scored together"
         )
     for one in images:
         used = sorted({instrument[name] for name in one.exposures})
         if len(used) > 1:
             raise ValueError(
-                f"one star image has one pattern of one color, and is named by the "
+                f"leftover light has one pattern of one color, and is named by the "
                 f"instruments {used}"
             )
     return images
@@ -1412,8 +1391,8 @@ def _on_each_detector(function, items, detectors, *args) -> tuple[dict, list[int
 def _groups_of(names, detectors, images) -> list[tuple[tuple[int, ...], object]]:
     """Sort exposures into sets that share one unknown per pixel.
 
-    A set is the places of its exposures and its star image. Exposures of a detector
-    that share no image go with its first set, since to them it makes no difference.
+    A set is the places of its exposures and its leftover. Exposures of a detector that
+    share none go with its first set, since to them it makes no difference.
     """
     of = {name: image for image in images for name in image.exposures}
     seen = {}

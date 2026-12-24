@@ -20,9 +20,10 @@ from scipy.stats import multivariate_normal
 import coronagraphoto.frames as frames_module
 from coronagraphoto.exposure import Frame, prepare
 from coronagraphoto.frames import simulate
+from coronagraphoto.leftover import Leftover
 from coronagraphoto.observation import collect, read
 from coronagraphoto.observatory import Instrument
-from coronagraphoto.visit import StarImage, law, settled
+from coronagraphoto.visit import law, settled
 from tests.test_visit import (
     BAND,
     KICK,
@@ -83,9 +84,9 @@ EXPOSURES = (
     visit("r2", 3800.0, 0, "reference"),
 )
 IMAGES = (
-    StarImage(("a1", "a2"), 3e-9),
-    StarImage(("r1", "r2"), 2e-9),
-    StarImage(("b1", "b3"), 4e-9),
+    Leftover(("a1", "a2"), floor=3e-9, common=1),
+    Leftover(("r1", "r2"), floor=2e-9, common=1),
+    Leftover(("b1", "b3"), floor=4e-9, common=1),
 )
 
 
@@ -201,7 +202,8 @@ def dense(observatory, exposures, images):
         seen = [i for i, e in enumerate(exposures) if e.identity in image.exposures]
         column = np.zeros((starts[-1], sizes[seen[0]]))
         for i in seen:
-            column[starts[i] : starts[i + 1]] = light[i] * image.sd * np.eye(sizes[i])
+            size = light[i] * image.floor
+            column[starts[i] : starts[i + 1]] = size * np.eye(sizes[i])
         covariance += column @ column.T
     state = np.array([*values, *(part[0][0] for part in parts)])
     kept = slice(0, 4 + modes)
@@ -319,7 +321,10 @@ def test_order_does_not_matter_and_parts_give_the_whole():
         replace(ahead[2], identity="a3"),
         replace(ahead[3], identity="b4"),
     )
-    images = StarImage(("a1",), 3e-9), StarImage(("a3",), 3e-9)
+    images = (
+        Leftover(("a1",), floor=3e-9, common=1),
+        Leftover(("a3",), floor=3e-9, common=1),
+    )
     whole = law(SKY, observatory, ahead, start, image=images)
     frames, _ = whole.sample(jax.random.key(1))
     score, end = whole.given(frames)
@@ -401,14 +406,21 @@ def test_calls_of_two_cameras_that_make_no_sense_are_refused():
     other = Gaussian(("astigmatism",), [2.5], [[0.7]])
     differ = replace(a, slew_kick_nm=KICK), replace(together, slew_kick_nm=other)
     refused("two different kicks", differ)
-    refused("one pattern", (a, together), image=StarImage(("a", "c"), 1e-9))
-    twice = StarImage(("a",), 1e-9), StarImage(("a",), 2e-9)
-    refused("one star image only", (a, together), image=twice)
-    refused("scored together", (a,), image=StarImage(("a", "gone"), 1e-9))
+    refused(
+        "one pattern", (a, together), image=Leftover(("a", "c"), floor=1e-9, common=1)
+    )
+    twice = (
+        Leftover(("a",), floor=1e-9, common=1),
+        Leftover(("a",), floor=2e-9, common=1),
+    )
+    refused("one leftover only", (a, together), image=twice)
+    refused(
+        "scored together", (a,), image=Leftover(("a", "gone"), floor=1e-9, common=1)
+    )
     refused("noise_charge", (a, together), noise_charge=(jnp.zeros((4, 4)),))
     refused("not longer than the rounding", (replace(a, start_rounded_to_s=1000.0),))
     with pytest.raises(ValueError, match="one pattern"):
-        image = StarImage(("a", "c"), 1e-9)
+        image = Leftover(("a", "c"), floor=1e-9, common=1)
         simulate(SKY, observatory, (a, together), jax.random.key(0), image=image)
 
     @eqx.filter_jit
@@ -484,7 +496,10 @@ def test_each_star_image_is_drawn_once():
             (("a1", "a"), ("r1", "reference"), ("a2", "a"), ("r2", "reference"))
         )
     )
-    images = StarImage(("a1", "a2"), 3e-6), StarImage(("r1", "r2"), 3e-6)
+    images = (
+        Leftover(("a1", "a2"), floor=3e-6, common=1),
+        Leftover(("r1", "r2"), floor=3e-6, common=1),
+    )
 
     def draw(key):
         frames = simulate(SKY, observatory, exposures, key, image=images, windows=1)
@@ -540,7 +555,10 @@ def test_noise_belongs_to_an_exposure_and_not_to_a_place_in_a_list():
     """
     observatory = two_cameras(sigma_nm=0.0)
     pair = visit("a", 0.0, 70, slew_kick_nm=KICK), red("b", 0.0, 70, slew_kick_nm=KICK)
-    images = StarImage(("a",), 3e-6), StarImage(("b",), 3e-6)
+    images = (
+        Leftover(("a",), floor=3e-6, common=1),
+        Leftover(("b",), floor=3e-6, common=1),
+    )
     key = jax.random.key(3)
 
     def draw(exposures, image, observatory=observatory):

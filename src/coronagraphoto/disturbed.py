@@ -21,7 +21,13 @@ from priorities import Process
 from skyscapes.scene import Scene
 
 from coronagraphoto.exposure import Exposure, Frame, _detectors_of, prepare_all
-from coronagraphoto.frames import _draw_each, _in_windows, _named_key, _split_history
+from coronagraphoto.frames import (
+    _in_windows,
+    _named_key,
+    _read_each,
+    _seen_by_each,
+    _split_history,
+)
 from coronagraphoto.observation import _both, collect
 from coronagraphoto.observatory import Observatory
 from coronagraphoto.visit import _drift_of
@@ -72,8 +78,8 @@ def simulate_disturbed(
     plain = [replace(one, noise=None) for one in ready]
     items = list(zip(plain, moved_nm, errors, strict=True))
     detectors = _detectors_of(observatory, exposures)
-    args = _collect_disturbed, items, detectors, drift.names
-    return _draw_each(read_key, exposures, ready, *args)
+    seen = _seen_by_each(_collect_disturbed, items, detectors, drift.names)
+    return _read_each(read_key, exposures, ready, seen)
 
 
 def _names_of(one) -> tuple[str, ...]:
