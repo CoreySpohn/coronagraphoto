@@ -12,17 +12,26 @@ from chargedup.counting import CountingDetector
 from chargedup.readout import RampReadout
 from hwoutils.epoch import Epoch
 from hwoutils.status import NONFINITE, REJECTED
-from optixstuff import FramePlan
+from optixstuff import FramePlan, Pointing
 from optixstuff.light import Wavefront
 from priorities import Gaussian, GridNoise
 
 import coronagraphoto.visit as visit_module
 from coronagraphoto.exposure import Frame, check_exposures, prepare
-from coronagraphoto.frames import simulate
+from coronagraphoto.frames import _collect_in_windows, simulate
 from coronagraphoto.leftover import Leftover
 from coronagraphoto.observation import collect, read
 from coronagraphoto.visit import Shared, law, settled
-from tests.test_visit import FOUR, MODES, SHARED, SKY, frames_of, telescope, visit
+from tests.test_visit import (
+    FOUR,
+    MODES,
+    SHARED,
+    SKY,
+    frames_of,
+    system,
+    telescope,
+    visit,
+)
 
 pytestmark = pytest.mark.float64_only(reason="log densities of thousands of electrons")
 
@@ -192,6 +201,39 @@ def test_a_star_image_is_in_the_units_of_the_record():
         )
         np.testing.assert_allclose(adds, 0.75 * light, rtol=1e-9)
         np.testing.assert_allclose(joint.pixels.image.size[i], adds, rtol=1e-9)
+
+
+@vv.case("joint-likelihood", "code-verification")
+@pytest.mark.medium(reason="three programs for an exposure that turns")
+def test_a_turning_exposure_is_the_sum_of_its_windows():
+    """Fails if each wavefront sees the roll of the whole exposure.
+
+    The exposure turns by 40 degrees while astigmatism grows, in two windows. Each has
+    half of the frames. The star image counts for the light of both.
+    """
+    observatory = telescope()
+    sky = {"a": system(contrast=0.1)}
+    nm, pattern = jnp.array([[0.0], [200.0]]), jnp.full((5, 5), 1e-3)
+
+    def ready_for(start_s, seconds, first_deg, last_deg):
+        exposure = visit("one", start_s, 0, seconds=seconds)
+        turning = Pointing(first_deg, roll_stop_deg=last_deg)
+        return prepare(sky, observatory, replace(exposure, pointing=turning))
+
+    whole = ready_for(0.0, 1000.0, 70.0, 110.0)
+    charge, _, star, starlight_e = _collect_in_windows((whole, nm), MODES[1:], 1)
+    got = charge + starlight_e * pattern
+    parts = [
+        collect(ready, Wavefront(MODES[1:], one))
+        for ready, one in (
+            (ready_for(0.0, 500.0, 70.0, 90.0), nm[0]),
+            (ready_for(500.0, 500.0, 90.0, 110.0), nm[1]),
+        )
+    ]
+    assert all(one.missing_e[1] == 0 for one in parts)
+    want = sum(one.total().data + one.starlight_e * pattern for one in parts)
+    np.testing.assert_allclose(got, want, rtol=1e-9)
+    np.testing.assert_allclose(star, sum(one.charge.data[0] for one in parts))
 
 
 @vv.case("joint-likelihood", "code-verification")

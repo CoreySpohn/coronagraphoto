@@ -21,6 +21,7 @@ import numpy as np
 from chargedup.integration import AbstractDetector
 from hwoutils.conversions import jy_to_photons_per_nm_per_m2
 from hwoutils.leaves import (
+    as_complex_leaf,
     as_float_leaf,
     as_leaf,
     holds_tracer,
@@ -476,7 +477,7 @@ def _require_covered(band, gain: Transmission) -> None:
     nm, passed = (np.asarray(x) for x in (gain.wavelength_nm, gain.transmission))
     if passed[0] != 0 or passed[-1] != 0:
         return
-    fine = np.union1d(np.linspace(nm[0], nm[-1], 2001), [band.low_nm, band.high_nm])
+    fine = np.union1d(nm, [band.low_nm, band.high_nm])
     value = np.interp(fine, nm, passed)
     middle = (fine[1:] + fine[:-1]) / 2
     area = np.diff(fine) * (value[1:] + value[:-1]) / 2
@@ -945,7 +946,10 @@ def _check_owners(parts, path) -> None:
 
 def _fit(what, old, value) -> Array:
     """Return a value of a setting in the kind and shape of the array it replaces."""
-    new = as_float_leaf(value) if is_param(old) else as_leaf(value)
+    convert = as_leaf
+    if is_param(old):
+        convert = as_complex_leaf if old.dtype.kind == "c" else as_float_leaf
+    new = convert(value)
     if new.dtype.kind != old.dtype.kind:
         raise TypeError(f"{what}: got {new.dtype} values for an array of {old.dtype}")
     try:

@@ -29,6 +29,7 @@ from hwoutils.status import (
     BLUR_LEFT_OUT,
     FLOOR_LEFT_OUT,
     HIDDEN,
+    NONFINITE,
     PIXEL_UNKNOWN,
     TOO_FAINT,
     as_status,
@@ -237,11 +238,14 @@ class Counts(eqx.Module):
 
         A visit longer than ``longest_visit_s`` adds ``HIDDEN`` to ``status`` where
         less than half of the light of the best place passes, and else ``TOO_FAINT``.
+        Where the flux or ``snr`` gives no time, it adds ``NONFINITE``.
         """
         time = self.visit_time_s(flux, snr)
         late = (time > longest_visit_s) | jnp.isinf(time)
         word = jnp.where(self.passed < 0.5, HIDDEN, TOO_FAINT)
-        return self.status | jnp.where(late, word, 0)
+        word = jnp.where(late, word, 0)
+        none = jnp.isnan(time) & ~is_unknown(self.status)
+        return self.status | jnp.where(none, NONFINITE, word)
 
 
 class Background(eqx.Module):

@@ -191,12 +191,27 @@ def _collect_in_windows(item, modes, time_bins):
     ready, past = _split_history(ready, len(wavefronts_nm))
 
     def in_window(window):
-        nm, known = window
+        i, nm, known = window
+        # Sky and roll move with the wavefront. The frames stay those of the exposure.
+        start, stop = i / count, (i + 1) / count
+        pointing, length_s = ready.pointing, ready.stop_s - ready.start_s
+        if pointing.roll_stop_deg is not None:
+            last_deg = pointing.at(stop).roll_deg
+            pointing = replace(pointing.at(start), roll_stop_deg=last_deg)
+        part = replace(
+            ready,
+            start_s=ready.start_s + start * length_s,
+            stop_s=ready.start_s + stop * length_s,
+            pointing=pointing,
+        )
         wavefront = _both(Wavefront(modes, nm) if modes else None, known)
-        light = collect(ready, wavefront, time_bins=time_bins)
+        light = collect(part, wavefront, time_bins=time_bins)
         charge, star = light.total(), light.charge.data[COMPONENTS.index("star")]
         return charge.data, charge.status, star, light.starlight_e
 
-    charge, words, star, starlight_e = jax.lax.map(in_window, (wavefronts_nm, past))
+    count = len(wavefronts_nm)
+    charge, words, star, starlight_e = jax.lax.map(
+        in_window, (jnp.arange(count), wavefronts_nm, past)
+    )
     words = jnp.bitwise_or.reduce(words, axis=0)
-    return charge.mean(axis=0), words, star.mean(axis=0), starlight_e[0]
+    return charge.mean(axis=0), words, star.mean(axis=0), starlight_e.mean(axis=0)

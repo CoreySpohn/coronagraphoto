@@ -190,7 +190,8 @@ class NearLaw(eqx.Module):
 
         Returns:
             From the first start to the last stop, in seconds. Infinite where no factor
-            up to ``longest`` is enough.
+            up to ``longest`` is enough. It tries 25 of them, so a width within about 2
+            percent of the best that any time gives may be missed.
         """
         stretches = np.geomspace(1 / float(jnp.min(self.n_frames)), longest, 25)
         enough = [bool(self.width(name, x) <= width) for x in stretches]
@@ -275,7 +276,9 @@ def _width(near: NearLaw, at: int, stretch) -> Array:
     priors = rows[:, others] @ near.belief.root[others]
     inside = jnp.eye(priors.shape[1]) + priors.T @ priors
     mixed = priors.T @ rows[:, at]
-    information = rows[:, at] @ rows[:, at] - mixed @ jnp.linalg.solve(inside, mixed)
+    fitted = jnp.linalg.solve(inside, mixed)
+    residual = rows[:, at] - priors @ fitted
+    information = residual @ residual + fitted @ fitted
     return information**-0.5
 
 
@@ -351,7 +354,8 @@ def _lay_patch(ready, kernel, place_arcsec, reach_lod) -> _Patch:
     # lambda/D it is right to 2e-4 of the peak.
     side = 1 / 12**0.5
     inside = np.array([(a, b) for b in (-side, side) for a in (-side, side)])
-    middle = np.stack([x[from_y, from_x], y[from_y, from_x]], axis=-1)
+    # Charge may come from pixels beside a window.
+    middle = np.stack(grid.pixel_to_unit(from_x, from_y), axis=-1)
     places = middle + (inside @ np.asarray(grid.basis).T)[:, None]
     clock = float(ready[0].instrument.optics.clock_rad)
     lattices, read = _lay_lattices(places, np.unique(centers, axis=0), bluest, clock)
@@ -576,10 +580,10 @@ def _view_stars(exposures, ready, patches, drift):
         place, diameter = one.magnified(place), one.magnified(diameter)
         # Another roll may round the place of a star on the axis in another way.
         width = lambda_d_to_arcsec(1.0, nodes_nm[0], optics.diameter_m)
-        place = jnp.round(place / width, 9) * width + 0.0
+        rounded = jnp.round(place / width, 9) * width + 0.0
         # Errors on the pupil are carried from the middle of the star alone.
         diameter = None if unknown else diameter
-        numbers = _tell_apart((place, diameter, flux, one.command))
+        numbers = _tell_apart((rounded, diameter, flux, one.command))
         numbers = i if numbers is None else numbers
         key = exposure.instrument, exposure.settings, numbers
         if key not in keys:
@@ -588,8 +592,8 @@ def _view_stars(exposures, ready, patches, drift):
             electrons = positive_light(electrons * instrument.rule.weights_nm)
             star = place, diameter, electrons * area
             errors = [
-                (error, float(name in instrument.unknown))
-                for name, error in unknown.items()
+                (one.telescope.unknown[name], float(name in instrument.unknown))
+                for name in unknown
             ]
             keys.append(key)
             seen = _look(
