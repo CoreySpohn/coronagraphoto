@@ -14,7 +14,7 @@ import pytest
 from astropy.io import fits
 from chargedup import IntegratingDetector as Hardware
 from chargedup.integration import IntegratingDetector
-from coronachrome.lenslets import LensletSpectrograph
+from coronachrome import LensletSpectrograph, RoundSpots, SpotPlaces
 from hwoutils.conversions import jy_to_photons_per_nm_per_m2
 from hwoutils.epoch import Epoch
 from hwoutils.status import NONFINITE, PIXEL_UNKNOWN, REJECTED, is_unknown
@@ -324,9 +324,9 @@ def test_a_sky_is_read_with_the_passband_and_not_the_rule(kind):
     if kind == "flat":
         parts = {"gain": Transmission([500.0, 520.0], [0.5, 0.5])}
     if kind == "spectrograph":
-        lenses = LensletSpectrograph(
-            BAND, 3, 0.02, 60.0, 0.5, [40.0, 0.0], 510.0, 10.0, 13.0
-        )
+        places = SpotPlaces.straight(60 / 13, (0.0, 40 / 13), 510.0)
+        spots = RoundSpots(10 / 13, 510.0)
+        lenses = LensletSpectrograph(BAND, 3, 0.02, 0.5, places, spots)
         band, parts = lenses.rule(BAND), {"camera": lenses}
     star = Scene.from_classical(
         FlatStar(1e3),
@@ -815,35 +815,6 @@ def test_two_statements_of_one_fact_have_to_agree():
     with pytest.raises(ValueError, match="of the filter in gain is outside"):
         camera(gain=wide)
     camera(gain=wide, rule=BandRule.from_band(Band(490.0, 530.0)))
-
-
-def test_a_spectrograph_is_made_for_the_pixels_of_its_detector():
-    """Fails if two sizes of one pixel are taken."""
-    lenses = LensletSpectrograph(
-        Band(540.0, 560.0),
-        5,
-        0.08,
-        400.0,
-        0.3,
-        jnp.array([2000.0, 0.0]),
-        550.0,
-        8.0,
-        10.0,
-        samples=8,
-    )
-    band = Band(540.0, 560.0)
-    part = camera(
-        camera=lenses,
-        rule=lenses.rule(band),
-        gain=Transmission([540.0, 560.0], [0.5, 0.5]),
-    )
-    chip = sensor(
-        pixel_scale_arcsec=lenses.pixel_arcsec,
-        shape=(301, 301),
-        pixel_pitch_um=(20.0, 20.0),
-    )
-    with pytest.raises(ValueError, match="made for pixels of 10 um"):
-        Observatory(Telescope(20.0), {"chip": chip}, {"blue": part})
 
 
 def test_cosmic_rays_are_lost_beside_a_measured_rate_too():
