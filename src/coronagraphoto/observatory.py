@@ -46,7 +46,6 @@ __all__ = ["Instrument", "Observatory", "Telescope", "ZeroPoint"]
 
 
 _AREA_ROOM = 0.1  # tol: physical, spiders, gaps and a soft edge between two areas
-_PIXEL_ROOM = 0.01  # tol: physical, a pixel size written with two or three digits
 _SIZE_ROOM = 0.01  # tol: physical, one diameter written with two or three digits
 _OUTSIDE_BAND = 0.01  # tol: physical, share of a filter that a rule may leave out
 _BARE_ERROR = 1e-3  # tol: physical, light of a flat star that bare nodes may miss
@@ -629,19 +628,6 @@ def _require_sizes(telescope, instruments) -> None:
         )
 
 
-def _require_pixels(name, camera, hardware) -> None:
-    """Refuse a spectrograph that is made for pixels of another size."""
-    wanted = getattr(camera, "pixel_um", None)
-    pitch = hardware.pixel_pitch_um
-    if wanted is None or pitch is None:
-        return
-    if any(abs(wanted / size - 1) > _PIXEL_ROOM for size in pitch):
-        raise ValueError(
-            f"the spectrograph of {name!r} is made for pixels of {wanted:g} um, and "
-            f"those of its detector are {pitch[0]:g} x {pitch[1]:g} um"
-        )
-
-
 class _Slot:
     """Stands for one array of an observatory while a setting picks what it changes."""
 
@@ -712,11 +698,6 @@ class Observatory(eqx.Module):
                 array = self.detectors[instrument.detector].hardware.grid
                 with jax.ensure_compile_time_eval():
                     instrument.camera.check_detector(array)
-                _require_pixels(
-                    name,
-                    instrument.camera,
-                    self.detectors[instrument.detector].hardware,
-                )
         _require_sizes(self.telescope, self.instruments)
         for name, instrument in self.instruments.items():
             _require_area(name, self.telescope, instrument)
