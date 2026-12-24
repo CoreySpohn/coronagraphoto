@@ -216,8 +216,7 @@ def _mark_beyond(ready, image: Image, source_arcsec, word=PIXEL_UNKNOWN) -> Imag
 
 def _mark_blur(image: Image, path_arcsec) -> Image:
     """Mark light that moves too far within a time bin."""
-    cutoff = image.cutoff if image.cutoff is not None else 1 / image.grid.step
-    return _mark(image, path_arcsec * cutoff > LONGEST_PATH, BLUR_LEFT_OUT)
+    return _mark(image, path_arcsec * image.cutoff > LONGEST_PATH, BLUR_LEFT_OUT)
 
 
 def _turn_rad(pointing, time_bins=1):
@@ -644,16 +643,6 @@ def read(ready: PreparedExposure, charge: Image) -> Image:
     (ny, nx), (wide_y, wide_x) = detector.grid.shape, charge.grid.shape
     top, left = (wide_y - ny) // 2, (wide_x - nx) // 2
     words = charge.status[top : top + ny, left : left + nx]
-    ipc = getattr(detector.hardware, "ipc", None)
-    if ipc is not None:
-        kernel = ipc.kernel
-        ky, kx = kernel.shape
-        padded = jnp.pad(charge.status, ((ky // 2, ky // 2), (kx // 2, kx // 2)))
-        words = jnp.zeros_like(words)
-        for row, col in np.ndindex(kernel.shape):
-            y = top + ky - 1 - row
-            x = left + kx - 1 - col
-            words |= jnp.where(kernel[row, col] != 0, padded[y : y + ny, x : x + nx], 0)
     return Image(
         detector.read_out(charge.data, plan),
         words | detector.status(charge.data, plan),

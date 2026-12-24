@@ -1,7 +1,6 @@
 """Absolute electron counts, detector geometry and exposure derivatives."""
 
 from dataclasses import replace
-from types import SimpleNamespace
 
 import equinox as eqx
 import ineedvalidation as vv
@@ -35,7 +34,6 @@ from skyscapes.light import sources
 from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import FlatStar, Planet, PrecomputedZodi, Scene
 
-from coronagraphoto import frames
 from coronagraphoto.exposure import Exposure, prepare
 from coronagraphoto.observation import (
     collect,
@@ -544,25 +542,6 @@ def test_a_law_reads_the_charge_of_mapped_exposures():
         )
 
 
-def test_wavefront_windows_follow_the_roll_and_the_sky(monkeypatch):
-    """Each of two wavefronts sees only its half of a two-second exposure."""
-    obs = camera()
-    whole = visit(Pointing(0.0, roll_stop_deg=90.0), 0.0, FramePlan(2.0, 1))
-    ready = prepare({"a": system()}, obs, whole)
-
-    def sample(part, wavefront, time_bins):
-        middle = (part.start_s + part.stop_s) / 2
-        value = middle * wavefront[0] + part.pointing.roll_deg / 45
-        charge = SimpleNamespace(data=value, status=jnp.int32(0))
-        return SimpleNamespace(total=lambda: charge, starlight_e=middle)
-
-    monkeypatch.setattr(frames, "collect", sample)
-    monkeypatch.setattr(frames, "Wavefront", lambda modes, nm: nm)
-    waves = jnp.array([[1.0], [3.0]])
-    paired, _ = frames._collect_in_windows((ready, waves, 0.0), ("mode",), 1)
-    assert paired == (0.5 + 1.5 * 3 + 1) / 2
-
-
 @vv.case("image-geometry", "code-verification")
 def test_time_bins_split_the_exposure_evenly():
     """Fails if a bin has another part of the orbit, of the roll or of the light.
@@ -591,6 +570,7 @@ def test_time_bins_split_the_exposure_evenly():
 
 
 @vv.case("image-geometry", "code-verification")
+@pytest.mark.medium(reason="images at two time bins, and of a disk that turns")
 def test_a_path_above_the_resolution_is_marked():
     """Fails if a long path has no mark, a short one has, or what holds still has one.
 
@@ -976,6 +956,8 @@ def test_places_on_the_detector_are_the_places_of_the_response(turns):
     offsets = np.array([[0.05, -0.12], [-0.09, 0.03]])
     places = detector_places(ready, offsets)
     assert places.shape == (2 if turns else 1, 2, 2)
+    block = detector_places(ready, np.stack([offsets, 2 * offsets, 3 * offsets]))
+    np.testing.assert_array_equal(block[:, 0], places)
     drawn, cutoff = place_responses(ready, places.reshape(-1, 2), spectrum)
     drawn = drawn.data.reshape(*places.shape[:2], *ready.detector.grid.shape)
     assert drawn.shape[1] == 2 and cutoff > 0

@@ -29,6 +29,7 @@ from hwoutils.status import (
     BLUR_LEFT_OUT,
     FLOOR_LEFT_OUT,
     HIDDEN,
+    NONFINITE,
     PIXEL_UNKNOWN,
     TOO_FAINT,
     as_status,
@@ -214,11 +215,7 @@ class Counts(eqx.Module):
         signal, variance = self.moments(flux, visit_s)
         noisy = variance > 0
         ratio = signal / jnp.sqrt(jnp.where(noisy, variance, 1.0))
-        return jnp.where(
-            noisy,
-            ratio,
-            jnp.where(variance == 0, jnp.where(signal > 0, jnp.inf, 0.0), jnp.nan),
-        )
+        return jnp.where(~noisy & (signal > 0), jnp.inf, ratio)
 
     def visit_time_s(self, flux, snr) -> Array:
         """Return the time of the whole visit that reaches a signal to noise ratio.
@@ -233,13 +230,7 @@ class Counts(eqx.Module):
         reached = (signal > 0) & (room > 0)
         time = snr**2 * noise / jnp.where(reached, room, 1.0)
         time = jnp.where(reached, time, jnp.inf)
-        known = (
-            jnp.isfinite(signal)
-            & jnp.isfinite(noise)
-            & jnp.isfinite(lasting)
-            & (snr > 0)
-            & ~is_unknown(self.status)
-        )
+        known = jnp.isfinite(signal + noise) & (snr > 0) & ~is_unknown(self.status)
         return jnp.where(known, time, jnp.nan)
 
     def reason(self, flux, snr, longest_visit_s=jnp.inf) -> Array:
@@ -247,15 +238,14 @@ class Counts(eqx.Module):
 
         A visit longer than ``longest_visit_s`` adds ``HIDDEN`` to ``status`` where
         less than half of the light of the best place passes, and else ``TOO_FAINT``.
+        Where the flux or ``snr`` gives no time, it adds ``NONFINITE``.
         """
         time = self.visit_time_s(flux, snr)
         late = (time > longest_visit_s) | jnp.isinf(time)
         word = jnp.where(self.passed < 0.5, HIDDEN, TOO_FAINT)
-        return self.status | jnp.where(
-            jnp.isnan(time) & ~is_unknown(self.status),
-            PIXEL_UNKNOWN,
-            jnp.where(late, word, 0),
-        )
+        word = jnp.where(late, word, 0)
+        none = jnp.isnan(time) & ~is_unknown(self.status)
+        return self.status | jnp.where(none, NONFINITE, word)
 
 
 class Background(eqx.Module):
@@ -268,7 +258,7 @@ class Background(eqx.Module):
         slopes: One more electron in a pixel, shape (2, y, x), a tangent for counts.
         terms: What the reads add, shape (2, y, x).
         reference: Variance from a reference's charge, shape (2, y, x), as ``Counts``.
-        words, reference_words, light_words: Status words of the sums and of the light.
+        words, light_words: Status words of the sums and of the light.
         live_time_s: Time in which the exposure collects light.
         per_flux: Electrons per photon/s/m^2/nm at each node with nothing lost, (Q,).
         star_flux: Photons/s/m^2/nm of the star at the nodes, shape (Q,).
@@ -289,7 +279,6 @@ class Background(eqx.Module):
     slopes: Array
     terms: Array
     reference: Array
-    reference_words: Array
     words: Array
     per_flux: Array
     live_time_s: Array
@@ -435,15 +424,6 @@ class Background(eqx.Module):
         passed = passed / jnp.where(best > 0, best, 1.0)
 
         status = status | _marks_under(self.words, at, on)
-        status |= _marks_under(self.light_words, at, leaked)
-        if subtraction.rolls > 1:
-            status |= _marks_under(self.reference_words[0], at, on)
-        else:
-            status |= jnp.where(
-                subtraction.reference_share > 0,
-                _marks_under(self.reference_words[1], at, on),
-                0,
-            )
         radius = table.aperture.radius_lod
         radius = radius * frame.lod_to_arcsec(frame.reference_wavelength_nm)
         moved = size * self.moved_arcsec
@@ -565,9 +545,6 @@ def _read_maps(detector, plan, light, words):
         slopes=slopes,
         terms=terms,
         reference=jnp.stack(reference),
-        reference_words=jnp.stack(
-            [_on_charge_grid(detector, t[3], PIXEL_UNKNOWN) for t in others]
-        ),
         words=words | _on_charge_grid(detector, own, PIXEL_UNKNOWN),
     )
 
@@ -619,8 +596,7 @@ def reduce_to_apertures(
         else:
             weights, light = jnp.stack((leaked, leaked**2)), _cut(charge.data, at)
         throughput = jnp.tensordot(weights, light, ((1, 2), (-2, -1)))
-        used = on if ideal else (on != 0) | (leaked != 0)
-        return throughput, _marks_under(charge.status, at, used)
+        return throughput, _marks_under(charge.status, at, on)
 
     places = jnp.stack([jnp.ravel(axis) for axis in offsets.coordinates()], axis=-1)
     throughput, status = jax.lax.map(at_place, places, batch_size=batch_size)
