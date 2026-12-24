@@ -14,6 +14,7 @@ from coronagraphoto.aperture_counts import (
 )
 from coronagraphoto.exposure import Exposure, Frame, check_exposures, prepare
 from coronagraphoto.frames import simulate
+from coronagraphoto.leftover import Follows, Leftover, Share, learn_leftover
 from coronagraphoto.observation import (
     COMPONENTS,
     collect,
@@ -22,17 +23,19 @@ from coronagraphoto.observation import (
     source_response,
 )
 from coronagraphoto.observatory import Instrument, Observatory, Telescope, ZeroPoint
-from coronagraphoto.visit import Shared, StarImage, law, settled
+from coronagraphoto.visit import Shared, law, settled
 
 __all__ = [
     "BACKGROUND",
     "COMPONENTS",
     "Exposure",
+    "Follows",
     "Frame",
     "Instrument",
+    "Leftover",
     "Observatory",
+    "Share",
     "Shared",
-    "StarImage",
     "Subtraction",
     "Telescope",
     "ZeroPoint",
@@ -42,6 +45,7 @@ __all__ = [
     "detector_places",
     "expected",
     "law",
+    "learn_leftover",
     "prepare",
     "reduce_to_apertures",
     "settled",

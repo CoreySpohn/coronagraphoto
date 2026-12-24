@@ -4,8 +4,9 @@
 exposure: its frames are the same bit for bit, and to rounding after a slew. So a night
 that a loop has commanded can be drawn again from its exposures.
 
-:func:`take` sees one exposure. It draws no star image that exposures share. Cameras
-that start together after one slew need one start and one kick, to feel the same slew.
+:func:`take` sees one exposure. It draws no leftover light, which exposures share.
+Cameras that start together after one slew need one start and one kick, to feel the same
+slew.
 """
 
 from collections.abc import Callable, Iterable, Mapping
@@ -110,9 +111,8 @@ def take(
     wavefronts_nm = _in_windows(
         drift, path, slewed_nm, ready.start_s, window_s, windows
     )
-    pattern = jnp.zeros(ready.detector.charge_grid.shape)
-    item = replace(ready, slew_kick_nm=None, noise=None), wavefronts_nm, pattern
-    charge, words = for_each(_collect_in_windows, [item], drift.names, time_bins)
+    item = replace(ready, slew_kick_nm=None, noise=None), wavefronts_nm
+    charge, words, *_ = for_each(_collect_in_windows, [item], drift.names, time_bins)
     frame = _draw(exposure.identity, ready, charge[0], words[0], read_key)
     return frame, drift.coast(slewed_nm, ready.stop_s - ready.start_s)[1]
 
