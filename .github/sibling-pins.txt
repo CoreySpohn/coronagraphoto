@@ -1,12 +1,12 @@
 # Unreleased sibling libraries, applied as uv overrides in the same resolve.
 # Each pins the sibling's release head; delete a pin once PyPI carries that version.
-hwoutils @ git+https://github.com/CoreySpohn/hwoutils@710e825d2fe226a24c583ae6afe5f7ee8ccb8f54
-orbix @ git+https://github.com/CoreySpohn/orbix@79806736e2d88b229f1a1e830dabbd2c55268323
-optixstuff @ git+https://github.com/CoreySpohn/optixstuff@0f3ce4c8ed4d0a17c027d0a8933bb52de18fc361
-yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@e4f400912054c1fa65cc08359fd330c468b18e0f
-skyscapes @ git+https://github.com/CoreySpohn/skyscapes@5e5a2d691e3a7eb01cd7a450a03e1854253903c1
-jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@72e9649f54b14a806ae9d70f41776ab2fdafd063
-physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@b6465422de650d2f041c1c20b6e17e5ae5c07774
-chargedup @ git+https://github.com/CoreySpohn/chargedup@47a9a987722376aed008c7766421d9e60b75cec7
-sinchole @ git+https://github.com/CoreySpohn/sinchole@5861062c05844e14dada1b3e88cc4ce9fd8a3649
-priorities @ git+https://github.com/CoreySpohn/priorities@74d97efaa0ca820787ba701b52605cce7d5b5082
+hwoutils @ git+https://github.com/CoreySpohn/hwoutils@f0fb2076ae1e45c654ac4c3780c123994d2718cb
+orbix @ git+https://github.com/CoreySpohn/orbix@6f7ad3321314d21de1023517c7564015c06d80b6
+optixstuff @ git+https://github.com/CoreySpohn/optixstuff@a63458bd279ad336bba82229929d1c4938336bf6
+yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@f3d572d40506d11e51ad343bc6b9c9c33622ecad
+skyscapes @ git+https://github.com/CoreySpohn/skyscapes@4818d672315e5982b0e64e4018d5d97073f75494
+jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@9bdcd84f082774210c7ec1f23ed62e0cc22a061a
+physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@cbc3b07ea7fddcae2705e1d18a62ae36d396ba84
+chargedup @ git+https://github.com/CoreySpohn/chargedup@512fe979d8cd6b42e705397dea207fa90b737178
+sinchole @ git+https://github.com/CoreySpohn/sinchole@8b03e725af9d761a606ad22f71cfd9d8a8f51ac0
+priorities @ git+https://github.com/CoreySpohn/priorities@eea9f92d16b6d7c94aaab0648889bc2a91b107f6
