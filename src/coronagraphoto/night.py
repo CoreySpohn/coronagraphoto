@@ -11,11 +11,13 @@ that start together after one slew need one start and one kick, to feel the same
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.leaves import is_concrete
 from jax import Array
+from optixstuff.grids import PixelGrid
 from optixstuff.light import Pose, Wavefront
 from skyscapes.light import sources
 from skyscapes.scene import Scene
@@ -36,7 +38,7 @@ from coronagraphoto.frames import (
     _slew,
 )
 from coronagraphoto.observation import positive_light
-from coronagraphoto.observatory import Observatory
+from coronagraphoto.observatory import Instrument, Observatory
 from coronagraphoto.visit import _drift_of
 
 __all__ = ["read_keys", "star_field", "take"]
@@ -115,6 +117,37 @@ def take(
     return frame, drift.coast(slewed_nm, ready.stop_s - ready.start_s)[1]
 
 
+class _StarFieldOf(eqx.Module):
+    """What :func:`star_field` returns: a function that a file can hold."""
+
+    names: tuple[str, ...] = eqx.field(static=True)
+    instrument: Instrument
+    at: Array
+    diameter_arcsec: Array
+    grid: PixelGrid
+    rest: Wavefront | None
+    root: Array
+    places: Array
+
+    def __call__(self, nm):
+        wavefront = Wavefront(self.names, nm)
+        if self.rest is not None:
+            wavefront = wavefront + self.rest
+
+        def at_place(shift):
+            return self.instrument.optics.fields(
+                self.at,
+                self.diameter_arcsec,
+                self.instrument.rule.nodes_nm,
+                self.grid,
+                wavefront,
+                Pose(shift),
+            )
+
+        copies = self.root * jax.lax.map(at_place, self.places)
+        return copies.reshape(-1, *self.grid.shape)
+
+
 def star_field(
     ready: PreparedExposure, names: Iterable[str]
 ) -> Callable[[Array], Array]:
@@ -163,23 +196,6 @@ def star_field(
     places = corners @ jnp.asarray(grid.basis).T
     if instrument.pose is not None:
         places = places + instrument.pose.shift_arcsec
-
-    def field_of(nm):
-        wavefront = Wavefront(names, nm)
-        if rest is not None:
-            wavefront = wavefront + rest
-
-        def at_place(shift):
-            return instrument.optics.fields(
-                at,
-                diameter_arcsec,
-                rule.nodes_nm,
-                grid,
-                wavefront,
-                Pose(shift),
-            )
-
-        copies = root * jax.lax.map(at_place, places)
-        return copies.reshape(-1, *grid.shape)
-
-    return field_of
+    return _StarFieldOf(
+        names, instrument, at, diameter_arcsec, grid, rest, root, places
+    )
