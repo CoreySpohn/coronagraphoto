@@ -164,13 +164,25 @@ class StarImage(eqx.Module):
     **It is light and not field.** A static wavefront error that the optics do not hold
     also interferes with the drift, and the law does not know that part.
 
+    **It stands for errors of many shapes**, more than there are pixels under a planet.
+    An error of a few shapes moves the whole pattern together, and this image takes its
+    pixels as independent. For 5 nm in each of three modes real errors of a planet were
+    2.5 times the quoted ones with rolls 40 degrees apart, and 2.9 times with 10 degrees
+    (200 visits each). **No mark says so**: 7 percent of these visits had one. State
+    such an error by its shapes, as modes of ``Telescope.drift`` with ``tau_s=jnp.inf``,
+    and give :func:`law` ``squares=True``. The ratio was then 0.96 and 0.92. A
+    :class:`Shared` value of the optics gave 1.03 and 1.00. It is taken as a straight
+    line, so it is right only beside a larger error that is known: without one, at 10
+    nm, its ratio was 26, and that of the drift 1.12.
+
     **A speckle is as wide as a planet**, and here each pixel has an unknown of its own.
     So this image alone cannot say how much of a planet is a speckle: another roll or a
-    reference star has to. For a planet that one roll sees, on pixels of half a
-    lambda/D, real errors were 1.8 times the quoted ones, and 3.3 times on pixels half
-    as wide. With a second roll that moves it by 0.5 lambda/D they were 1.10 and 1.9
-    times, by 1 lambda/D 1.04 and 1.4. A score of one roll carries ``MISFIT_LEFT_OUT``.
-    :func:`~coronagraphoto.near.law_near` knows how wide a speckle is.
+    reference star has to. With many independent speckles, a planet that one roll sees
+    had real errors of 1.8 times the quoted ones on pixels of half a lambda/D, and 3.3
+    times on pixels half as wide. With a second roll that moves it by 0.5 lambda/D they
+    were 1.10 and 1.9 times, by 1 lambda/D 1.04 and 1.4. A score of one roll carries
+    ``MISFIT_LEFT_OUT``. :func:`~coronagraphoto.near.law_near` knows how wide a speckle
+    is.
 
     **Its photons** are not in the noise at the charge of the model. Where the image is
     brighter than the modeled light, give :func:`law` a ``noise_charge`` that holds the
@@ -349,7 +361,9 @@ class FrameScore(eqx.Module):
         left_out: What the line leaves out: the mean record at the drift that was found,
             averaged over what is not known of it, less the line there. Zero where there
             is no data. As ``FrameLaw.pixels`` takes data.
-        one_view: Whether one roll alone sees a star image.
+        one_view: Whether one roll alone sees a star image. That an unknown error has
+            only a few shapes spoils an error as much, with any rolls, and nothing here
+            sees it: see :class:`StarImage`.
     """
 
     log_prob: Array
@@ -392,7 +406,8 @@ class FrameScore(eqx.Module):
             why.append(
                 "one roll alone sees a star image, which cannot tell a planet from a "
                 "speckle as wide as it. Add another roll or a reference star, or take "
-                "near.law_near"
+                "near.law_near. An error of a few known shapes is no star image: make "
+                "them modes of the drift with tau_s=inf, in a law with squares=True"
             )
         return ". And ".join(why) or "nothing says that the quoted errors do not hold"
 

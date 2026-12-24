@@ -14,11 +14,12 @@ import numpy as np
 import pytest
 from hwoutils.status import MISFIT_LEFT_OUT
 from optixstuff.light import Wavefront
-from priorities import Gaussian
+from priorities import Gaussian, Process
 
 from coronagraphoto.exposure import prepare
 from coronagraphoto.frames import simulate
 from coronagraphoto.observation import collect, read
+from coronagraphoto.observatory import Observatory, Telescope
 from coronagraphoto.visit import Shared, StarImage, law, settled
 from tests.test_visit import MODES, SKY, frames_of, telescope, visit
 
@@ -196,6 +197,47 @@ def test_a_star_image_that_one_roll_sees_is_marked():
         score, _ = joint.given(frames_of(joint.pixels.center, some))
         assert bool(score.status == MISFIT_LEFT_OUT) is marked
         assert ("one roll alone" in score.reason) is marked
+
+
+@vv.case("joint-likelihood", "solution-verification")
+@pytest.mark.medium(reason="100 visits of two exposures under two laws")
+def test_an_error_of_two_shapes_is_a_drift_that_stays_and_no_star_image():
+    """Fails if a drift that never changes is lost, or an image has no such limit.
+
+    The error is drawn once for each visit, 10 nm in each of two modes. A star image of
+    its true rms takes the pixels as independent, and they move together.
+    """
+    toy = telescope(MODES, n=9)
+    stays = Process(MODES, jnp.full(2, 10.0), jnp.full(2, jnp.inf))
+    truth, still = (
+        Observatory(Telescope(25.4, drift), toy.detectors, toy.instruments)
+        for drift in (stays, None)
+    )
+    pair = visit("a", 0.0, 70), visit("b", 1500.0, 110)
+    ready = prepare(SKY, still, pair[0])
+
+    @jax.jit
+    def light(nm):
+        return collect(ready, Wavefront(MODES, nm)).charge.data[0]
+
+    errors_nm = 10.0 * jax.random.normal(jax.random.key(1), (200, 2))
+    drawn = jax.lax.map(light, errors_nm) - light(jnp.zeros(2))
+    rms = jnp.sqrt(jnp.mean(drawn**2, axis=0)) / collect(ready).starlight_e
+    laws = (
+        law_of(still, pair, image=StarImage(("a", "b"), rms)),
+        law_of(truth, pair, squares=True),
+    )
+
+    @eqx.filter_jit
+    def pulls(laws, key):
+        frames = simulate(SKY, truth, pair, key, windows=1)
+        beliefs = [joint.given(frames)[0].belief for joint in laws]
+        return [(b.mean[0] - 1) / jnp.linalg.norm(b.root[0]) for b in beliefs]
+
+    found = np.array([pulls(laws, jax.random.key(seed)) for seed in range(100)])
+    image, drift = np.sqrt(np.mean(found**2, axis=0))
+    print(image, drift)
+    assert image > 1.6 and abs(drift - 1) < 0.25
 
 
 @pytest.mark.medium(reason="a law of two exposures, scored three times")
