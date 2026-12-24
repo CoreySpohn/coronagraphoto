@@ -71,6 +71,7 @@ def test_the_size_and_the_table_are_those_by_hand():
         wanted = size + 1e-7 * light.starlight_e
         np.testing.assert_allclose(seen.size[i], wanted, rtol=1e-3)
 
+    np.testing.assert_array_equal(seen.grain.kernel, NEAR.kernel)
     star = np.array([0, 0, 1, 1, 0])
     both = seen.loads[:, :2] @ seen.loads[:, :2].T
     np.testing.assert_allclose(both, np.where(star[:, None] == star, 1, 0.6))
@@ -149,10 +150,10 @@ def test_learning_finds_the_light_that_was_drawn():
     """Learning gives the size and the grain back, and knows where they are from.
 
     Learning starts from white noise of one share, 1,000 below the truth in log density,
-    and has to end about as high as the truth. The frame holds some 10 independent
-    values of the light inside 0.3 arcsec, so the shares are known to a quarter. Fails
-    if a share or a scale stays where it started, or if the learned numbers may judge
-    the planet whose light is in them.
+    and has to end about as high as the truth. The stamp of the star shows some 10
+    independent values of the light, so the shares and the correlations are known to a
+    quarter. Fails if a share or a scale stays where it started, if pixels that are not
+    known count, or if the learned numbers may judge the planet whose light is in them.
     """
     exposures = dithered(seconds=3e5)  # so that the light is above the noise all over
     observatory = telescope(n=33)
@@ -178,10 +179,9 @@ def test_learning_finds_the_light_that_was_drawn():
     apart = replace(told, share=replace(told.share, left_out=[place]))
     joint = of(apart)
     better, right = (one.given(frames)[0].log_prob for one in (joint, real))
-    print(ratio, found, wanted, better, right)
     assert better > right - 25
     assert np.all((ratio > 0.5) & (ratio < 2))
-    np.testing.assert_allclose(found, wanted, atol=0.15)
+    np.testing.assert_allclose(found, wanted, atol=0.25)
     assert told.share.learned_from == tuple(names) and told.share.left_out == ()
     with pytest.raises(ValueError, match=r"'e0'.*planet 0 of 'a'"):
         of(told)
@@ -191,6 +191,7 @@ def test_learning_finds_the_light_that_was_drawn():
     np.testing.assert_allclose(seen.sum(axis=(1, 2)), np.pi * 2.4**2, atol=5)
 
 
+@pytest.mark.medium(reason="a law of two exposures beside the refusals")
 def test_what_makes_no_sense_is_refused():
     """Fails if a leftover without a size, or without what it follows, gives numbers."""
     exposures = dithered("aarra")
