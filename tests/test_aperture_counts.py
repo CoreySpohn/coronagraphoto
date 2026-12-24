@@ -723,6 +723,7 @@ def test_a_planet_that_is_not_seen_says_why():
     assert np.isnan(unknown.snr(flux, 10.0))
     for flux_of, snr in ((flux * jnp.nan, 5.0), (flux, jnp.nan), (flux, -7), (flux, 0)):
         assert np.isnan(got.visit_time_s(flux_of, snr))
+        assert is_unknown(got.reason(flux_of, snr))
     none = jnp.zeros((2, 5)), jnp.zeros(2)
     quiet = by_hand(
         background=none[0],

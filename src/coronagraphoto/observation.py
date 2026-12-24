@@ -238,7 +238,7 @@ def _follow(ready, offset_arcsec, moved_arcsec, i=0, time_bins=1):
     places = []
     for view, side in zip(views, _SIDES, strict=True):
         xy = offset_arcsec + side * moved_arcsec
-        places.append(view.detector_offsets_arcsec(*xy.T, parity=-1))
+        places.append(view.detector_offsets_arcsec(xy[..., 0], xy[..., 1], parity=-1))
     return views, [ready.magnified(jnp.stack(place, axis=-1)) for place in places]
 
 
@@ -493,11 +493,11 @@ def collect(
                 return jnp.moveaxis(electrons(flux), -1, 0)
 
             x, y = grid.coordinates()
-            arc = jnp.hypot(x - center[0], y - center[1]) * turn_rad
             shift = jnp.zeros(2)
             if instrument.pose is not None:
                 shift = instrument.pose.shift_arcsec
             x, y = x - shift[0], y - shift[1]
+            arc = jnp.hypot(x - center[0], y - center[1]) * turn_rad
             near_end = lattice.end_is_near(x, y, _CORE_LOD * lod_arcsec)
             outside = beyond.places()
             passes = optics.far_transmission(*outside)

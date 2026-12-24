@@ -570,6 +570,7 @@ def test_time_bins_split_the_exposure_evenly():
 
 
 @vv.case("image-geometry", "code-verification")
+@pytest.mark.medium(reason="images at two time bins, and of a disk that turns")
 def test_a_path_above_the_resolution_is_marked():
     """Fails if a long path has no mark, a short one has, or what holds still has one.
 
@@ -603,6 +604,14 @@ def test_a_path_above_the_resolution_is_marked():
     assert status[2, 0, 0] & status[2, -1, -1] & BLUR_LEFT_OUT
     assert not status[2, 8, 8] & BLUR_LEFT_OUT
     np.testing.assert_array_equal(status[np.array([0, 1, 3])], 0)
+
+    shifted = eqx.tree_at(
+        lambda s: s.instruments["band"].pose.shift_arcsec, obs, jnp.array([0.126, 0.0])
+    )
+    disk = expected(sky, shifted, turning)[1].charge.status[2]
+    # Shifting by two pixels shortens the right arc from 1.008 to 0.756 arcsec.
+    assert disk[8, 0] & BLUR_LEFT_OUT
+    assert not disk[8, 16] & BLUR_LEFT_OUT
 
 
 class Knot(AbstractDisk):
@@ -947,6 +956,8 @@ def test_places_on_the_detector_are_the_places_of_the_response(turns):
     offsets = np.array([[0.05, -0.12], [-0.09, 0.03]])
     places = detector_places(ready, offsets)
     assert places.shape == (2 if turns else 1, 2, 2)
+    block = detector_places(ready, np.stack([offsets, 2 * offsets, 3 * offsets]))
+    np.testing.assert_array_equal(block[:, 0], places)
     drawn, cutoff = place_responses(ready, places.reshape(-1, 2), spectrum)
     drawn = drawn.data.reshape(*places.shape[:2], *ready.detector.grid.shape)
     assert drawn.shape[1] == 2 and cutoff > 0
