@@ -897,6 +897,41 @@ def test_the_response_to_a_source_is_the_planet_in_the_frame(through, moves):
 
 
 @vv.case("image-radiometry", "code-verification")
+@pytest.mark.parametrize("through", [False, True], ids=["image", "spectrograph"])
+def test_a_counting_detector_responds_as_it_does_among_all_the_light(through):
+    """The slope of the counts in the light of a planet and of the dust, by differences.
+
+    Fails if the slope is that of a dark detector: with half an electron per frame in a
+    pixel it is a third too large.
+    """
+    toy = ToyCoronagraph(BAND, 6.5, 1.4, stop=0.6, order=24)
+    obs = dispersed(toy) if through else camera(toy, (9, 9), 0.022)
+    area = 25.4 * (6.0 if through else 1.0)
+    obs = eqx.tree_at(lambda o: o.telescope.area_m2, counting(obs), jnp.array(area))
+    scene, exposure = system(dust=True), visit(35.0)
+
+    def counts(planet, dust):
+        there = eqx.tree_at(
+            lambda s: (s.planets[0].flux_scale, s.disk.flux_scale),
+            scene,
+            (jnp.array([planet]), jnp.array(dust)),
+        )
+        return expected({"a": there}, obs, exposure)[0].data
+
+    found = source_response({"a": scene}, obs, exposure, planet=0)
+    step = 1e-3
+    for value, ends in (
+        (found.image.weigh("node", found.held).data, [(1 + step, 1), (1 - step, 1)]),
+        (found.levels["a.disk"], [(1, 1 + step), (1, 1 - step)]),
+    ):
+        high, low = (counts(*map(float, end)) for end in ends)
+        due = (high - low) / (2 * step)
+        np.testing.assert_allclose(value, due, atol=1e-6 * jnp.max(due))
+    light = expected({"a": scene}, obs, exposure)[1].charge.data.sum(0) / PLAN.n_frames
+    assert 0.3 < jnp.max(light) < 3
+
+
+@vv.case("image-radiometry", "code-verification")
 @pytest.mark.parametrize("turns", [False, True], ids=["held", "turning"])
 def test_places_on_the_detector_are_the_places_of_the_response(turns):
     """Fails if a table of places is turned, mirrored or shifted against the sky."""
@@ -924,7 +959,7 @@ def test_places_on_the_detector_are_the_places_of_the_response(turns):
 
 
 def test_a_spectrograph_is_refused_where_it_would_mislead():
-    """Fails if few nodes, gaps, a counting detector or a known planet go through."""
+    """Fails if few nodes, gaps or a known planet go through."""
     obs, sky = dispersed(), {"a": system()}
     with pytest.raises(ValueError, match="all nodes"):
         expected(sky, obs, visit(), nodes=1)
@@ -934,8 +969,6 @@ def test_a_spectrograph_is_refused_where_it_would_mislead():
         Instrument(band.optics, "array", one, band.gain, camera=SPECTROGRAPH)
     with pytest.raises(TypeError, match="camera"):
         Instrument(band.optics, "array", RULE, band.gain, camera=band.optics)
-    with pytest.raises(ValueError, match="not linear in the light"):
-        source_response(sky, counting(obs), visit(), offset_arcsec=[0.0, 0.1])
     # A law of the sky holds the light of its planet, so only its change is left there.
     ready = prepare(sky, obs, visit())
     seen = sources(ready.scene, ready.passband, ready.start_s, ready.stop_s)

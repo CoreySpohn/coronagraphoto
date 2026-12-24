@@ -91,6 +91,11 @@ So the record must be made from all of the charge at once. That is why `expected
 charge by source and only one record. A counting detector takes the place of the other one
 in an {class}`~coronagraphoto.Observatory`, and nothing else changes.
 
+What a planet adds to the counts depends on the light that is there already. A law and
+{func}`~coronagraphoto.source_response`, from which a spectrum is measured, take the slope of
+the solid curve at all the light of the sky that you give them. A planet that is bright enough
+to move along the curve has to be in that sky.
+
 ## Status: what a number leaves out
 
 Every image has a second array of whole numbers, its *status*. Zero means that there is
