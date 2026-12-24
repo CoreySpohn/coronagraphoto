@@ -285,10 +285,10 @@ class PreparedExposure(eqx.Module):
         drift = self.telescope.drift
         if drift is None or not drift.names:
             return None
-        if self.slew_kick_nm is None:
-            still = jnp.zeros_like(drift.sigma)
-            return Wavefront(drift.names, still, jnp.diag(drift.sigma))
         belief = drift.stationary()
+        if self.slew_kick_nm is None:
+            now = belief.select(drift.names)
+            return Wavefront(now.names, now.mean, now.root)
         belief = drift.kick(belief, self.slew_kick_nm)
         length_s = self.stop_s - self.start_s
         ahead = drift.advance(belief, 0.0, length_s, "window")

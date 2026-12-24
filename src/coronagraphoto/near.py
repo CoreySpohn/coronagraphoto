@@ -80,7 +80,8 @@ class NearLaw(eqx.Module):
         belief: What is believed about them before the frames.
         noise: Covariance of the noise between the pixels of each exposure.
         memories_s: Memories of the one or two histories that each part of the starlight
-            varies with, shape ``(T, 2)``, infinite where there is no second one.
+            varies with, shape ``(T, 2)``, infinite where there is no second one. They
+            are those of the pieces of the drift and of the unknown errors.
         settle_s: Their settling times, in the same way, zero for a history that
             follows at once. None where all of them do.
         parts: The parts between the pixels of two views of the star, in squared records
@@ -423,14 +424,14 @@ def _look(optics, nodes_nm, wavefronts, pose, star, drift, errors, axis, patch, 
         pose: Where the detector sits, or None.
         star: Its place and diameter, and the electrons per second at each node that one
             of the four places in a pixel stands for, for a field of one per arcsecond.
-        drift: Standard deviation, memory and settling time of each mode, the last
-            None for modes that follow at once.
+        drift: The pieces of the drift: how far each moves each mode, its memory and its
+            settling time, the last None for pieces that follow at once.
         errors: The unknown errors of the visit, each with whether it reaches here.
         axis: Cycles per meter of the ripples along each axis, or None without errors.
         patch: The pixels.
         size: Magnification of the pupil, or None.
     """
-    (names, command), (place, diameter, electrons), (sigma, tau_s, settle_s) = (
+    (names, command), (place, diameter, electrons), (gain_nm, tau_s, settle_s) = (
         wavefronts,
         star,
         drift,
@@ -479,7 +480,7 @@ def _look(optics, nodes_nm, wavefronts, pose, star, drift, errors, axis, patch, 
         settle = jnp.concatenate((modes_s, *map(jnp.atleast_1d, errors_s)))
     return Starlight(
         root * known,
-        root * sigma[:, None, None] * jnp.moveaxis(slopes, -1, 0),
+        root * jnp.moveaxis(slopes @ gain_nm, -1, 0),
         replace(ripples, answer=root[..., None, None] * ripples.answer),
         *powers,
         jnp.repeat(nodes_nm, copies),
@@ -588,7 +589,7 @@ def _view_stars(exposures, ready, patches, drift):
                 (drift.names, one.command),
                 instrument.pose,
                 star,
-                (drift.sigma, drift.tau_s, drift.settle_s),
+                (drift.gain, drift.tau_s, drift.settle_s),
                 errors,
                 axis,
                 patch,
@@ -621,6 +622,11 @@ def _check(exposures, ready, state, drift) -> None:
             raise ValueError("this law holds images, and not spectra")
         if not one.detector.gaussian_reads:
             raise ValueError("the record of this detector is not linear in the light")
+    if drift.stir is not None:
+        raise ValueError(
+            "this law takes a drift whose pieces are pushed apart from each other, and "
+            "the drift of this telescope has noise that they share (Process.stir)"
+        )
     _require_settled(state, drift)
 
 

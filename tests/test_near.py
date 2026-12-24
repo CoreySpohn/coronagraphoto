@@ -155,8 +155,8 @@ def judge(near, sky, observatory, exposures, visits, seed=0):
 
 
 @pytest.mark.slow(reason="one law of whole frames and one near the planet, compiled")
-@pytest.mark.parametrize("own", [False, True], ids=["as read", "a stated noise"])
-def test_a_small_drift_and_exact_optics_give_the_law_of_the_frames(own):
+@pytest.mark.parametrize("kind", ["as read", "a stated noise", "a drift of pieces"])
+def test_a_small_drift_and_exact_optics_give_the_law_of_the_frames(kind):
     """Fails if a pixel, a coupling, a rate or a window differs between the two laws.
 
     The pupil and the pixels are both turned by 0.3 rad from the axes of the sky, and an
@@ -169,6 +169,8 @@ def test_a_small_drift_and_exact_optics_give_the_law_of_the_frames(own):
     law of whole frames also lets its image move with the drift. The pixels reach the
     border of the array, beyond which nothing collects charge. A noise that the
     exposures state for the record alone couples no pixels, and the starlight still is.
+    Two modes that are mixed from three pieces, one of them in both, go together, and
+    each piece forgets and settles in its own time.
     """
     ipc = InterpixelCapacitance([[0.0, 0.01, 0.0], [0.02, 0, 0.01], [0, 0.01, 0]])
     sky, observatory = hole(unknown={}, sigma_nm=1e-3, planet=0.0, ipc=ipc)
@@ -184,8 +186,13 @@ def test_a_small_drift_and_exact_optics_give_the_law_of_the_frames(own):
     observatory = dataclasses.replace(
         observatory, instruments={"band": band}, detectors={"array": chip}
     )
+    if kind == "a drift of pieces":
+        times = [4e3, 2e4, 900.0], [500.0, 100.0, 3e3]
+        mixed = Process(("a", "b"), [1e-3, 1e-3], *times, mix=[[1, 1, 0], [0, 1.0, 2]])
+        telescope = dataclasses.replace(observatory.telescope, drift=mixed)
+        observatory = dataclasses.replace(observatory, telescope=telescope)
     state, rolls = settled(sky, observatory), ROLLS
-    if own:
+    if kind == "a stated noise":
         apart = ReadApart(jnp.full(chip.grid.shape, 9.0))
         rolls = [dataclasses.replace(one, noise=apart) for one in ROLLS]
     near = law_near(sky, observatory, rolls, PLACE, state, reach_lod=1.2)
@@ -480,6 +487,16 @@ def test_a_state_that_has_seen_frames_is_refused():
     state = dataclasses.replace(state, belief=moved)
     with pytest.raises(ValueError, match="has seen frames"):
         law_near(sky, observatory, ROLLS, PLACE, state)
+
+
+def test_modes_that_share_noise_are_refused():
+    """Fails if two modes that are pushed together count as independent errors."""
+    sky, observatory = hole()
+    drift = Process.from_covariance(("a", "b"), [[1.0, 0.5], [0.5, 1.0]], [4e3, 2e4])
+    telescope = dataclasses.replace(observatory.telescope, drift=drift)
+    observatory = dataclasses.replace(observatory, telescope=telescope)
+    with pytest.raises(ValueError, match="noise that they share"):
+        law_near(sky, observatory, ROLLS, PLACE)
 
 
 def test_a_detector_that_counts_is_refused():
