@@ -187,6 +187,18 @@ These are the reasons that a camera image meets most often:
 | `PIXEL_UNKNOWN` | unknown | the data of the optics end here, or the wavelengths are too few for a pixel this far out |
 | `BLUR_LEFT_OUT` | left out | something moved by more than $\lambda/D$ during the exposure |
 | `HEAD_ACCURACY` | unknown | a counting detector is too full for its formula |
+| `SATURATED` | unknown | a pixel, or one that is coupled to it, gets more electrons in a frame than it holds |
+
+The last one needs a number from you: `full_well_e` of the hardware. Without it no pixel ever
+fills up. That does no harm in a dark hole, and all the harm where a star stands beside the
+mask, as in a target acquisition or an unocculted calibration. A star of fifth magnitude puts
+4e8 electrons into one pixel of a 7 m telescope in 100 s, and a pixel holds 1e5 or less:
+
+```{code-cell} ipython3
+shallow = IntegratingDetector(pixel_scale_arcsec=0.007, shape=(64, 64), qe=0.9, full_well_e=6e4)
+bright = blank.at[32, 32].set(4e8 * frames)
+print("status of the full pixel:", status_names(int(Camera(shallow).status(bright, look.plan)[32, 32])))
+```
 
 ## An exposure is a window of time
 
