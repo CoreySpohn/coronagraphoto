@@ -204,23 +204,28 @@ frames = simulate(sky, observatory, visit, jax.random.key(0))
 planet = Shared("planet", lambda sky, _: sky["star"].planets[0].flux_scale, sd=100.0)
 
 
-def measure(observatory):
-    """The planet's light and its error, from the frames of the visit."""
+def measure(observatory, **options):
+    """The planet's light and its error from the frames, and whether that error holds."""
     state = settled(sky, observatory, [planet])
-    scored, _ = law(sky, observatory, visit, state).given(frames)
-    belief = scored.belief.select(["planet[0]"])
-    return float(belief.mean[0]), float(np.linalg.norm(belief.root[0]))
+    score, _ = law(sky, observatory, visit, state, **options).given(frames)
+    belief = score.belief.select(["planet[0]"])
+    print(f"{belief.mean[0]:.3f} +- {np.linalg.norm(belief.root[0]):.3f}: {score.reason}")
 
 
-print("with the history {:.3f} +- {:.3f}".format(*measure(observatory)))
+measure(observatory)
 ```
 
-A law that leaves the history out takes the moving starlight for a planet:
+A law that leaves the history out takes the moving starlight for a planet. Its error says
+nothing about that, because an error is what a law expects of its frames. The score compares
+the frames with it:
 
 ```{code-cell} ipython3
 without = replace(observatory, telescope=Telescope(area_m2=25.0))
-print("without it {:.3f} +- {:.3f}".format(*measure(without)))
+measure(without)
 ```
+
+**Read the reason before the error.** Its short form is `score.status`, which is 0 where nothing
+is wrong.
 
 ### If the run is not exact
 
@@ -233,10 +238,22 @@ from priorities import Process
 
 error = Process(modes, sigma=jnp.full(6, 0.002), tau_s=jnp.full(6, 5000.0))
 careful = replace(observatory, telescope=Telescope(area_m2=25.0, history=history, drift=error))
-print("known up to 2 pm {:.3f} +- {:.3f}".format(*measure(careful)))
+measure(careful)
 ```
 
 An error that never changes has `tau_s=jnp.inf`.
+
+A law takes the light for a straight line in this drift, and light is quadratic in it. At 2 pm
+that is good enough. A run that is known less well needs the squares of the drift too:
+
+```{code-cell} ipython3
+error = Process(modes, sigma=jnp.full(6, 0.02), tau_s=jnp.full(6, 5000.0))
+poor = replace(observatory, telescope=Telescope(area_m2=25.0, history=history, drift=error))
+measure(poor, squares=True)
+```
+
+With `squares=True` the quoted error holds for a drift of any size within `reach_nm`. For six
+modes it takes 21 more images of every exposure.
 
 A run may also be wrong as a whole. A history has three numbers for that, `scale`, `offset_nm`
 and `shift_s`, and a fit can free them like any other value:

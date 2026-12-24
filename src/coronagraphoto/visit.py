@@ -22,6 +22,16 @@ quote. The size of it does not depend on the noise, so the more precise the data
 smaller the drift at which it matters. Two cameras that expose together miss the same,
 and the law calls them independent: in a window ``T`` much shorter than the memory
 ``tau``, the drift inside it alone moves both by ``0.3 * c * var(d) * T / tau``.
+What the frames say about it is in :attr:`FrameScore.misfit` and
+:attr:`FrameScore.shift`, and ``MISFIT_LEFT_OUT`` in its status says that a quoted error
+does not hold.
+
+**With** ``squares=True`` it does not fail there. The mean of each product of two modes
+over a window, less what is expected of it, is then one more unknown, with the images
+that go with it. Its covariance between windows follows from the drift, and it has none
+with the modes themselves. So the mean and the covariance of the records are exact for
+light that is quadratic in the drift. The products are not normal, and so an error has
+the right size while large ones are more common than a normal law says.
 
 **Several cameras and several stars.** Exposures of any instruments may be scored in
 one call. Those on one detector follow each other, and those on two may run at the same
@@ -49,10 +59,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.epoch import Epoch
-from hwoutils.leaves import as_float_leaf, optional
+from hwoutils.leaves import as_float_leaf, is_concrete, optional
+from hwoutils.linalg import eigh
 from hwoutils.numerics import roundoff
 from hwoutils.precision import float_dtype
-from hwoutils.status import is_unknown
+from hwoutils.status import MISFIT_LEFT_OUT, is_unknown, status_names
 from jax import Array
 from jax.scipy.linalg import block_diag
 from jax.typing import ArrayLike
@@ -65,6 +76,7 @@ from priorities import (
     Process,
     Scored,
     SetLaw,
+    window_correlation,
 )
 from skyscapes.scene import Scene
 
@@ -84,7 +96,26 @@ from coronagraphoto.exposure import (
 from coronagraphoto.observation import collect, read
 from coronagraphoto.observatory import Observatory
 
-__all__ = ["FrameLaw", "Shared", "StarImage", "State", "law", "settled"]
+__all__ = [
+    "MISFIT_LIMIT",
+    "SHIFT_LIMIT",
+    "FrameLaw",
+    "FrameScore",
+    "Shared",
+    "StarImage",
+    "State",
+    "law",
+    "settled",
+]
+
+MISFIT_LIMIT = 5.0  # tol: statistical, scatters of a chi square
+"""``FrameScore.misfit`` above which the quoted errors do not hold."""
+
+SHIFT_LIMIT = 1.0  # tol: statistical, quoted errors
+"""``FrameScore.shift`` above which the quoted error of a value does not hold."""
+
+_ONE_VIEW = 1e-6  # tol: algorithm, two rolls that are one but for rounding
+_ROUNDED = 1e-9  # tol: algorithm, a relative difference that only rounding makes
 
 
 class Shared(eqx.Module):
@@ -132,6 +163,14 @@ class StarImage(eqx.Module):
 
     **It is light and not field.** A static wavefront error that the optics do not hold
     also interferes with the drift, and the law does not know that part.
+
+    **A speckle is as wide as a planet**, and here each pixel has an unknown of its own.
+    So this image alone cannot say how much of a planet is a speckle: another roll or a
+    reference star has to. For a planet that one roll sees, on pixels of half a
+    lambda/D, real errors were 1.8 times the quoted ones, and 3.3 times on pixels half
+    as wide. With a second roll that moves it by 0.5 lambda/D they were 1.10 and 1.9
+    times, by 1 lambda/D 1.04 and 1.4. A score of one roll carries ``MISFIT_LEFT_OUT``.
+    :func:`~coronagraphoto.near.law_near` knows how wide a speckle is.
 
     **Its photons** are not in the noise at the charge of the model. Where the image is
     brighter than the modeled light, give :func:`law` a ``noise_charge`` that holds the
@@ -265,6 +304,101 @@ def settled(
     return State(clock_s, None, still, belief, shared, drift, past, jnp.array(False))
 
 
+class FrameScore(eqx.Module):
+    """What some frames say under a law, and whether its quoted errors hold.
+
+    The law takes light as a line in the drift, about a point that was chosen before the
+    frames. Two numbers say whether that was good enough, and neither does it alone.
+    ``shift`` needs a drift that the frames can find. Behind perfect optics the line has
+    no slope, and ``misfit`` alone tells.
+
+    **What the marks cost and miss.** Four exposures behind a live vortex, with three
+    drifting modes and a planet of S/N 23, 200 visits for each size of the drift:
+
+    ============================== ====== ===== ===== ===== ===== =====
+    drift in each mode, nm         0.003  0.01  0.02  0.03  0.05  0.15
+    real over quoted error         1.09   1.04  1.04  1.08  1.42  9.0
+    share of the visits marked     0      0     0     0.04  0.35  1
+    the same ratio in the others   1.09   1.04  1.04  1.08  1.01  none
+    ============================== ====== ===== ===== ===== ===== =====
+
+    Each ratio is uncertain by 0.05. With ``squares`` in the law the ratio was 1.03 at
+    0.02 nm and 1.00 at 0.15 nm, and none of the 400 visits had a mark.
+
+    Attributes:
+        log_prob: Log density of the frames, as ``priorities.Scored`` has it.
+        status: Why the score is refused, as there. ``MISFIT_LEFT_OUT`` if ``misfit`` is
+            above :data:`MISFIT_LIMIT`, a ``shift`` beyond :data:`SHIFT_LIMIT`, or if
+            one roll alone sees a :class:`StarImage`. :attr:`reason` says which.
+        belief: The unknowns after the frames. The mean of a mode in a window is called
+            ``"identity:mode"``.
+        error: As in ``priorities.Scored``.
+        misfit: Chi square of the frames less its mean, over ``scatter``. It is that of
+            the law before the frames, with all its unknowns. Its mean counts the photon
+            noise of the light that was found and not of the light that was expected, so
+            a visit that is brighter because of its drift is no misfit.
+        scatter: Scatter of that chi square, the skew of photon counts included.
+        shift: How far each value that goes on from these exposures would move if the
+            light was expanded where the drift was found, in its quoted errors: the
+            shared ones and the modes at the end, by name. Infinite where the camera has
+            no light at that drift. The means of the modes in each window move by more,
+            and are not here.
+        left_out: What the line leaves out: the mean record at the drift that was found,
+            averaged over what is not known of it, less the line there. Zero where there
+            is no data. As ``FrameLaw.pixels`` takes data.
+        one_view: Whether one roll alone sees a star image.
+    """
+
+    log_prob: Array
+    status: Array
+    belief: Gaussian
+    error: Array
+    misfit: Array
+    scatter: Array
+    shift: dict[str, Array]
+    left_out: Array | tuple[Array, ...]
+    one_view: Array
+    _scored: Scored
+
+    def solve(self, x):
+        """Apply the inverse covariance of the data, as ``priorities.Scored.solve``."""
+        return self._scored.solve(x)
+
+    @property
+    def reason(self) -> str:
+        """Whether the quoted errors hold, and if not, why and what to do, in words."""
+        if is_unknown(self.status):
+            return f"the score is refused: {', '.join(status_names(self.status))}"
+        why = []
+        moved = {k: float(x) for k, x in self.shift.items() if not _is_small(x)}
+        if moved:
+            far = max(moved, key=lambda name: abs(moved[name]))
+            why.append(
+                f"{far!r} would move by {moved[far]:.2g} of its quoted errors if the "
+                "light was expanded where the drift was found. Make the law with "
+                "squares=True, or again with about=belief of this score until it stays"
+            )
+        if not self.misfit <= MISFIT_LIMIT:
+            why.append(
+                "the chi square of the frames is too large, by "
+                f"{float(self.misfit):.2g} of its scatters: they hold light that the "
+                "law does not know, such as that of a source that the sky lacks, or of "
+                "a drift that is not small in a law without squares=True"
+            )
+        if self.one_view:
+            why.append(
+                "one roll alone sees a star image, which cannot tell a planet from a "
+                "speckle as wide as it. Add another roll or a reference star, or take "
+                "near.law_near"
+            )
+        return ". And ".join(why) or "nothing says that the quoted errors do not hold"
+
+
+def _is_small(shift):
+    """Say whether a value keeps its place well enough, which NaN does not."""
+    return abs(shift) <= SHIFT_LIMIT
+
+
 class FrameLaw(eqx.Module):
     """The joint law of the records of some exposures.
 
@@ -272,7 +406,8 @@ class FrameLaw(eqx.Module):
         pixels: The law of the data ``(exposure, y, x)``. Its unknowns are values: the
             shared ones, the drifting states at the end, and the mean of each state in
             the window of exposure ``i`` by its place in the call, called ``"i:mode"``
-            or ``"i:mode:lead"``. So its
+            or ``"i:mode:lead"``. With ``squares`` the products of two modes follow,
+            called ``"i:mode*mode"``. So its
             ``mean`` is the line continued to where all of them are zero. What the law
             expects is ``pixels.center``. With more than one group of pixels it is a
             ``priorities.GroupedLaw``, and its data, draws, ``center`` and images are
@@ -289,6 +424,11 @@ class FrameLaw(eqx.Module):
         before: The state that came in.
         after: The state at the end if nothing is learned from the records: the clock
             and the slews have gone on.
+        turned: How far a place on the detector moves between two exposures of one star
+            image, over its distance from the star. It is that of the two farthest
+            rolls, and the least of all images. Infinite without a star image, and where
+            a reference star shows the pattern without the target.
+        camera: What draws the exposures again at another drift.
     """
 
     pixels: SetLaw | GroupedLaw
@@ -298,6 +438,8 @@ class FrameLaw(eqx.Module):
     names: tuple[str, ...] = eqx.field(static=True)
     before: State
     after: State
+    turned: Array = eqx.field(converter=as_float_leaf)
+    camera: "_Camera"
 
     def _state(self, belief: Gaussian) -> State:
         """Return the state at the end for a belief about the unknowns of ``pixels``."""
@@ -352,8 +494,14 @@ class FrameLaw(eqx.Module):
         frames = map(Frame, self.exposures, data, status)
         return tuple(frames), self._state(known)
 
-    def given(self, frames: Iterable[Frame]) -> tuple[Scored, State]:
+    def given(self, frames: Iterable[Frame]) -> tuple[FrameScore, State]:
         """Score one record of every exposure, and learn from them.
+
+        **Whether the errors hold** is in ``status`` of the score, and in its ``reason``
+        in words. With a drift that takes one more image of every exposure, about a
+        third of the time that the law took, and none for a law with ``squares``. A
+        study that draws many visits from one law gets the bare algebra from
+        ``pixels.given(arrange(data), status)``.
 
         **A refused score** is minus infinity, or NaN, and changes nothing: the state is
         the one that came in, and ``Scored.status`` says why. A fit adds it to its sum
@@ -366,8 +514,7 @@ class FrameLaw(eqx.Module):
             frames: The records, in any order.
 
         Returns:
-            The score, whose belief names the mean of a mode in a window
-            ``"identity:mode"``, and the state after these data.
+            The score, and the state after these data.
         """
         frames = tuple(frames)
         by_name = {frame.exposure: frame for frame in frames}
@@ -383,17 +530,129 @@ class FrameLaw(eqx.Module):
         )
         scored = _score(self.pixels, data, status)
         refused = is_unknown(scored.status)
-        state = jax.tree.map(
-            lambda old, new: jnp.where(refused, old, new),
-            self.before,
-            self._state(scored.belief),
+
+        def unless_refused(old, new):
+            return jax.tree.map(lambda x, y: jnp.where(refused, x, y), old, new)
+
+        state = unless_refused(self.before, self._state(scored.belief))
+        again = self._look_again(unless_refused(self.pixels.belief, scored.belief))
+        camera, one_view = self.camera, self.turned < _ONE_VIEW
+        misfit, scatter, shift, left_out = _judge(
+            self.pixels, scored, data, status, again, camera.point, camera.gain
         )
-        return replace(scored, belief=replace(scored.belief, names=self.names)), state
+        shift = dict(zip(state.belief.names, shift, strict=False))
+        holds = misfit <= MISFIT_LIMIT
+        for each in shift.values():
+            holds = holds & _is_small(each)
+        mark = jnp.where(refused | (holds & ~one_view), 0, MISFIT_LEFT_OUT)
+        judged = FrameScore(
+            log_prob=scored.log_prob,
+            status=scored.status | mark,
+            belief=replace(scored.belief, names=self.names),
+            error=scored.error,
+            misfit=misfit,
+            scatter=scatter,
+            shift=shift,
+            left_out=left_out,
+            one_view=one_view,
+            _scored=scored,
+        )
+        return judged, state
+
+    def _look_again(self, found: Gaussian):
+        """Return the mean records at a belief about the drift, and their status.
+
+        None for a law from which the light of a drift does not depart.
+        """
+        drift = self.before.drift
+        if self.camera.squares or not drift.names:
+            return None
+        items = [
+            (case, _rename(found, [f"{i}:{x}" for x in drift.states], drift.states))
+            for i, case in enumerate(self.camera.cases)
+        ]
+        seen, row = _on_each_detector(
+            _look, items, self.camera.detectors, drift, dict(self.camera.options)
+        )
+        places = list(zip(self.camera.detectors, row, strict=True))
+        return tuple(
+            self.arrange([seen[name][k][i] for name, i in places]) for k in (0, 1)
+        )
 
 
 @eqx.filter_jit
 def _score(pixels: SetLaw | GroupedLaw, data, status) -> Scored:
     return pixels.given(data, status)
+
+
+@eqx.filter_jit
+def _judge(pixels, scored, data, status, again, point, gain) -> tuple:
+    """Compare frames with their law, and the camera with the line of the law.
+
+    Args:
+        pixels: The law.
+        scored: Its score of the data.
+        data: The data.
+        status: Their status words.
+        again: The mean records where the drift was found and their status, both as the
+            data, or None for a law that nothing departs from.
+        point: The shared values that stand in the model.
+        gain: What an electron adds to the record of each exposure.
+
+    Returns:
+        The misfit, its scatter, the shift of each unknown and what the line leaves out,
+        as in :class:`FrameScore`.
+    """
+    several = isinstance(pixels, GroupedLaw)
+    laws = pixels.groups if several else (pixels,)
+    belief = pixels.belief
+    stacks = [x if several else (x,) for x in (data, status, pixels.center)]
+    lines = again if several or again is None else tuple((x,) for x in again)
+    there = scored.belief.mean.at[: point.size].set(point)
+    known, rest, missed, lost = [], [], [], []
+    for k, (each, x, words, center) in enumerate(zip(laws, *stacks, strict=True)):
+        good = ~is_unknown(each.status | words)
+        known.append(good)
+        rest.append(jnp.where(good, x - center, 0.0))
+        if lines is None:
+            missed.append(jnp.zeros_like(rest[k]))
+            continue
+        reads = jnp.array(each.reads, dtype=jnp.int32)
+        line = each.mean + jnp.einsum("eyxk,ek->eyx", each.response, there[reads])
+        seen = good & ~is_unknown(lines[1][k])
+        missed.append(jnp.where(seen, lines[0][k] - line, 0.0))
+        lost.append(good.any(axis=(1, 2)) & ~seen.any(axis=(1, 2)))
+    both = tuple(jnp.stack(x, axis=-1) for x in zip(rest, missed, strict=True))
+    solved = scored.solve(both if several else both[0])
+    solved = solved if several else (solved,)
+
+    chi = count = spread = 0.0
+    moved = jnp.zeros(len(belief.names))
+    for k, (each, own) in enumerate(zip(laws, solved, strict=True)):
+        chi += jnp.vdot(rest[k], own[..., 0])
+        reads = jnp.array(each.reads, dtype=jnp.int32)
+        response = jnp.where(known[k][..., None], each.response, 0.0)
+        # The light that was found beside that expected, and the noise that it brings.
+        learned = (scored.belief.mean - belief.mean)[reads]
+        more = jnp.einsum("eyxk,ek->eyx", response, learned) + missed[k]
+        each_e = gain[k][:, None, None]
+        variance = jnp.where(known[k], each.noise.variance, 1.0)
+        light = jnp.where(known[k], variance - each.noise.after, 0.0)
+        noise = jnp.maximum(light + each_e * more, 0.0) - light + variance
+        share = jnp.where(known[k], noise / variance, 0.0)
+        count += jnp.sum(share)
+        # A photon count has a fourth moment above that of a normal law.
+        spread += jnp.sum(2 * share**2 + each_e**2 * light / variance**2)
+        along = jnp.einsum("eyxk,eyx->ek", response, own[..., 1])
+        moved = moved.at[reads].add(along)
+    some = spread > 0
+    scatter = jnp.sqrt(jnp.where(some, spread, 1.0))
+    misfit = (chi - count) / scatter
+    width = jnp.sqrt(jnp.sum(scored.belief.root**2, axis=1))
+    away = -(belief.root @ (belief.root.T @ moved)) / jnp.where(width > 0, width, 1.0)
+    if lost:
+        away = jnp.where(jnp.any(jnp.concatenate(lost)), jnp.inf, away)
+    return misfit, scatter, away, tuple(missed) if several else missed[0]
 
 
 @eqx.filter_jit
@@ -562,6 +821,11 @@ class _Case(eqx.Module):
     drift: Wavefront | None
     moved: tuple[int, ...] = eqx.field(static=True)  # the shared leaves of parts
 
+    def here(self) -> Array:
+        """Return the shared values that stand in the model."""
+        leaves = jax.tree.leaves(self.parts)
+        return jnp.concatenate((jnp.zeros(0), *(leaves[i].ravel() for i in self.moved)))
+
     def ready(self, values) -> PreparedExposure:
         """Return the exposure with other shared values."""
         leaves, structure = jax.tree.flatten(self.parts)
@@ -573,15 +837,50 @@ class _Case(eqx.Module):
         return prepare({"": scene}, observatory, self.exposure)
 
 
-def _expand(case: _Case, width: int, slopes: bool, options: dict):
+class _Camera(eqx.Module):
+    """The exposures of a law, to draw them at another drift.
+
+    Attributes:
+        cases: The exposures.
+        detectors: The name of the detector of each.
+        options: What ``collect`` was told, by name.
+        point: The shared values that stand in the model.
+        gain: What an electron adds to the record of each exposure, one array for each
+            group of pixels.
+        squares: Whether the law holds the squares of the drift.
+    """
+
+    cases: tuple[_Case, ...]
+    detectors: tuple[str, ...] = eqx.field(static=True)
+    options: tuple[tuple[str, int | None], ...] = eqx.field(static=True)
+    point: Array
+    gain: tuple[Array, ...]
+    squares: bool = eqx.field(static=True)
+
+
+def _look(item, drift: Process, options: dict):
+    """Return the mean record of an exposure at a belief about its drift, and marks."""
+    case, found = item
+    ready = case.ready(case.here())
+    window = _over_window(drift, found, found, ready.stop_s - ready.start_s)
+    record = read(ready, collect(ready, window, **options).total())
+    return record.data, record.status
+
+
+def _pairs(count: int) -> tuple[np.ndarray, np.ndarray]:
+    """Return the two places of each product of two of some modes."""
+    return np.triu_indices(count)
+
+
+def _expand(case: _Case, width: int, slopes: bool, squares: bool, options: dict):
     """Return the line that stands for the record of an exposure, and its light.
 
     The line is its value where all unknowns are zero, and its slopes: first those in
     the shared values, filled up to ``width`` columns, then those in the modes. Without
-    ``slopes`` it stays at the predicted modes, and has no columns for them.
+    ``slopes`` it stays at the predicted modes, and has no columns for them. With
+    ``squares`` those in the products of two modes follow.
     """
-    drift, leaves = case.drift, jax.tree.leaves(case.parts)
-    here = jnp.concatenate((jnp.zeros(0), *(leaves[i].ravel() for i in case.moved)))
+    drift, here = case.drift, case.here()
     there = jnp.zeros(0) if drift is None else drift.mean_nm
 
     def predict(values, mean_nm, spread_nm):
@@ -597,7 +896,8 @@ def _expand(case: _Case, width: int, slopes: bool, options: dict):
         _, each = jax.jvp(
             lambda q: ready.detector.read_out(q, ready.plan), (charge.data,), (even,)
         )
-        rest = record.status, charge.data, light.starlight_e * jnp.max(each)
+        gain = jnp.max(each)
+        rest = record.status, charge.data, light.starlight_e * gain, gain
         return record.data, rest
 
     def line(function, point):
@@ -611,9 +911,7 @@ def _expand(case: _Case, width: int, slopes: bool, options: dict):
         return jax.vmap(along, out_axes=axes)(jnp.eye(point.size))
 
     spread = None if drift is None else drift.spread_nm
-    mean, shared, (words, charge, starlight) = line(
-        lambda values: predict(values, there, spread), here
-    )
+    mean, shared, rest = line(lambda values: predict(values, there, spread), here)
     # The scatter is of second order already. It changes a slope at third order, and
     # would make each of these images as dear as the mean.
     modes = jnp.zeros((*mean.shape, 0))
@@ -622,8 +920,68 @@ def _expand(case: _Case, width: int, slopes: bool, options: dict):
         mean = mean - modes @ there
     mean = mean - shared @ here
     idle = jnp.zeros((*mean.shape, width - here.size))
-    response = jnp.concatenate((shared, idle, modes), axis=-1)
-    return mean, response, words, charge, starlight
+    products = jnp.zeros((*mean.shape, 0))
+    if squares:
+        i, j = _pairs(there.size)
+
+        def bend(pair):
+            """Return the second derivative of the record along two modes."""
+            one, other = pair
+
+            def slope(nm):
+                return jax.jvp(lambda x: predict(here, x, None)[0], (nm,), (one,))[1]
+
+            return jax.jvp(slope, (there,), (other,))[1]
+
+        unit = jnp.eye(there.size)
+        bends = jax.lax.map(bend, (unit[i], unit[j]))
+        products = jnp.moveaxis(bends, 0, -1) * np.where(i == j, 0.5, 1.0)
+    response = jnp.concatenate((shared, idle, modes, products), axis=-1)
+    return mean, response, *rest
+
+
+@eqx.filter_jit
+def _believe_products(drift: Process, starts_s, stops_s) -> Array:
+    """Return a root of the covariance of the products of two modes in some windows.
+
+    A product is the mean of ``x * y`` over a window, less what is expected of it, for
+    two modes of a drift that has settled. Two products share nothing unless they are of
+    the same two modes.
+
+    Returns:
+        Shape ``(E * P, E * P)``, with the ``P`` products of an exposure together.
+    """
+    i, j = _pairs(len(drift.names))
+
+    def both(lag_s):
+        alike = drift.correlation(lag_s)
+        return alike[i] * alike[j]
+
+    size = drift.sigma[i] * drift.sigma[j] * np.where(i == j, 2**0.5, 1.0)
+    alike = window_correlation(both, starts_s, stops_s)
+    # Two cameras that look at the same time have one window, and no triangle.
+    values, vectors = eigh(alike)
+    root = vectors * jnp.sqrt(jnp.clip(values, 0.0))[:, None]
+    count, exposures = len(i), len(starts_s)
+    out = jnp.zeros((exposures, count, count, exposures))
+    out = out.at[:, np.arange(count), np.arange(count)].set(
+        jnp.swapaxes(size[:, None, None] * root, 0, 1)
+    )
+    return out.reshape(exposures * count, count * exposures)
+
+
+def _require_settled(state: State, drift: Process) -> None:
+    """Refuse a state in which the drift is not as it is when nobody has looked."""
+    modes = state.belief.select(drift.names)
+    if is_concrete((modes, drift)):
+        width = np.sqrt(np.sum(np.asarray(modes.root) ** 2, axis=1))
+        if np.any(np.asarray(modes.mean)) or not np.allclose(
+            width, drift.sigma, rtol=_ROUNDED, atol=0
+        ):
+            raise ValueError(
+                "this law takes a settled drift, and the state has seen frames. Score "
+                "all exposures in one call"
+            )
 
 
 def _copy_shared(sky, observatory, shared):
@@ -709,6 +1067,7 @@ def law(
     nodes: int | None = None,
     time_bins: int = 1,
     drift_slopes: bool = True,
+    squares: bool = False,
 ) -> FrameLaw:
     """Return the joint law of the records of some exposures.
 
@@ -758,6 +1117,11 @@ def law(
             which costs an image. Then this is no law of the records, but the part of
             one that holds the drift itself, such as
             :func:`~coronagraphoto.near.law_near`.
+        squares: True holds light that is quadratic in the drift, for a drift that is
+            not small, and then nothing has to be expanded again. ``M`` modes take
+            ``M (M + 1) / 2`` more images of each exposure, which stay in memory, and as
+            many unknowns. The drift has to be settled: no slews, no state that has seen
+            frames, and no ``about``.
     """
     exposures = tuple(exposures)
     names = tuple(exposure.identity for exposure in exposures)
@@ -778,6 +1142,13 @@ def law(
     _check_call(prepared, state)
     detectors = _detectors_of(observatory, exposures)
     timeline, slews = _timeline(exposures, prepared, detectors)
+    if squares:
+        if about is not None or any(slew is not None for slew in slews):
+            raise ValueError(
+                "squares take a drift that has settled, about its own mean: leave out "
+                "about, and score exposures after a slew without squares"
+            )
+        _require_settled(state, drift)
     head = timeline[0].members[0]
     first_s = prepared[head].start_s
     clock_s = first_s if state.clock_s is None else state.clock_s
@@ -854,12 +1225,30 @@ def law(
         idle = widest[len(reads[i]) :]  # their columns are zero
         first = len(kept) + i * len(states)
         own = range(first, first + len(modes))  # the camera sees no lead of a drive
-        reads[i] += [*idle, *(own if drift_slopes else ())]
+        count = len(_pairs(len(modes))[0]) if squares else 0
+        first = len(kept) + len(means) + i * count
+        products = range(first, first + count)
+        reads[i] += [*idle, *(own if drift_slopes else ()), *products]
 
     options = dict(nodes=nodes, time_bins=time_bins)
     lines, row = _on_each_detector(
-        _expand, cases, detectors, len(widest), drift_slopes, options
+        _expand, cases, detectors, len(widest), drift_slopes, squares, options
     )
+    after = replace(
+        before, clock_s=end_s, predicted=predicted, belief=belief.select(kept)
+    )
+    if squares:
+        pairs = [
+            f"{modes[i]}*{modes[j]}" for i, j in zip(*_pairs(len(modes)), strict=True)
+        ]
+        places = [f"{i}:{pair}" for i in range(len(exposures)) for pair in pairs]
+        means += [f"{name}:{pair}" for name in names for pair in pairs]
+        starts_s, stops_s = (jnp.stack(x) for x in zip(*windows, strict=True))
+        belief = Gaussian(
+            (*belief.names, *places),
+            jnp.concatenate((belief.mean, jnp.zeros(len(places)))),
+            block_diag(belief.root, _believe_products(drift, starts_s, stops_s)),
+        )
     charges = [lines[name][3][k] for name, k in zip(detectors, row, strict=True)]
     held = charges if noise_charge is None else noise_charge
     held = jax.tree.map(as_float_leaf, held)
@@ -867,13 +1256,14 @@ def law(
         raise ValueError(f"noise_charge needs one image for each of {list(names)}")
 
     groups = _groups_of(names, detectors, images)
-    laws = []
+    laws, gains = [], []
     for places, one in groups:
         line = lines[detectors[places[0]]]
         if len(places) < len(line[0]):  # the detector has other groups too
             at = np.array([row[i] for i in places])
             line = jax.tree.map(lambda x, at=at: x[at], line)
-        mean, response, words, charge, starlight = line
+        mean, response, words, charge, starlight, gain = line
+        gains.append(gain)
         noise = _join_noise([prepared[i] for i in places], [held[i] for i in places])
         # Starlight that changes between exposures and is smooth in space belongs here,
         # as a term of the noise before the coupling. Its mean is in the mean already.
@@ -886,9 +1276,7 @@ def law(
         laws.append(SetLaw(mean, words, noise, unknown, response, belief, mine))
     pixels = laws[0] if len(laws) == 1 else GroupedLaw(laws, belief)
     alike = len({charge.shape for charge in charges}) == 1
-    after = replace(
-        before, clock_s=end_s, predicted=predicted, belief=belief.select(kept)
-    )
+    point = jnp.concatenate((jnp.zeros(0), *(value.ravel() for value in copies)))
     return FrameLaw(
         pixels,
         jnp.stack(charges) if alike else tuple(charges),
@@ -897,7 +1285,29 @@ def law(
         (*kept, *means),
         before,
         after,
+        _least_turn(images, exposures, prepared),
+        _Camera(
+            tuple(cases),
+            tuple(detectors),
+            tuple(options.items()),
+            point,
+            tuple(gains),
+            squares,
+        ),
     )
+
+
+def _least_turn(images, exposures, prepared) -> Array:
+    """Return ``FrameLaw.turned`` of a call."""
+    least = jnp.inf
+    for one in images:
+        mine = [i for i, e in enumerate(exposures) if e.identity in one.exposures]
+        if len({exposures[i].target for i in mine}) > 1:
+            continue
+        rolls = jnp.stack([prepared[i].pointing.at(0.5).roll_deg for i in mine])
+        half = jnp.radians(rolls[:, None] - rolls) / 2
+        least = jnp.minimum(least, 2 * jnp.max(jnp.abs(jnp.sin(half))))
+    return least
 
 
 def _images_of(image, exposures) -> tuple[StarImage, ...]:

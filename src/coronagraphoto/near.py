@@ -1,10 +1,11 @@
 """The law of a visit on the few pixels around a planet, with all of the starlight.
 
 :func:`~coronagraphoto.visit.law` follows whole frames. What it leaves out is starlight
-that nobody predicts, and light that is quadratic in a drift. Both vary together over
-the width of a speckle and with signs of their own, so they need a covariance between
-pixels. A planet is measured in a few of them, and there the covariance is a small dense
-matrix, made from the facts that the telescope and its optics already state::
+that nobody predicts, and light that is quadratic in a drift unless it is told
+``squares=True``. Both vary together over the width of a speckle and with signs of their
+own, so they need a covariance between pixels. A planet is measured in a few of them,
+and there the covariance is a small dense matrix, made from the facts that the telescope
+and its optics already state::
 
     near = law_near(sky, observatory, exposures, place_arcsec, state)
     belief, log_prob = near.given(frames)          # the planet's light and its error
@@ -12,6 +13,14 @@ matrix, made from the facts that the telescope and its optics already state::
     near.visit_time_s("planet[0]", 5e-3)           # the time that reaches one of 5e-3
 
 The error of a measurement and the time that it takes are one calculation.
+
+**Which law.** This one is for errors that nobody names, and for the time of a visit.
+For a drift in named modes the law of whole frames with ``squares=True`` holds the same
+light at every place at once, and maps are made from it.
+
+**What it asks of an optic** is the field of the star (``fields``) and the axes on which
+it takes points (``clock_rad``). The pupil is asked for only where an instrument names
+an unknown error. So a ``DeliveredStar`` will do for errors that are modes with names.
 """
 
 from collections.abc import Iterable, Mapping
@@ -36,11 +45,18 @@ from skyscapes.scene import Scene
 from coronagraphoto.exposure import Exposure, Frame, prepare_all
 from coronagraphoto.observation import positive_light
 from coronagraphoto.observatory import Observatory
-from coronagraphoto.visit import State, _drift_of, _join_noise, _values, law, settled
+from coronagraphoto.visit import (
+    _ROUNDED,
+    State,
+    _drift_of,
+    _join_noise,
+    _require_settled,
+    _values,
+    law,
+    settled,
+)
 
 __all__ = ["NearLaw", "law_near"]
-
-_ROUNDED = 1e-9  # tol: algorithm, a relative difference that only rounding makes
 
 
 class NearLaw(eqx.Module):
@@ -398,10 +414,10 @@ def _couple(kernel, rows, columns, detector):
 
 @eqx.filter_jit
 def _find_star(scene, passband, start_s, stop_s, observer, pointing):
-    """Return the place of the star on the detector, and its flux at each node."""
+    """Return the place of the star on the detector, its diameter, and its fluxes."""
     light = sources(scene, passband, start_s, stop_s, observer)
     place = pointing.at(0.5).detector_offsets_arcsec(*light.offset_arcsec[0], parity=-1)
-    return jnp.stack(place), light.flux[0]
+    return jnp.stack(place), light.diameter_arcsec[0], light.flux[0]
 
 
 @eqx.filter_jit
@@ -413,16 +429,16 @@ def _look(optics, nodes_nm, wavefronts, pose, star, drift, errors, axis, patch, 
         nodes_nm: Wavelength of each node.
         wavefronts: Names of the drifting modes, and the command or None.
         pose: Where the detector sits, or None.
-        star: Its place, and the electrons per second at each node that one of the four
-            places in a pixel stands for, for a field of one per arcsecond.
+        star: Its place and diameter, and the electrons per second at each node that one
+            of the four places in a pixel stands for, for a field of one per arcsecond.
         drift: Standard deviation, memory and settling time of each mode, the last
             None for modes that follow at once.
         errors: The unknown errors of the visit, each with whether it reaches here.
-        axis: Cycles per meter of the ripples along each axis.
+        axis: Cycles per meter of the ripples along each axis, or None without errors.
         patch: The pixels.
         size: Magnification of the pupil, or None.
     """
-    (names, command), (place, electrons), (sigma, tau_s, settle_s) = (
+    (names, command), (place, diameter, electrons), (sigma, tau_s, settle_s) = (
         wavefronts,
         star,
         drift,
@@ -435,7 +451,7 @@ def _look(optics, nodes_nm, wavefronts, pose, star, drift, errors, axis, patch, 
             wavefront = wavefront if command is None else wavefront + command
 
         def at_points(grid, rows, columns):
-            seen = optics.fields(place, None, nodes_nm, grid, wavefront, pose)
+            seen = optics.fields(place, diameter, nodes_nm, grid, wavefront, pose)
             return seen[..., rows, columns]
 
         seen = patch.on(at_points)
@@ -444,10 +460,10 @@ def _look(optics, nodes_nm, wavefronts, pose, star, drift, errors, axis, patch, 
     still = jnp.zeros(len(names))
     known = field(still)
     slopes = jax.jacfwd(field)(still) if names else jnp.zeros((*known.shape, 0))
-    pupil = optics.pupil_axes_m()
-    if size is not None:
-        pupil = tuple(size * jnp.asarray(places) for places in pupil)
     if errors:
+        pupil = optics.pupil_axes_m()
+        if size is not None:
+            pupil = tuple(size * jnp.asarray(places) for places in pupil)
         answer = patch.on(
             lambda *points: optics.pupil_response(
                 nodes_nm, *points, command, pose, place
@@ -459,11 +475,9 @@ def _look(optics, nodes_nm, wavefronts, pose, star, drift, errors, axis, patch, 
             for error, one in errors
         ]
         powers = jnp.stack(powers, axis=1)
+        ripples = Ripples.across(answer, pupil, axis)
     else:
-        shape = len(nodes_nm), len(known) // len(nodes_nm), known.shape[1]
-        answer = jnp.zeros((*shape, len(pupil[1]), len(pupil[0])))
-        powers = jnp.zeros((2, 0, len(axis) // 2 + 1, len(axis)))
-    ripples = Ripples.across(answer, pupil, axis)
+        ripples, powers = Ripples.none(*known.shape), jnp.zeros((2, 0, 1, 1))
     copies = len(known) // len(nodes_nm)  # polarizations, which add as light
     root = jnp.sqrt(jnp.repeat(electrons, copies))[:, None]
     settle = None
@@ -514,7 +528,10 @@ def _view_stars(exposures, ready, patches, drift):
     for one in ready:
         for name in one.instrument.unknown:
             unknown.setdefault(name, one.telescope.unknown[name])
-    axis = wave_axis([one.pupil_axes_m() for one in ready])
+    # The pupil is asked for where an error lies anywhere on it, and not otherwise.
+    axis = None
+    if unknown:
+        axis = jnp.asarray(wave_axis([one.pupil_axes_m() for one in ready]))
     keys, views, view = [], [], []
     for i, (exposure, one, patch) in enumerate(
         zip(exposures, ready, patches, strict=True)
@@ -522,21 +539,23 @@ def _view_stars(exposures, ready, patches, drift):
         instrument = one.instrument
         optics, nodes_nm = instrument.optics, jnp.asarray(instrument.rule.nodes_nm)
         where = one.telescope.observer, one.pointing
-        place, flux = _find_star(
+        place, diameter, flux = _find_star(
             one.scene, one.passband, one.start_s, one.stop_s, *where
         )
-        place = one.magnified(place)
+        place, diameter = one.magnified(place), one.magnified(diameter)
         # Another roll may round the place of a star on the axis in another way.
         width = lambda_d_to_arcsec(1.0, nodes_nm[0], optics.diameter_m)
         place = jnp.round(place / width, 9) * width + 0.0
-        numbers = _tell_apart((place, flux, one.command))
+        # Errors on the pupil are carried from the middle of the star alone.
+        diameter = None if unknown else diameter
+        numbers = _tell_apart((place, diameter, flux, one.command))
         numbers = i if numbers is None else numbers
         key = exposure.instrument, exposure.settings, numbers
         if key not in keys:
             electrons = flux * instrument.response(one.telescope, one.detector)
             area = one.detector.grid.pixel_area / len(patch.read)
             electrons = positive_light(electrons * instrument.rule.weights_nm)
-            star = place, electrons * area
+            star = place, diameter, electrons * area
             errors = [
                 (error, float(name in instrument.unknown))
                 for name, error in unknown.items()
@@ -551,7 +570,7 @@ def _view_stars(exposures, ready, patches, drift):
                     star,
                     (drift.sigma, drift.tau_s, drift.settle_s),
                     errors,
-                    jnp.asarray(axis),
+                    axis,
                     patch,
                     one.magnification,
                 )
@@ -582,16 +601,7 @@ def _check(exposures, ready, state, drift) -> None:
             raise ValueError("this law holds images, and not spectra")
         if not one.detector.gaussian_reads:
             raise ValueError("the record of this detector is not linear in the light")
-    modes = state.belief.select(drift.names)
-    if is_concrete((modes, drift)):
-        width = np.sqrt(np.sum(np.asarray(modes.root) ** 2, axis=1))
-        if np.any(np.asarray(modes.mean)) or not np.allclose(
-            width, drift.sigma, rtol=_ROUNDED, atol=0
-        ):
-            raise ValueError(
-                "this law takes a settled drift, and the state has seen frames. Score "
-                "all exposures in one call"
-            )
+    _require_settled(state, drift)
 
 
 def law_near(
@@ -610,6 +620,7 @@ def law_near(
 
     The errors of the wavefront are those that each instrument names in ``unknown``. All
     exposures see one pattern of each, whatever their star, color, command or camera.
+    With such errors the star counts as a point, and otherwise it has its diameter.
 
     **Normal approximation.** The mean and the covariance are exact while the fields are
     linear in the errors. Starlight itself is not normal: a few errors that nobody
