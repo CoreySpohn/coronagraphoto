@@ -507,7 +507,7 @@ class FrameLaw(eqx.Module):
         ``pixels.given(arrange(data), status)``.
 
         **A refused score** is minus infinity, or NaN, and changes nothing: the state is
-        the one that came in, and ``Scored.status`` says why. A fit adds it to its sum
+        the one that came in, and ``status`` says why. A fit adds it to its sum
         like any other, because that is what rejects the trial. A sum without the
         refused calls grows by leaving them out. Outside of a fit a later exposure can
         be scored from the state. If a slew of the refused exposures still matters, go
