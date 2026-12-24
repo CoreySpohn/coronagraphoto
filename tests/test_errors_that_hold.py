@@ -18,9 +18,10 @@ from priorities import Gaussian, Process
 
 from coronagraphoto.exposure import prepare
 from coronagraphoto.frames import simulate
+from coronagraphoto.leftover import Leftover
 from coronagraphoto.observation import collect, read
 from coronagraphoto.observatory import Observatory, Telescope
-from coronagraphoto.visit import Shared, StarImage, law, settled
+from coronagraphoto.visit import Shared, law, settled
 from tests.test_visit import MODES, SKY, frames_of, telescope, visit
 
 pytestmark = pytest.mark.float64_only(reason="starlight of thousands of electrons")
@@ -234,7 +235,7 @@ def test_a_star_image_that_one_roll_sees_is_marked():
     )
     for chosen, marked in (((0, 1), True), ((0, 2), False), ((0, 3), False)):
         some = [exposures[i] for i in chosen]
-        image = StarImage([e.identity for e in some], 1e-9)
+        image = Leftover([e.identity for e in some], floor=1e-9, common=1)
         joint = law_of(observatory, some, image=image)
         score, _ = joint.given(frames_of(joint.pixels.center, some))
         assert bool(score.status == MISFIT_LEFT_OUT) is marked
@@ -266,7 +267,7 @@ def test_an_error_of_two_shapes_is_a_drift_that_stays_and_no_star_image():
     drawn = jax.lax.map(light, errors_nm) - light(jnp.zeros(2))
     rms = jnp.sqrt(jnp.mean(drawn**2, axis=0)) / collect(ready).starlight_e
     laws = (
-        law_of(still, pair, image=StarImage(("a", "b"), rms)),
+        law_of(still, pair, image=Leftover(("a", "b"), floor=rms, common=1)),
         law_of(truth, pair, squares=True),
     )
 

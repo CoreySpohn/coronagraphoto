@@ -13,10 +13,10 @@ from optixstuff.light import Image, Wavefront
 from skyscapes.scene import Scene
 
 from coronagraphoto.exposure import Exposure, Frame, _detectors_of, prepare_all
-from coronagraphoto.observation import _both, collect, read
+from coronagraphoto.leftover import Leftover, light_of
+from coronagraphoto.observation import COMPONENTS, _both, collect, read
 from coronagraphoto.observatory import Observatory
 from coronagraphoto.visit import (
-    StarImage,
     _drift_of,
     _images_of,
     _on_each_detector,
@@ -32,7 +32,7 @@ def simulate(
     exposures: Iterable[Exposure],
     key: Array,
     *,
-    image: StarImage | Iterable[StarImage] | None = None,
+    image: Leftover | Iterable[Leftover] | None = None,
     windows: int = 8,
     time_bins: int = 1,
 ) -> tuple[Frame, ...]:
@@ -53,10 +53,12 @@ def simulate(
             :func:`~coronagraphoto.visit.law`.
         key: PRNG key. The history of the drift is a function of it and of time alone,
             the noise of a read of it and the identity of the exposure, a slew's kick of
-            it and the second nearest to the first start after the slew, and a star
-            image of it and the identities that the image names. So visits may be drawn
-            one by one with one key. Two slews that end in one second are drawn alike.
-        image: Star image that exposures share, or several, each drawn once, or None.
+            it and the second nearest to the first start after the slew, and leftover
+            light of it and the identities that it names. So visits may be drawn one by
+            one with one key. Two slews that end in one second are drawn alike.
+        image: Starlight that the optics do not predict and that exposures share, or
+            several such, each drawn once, or None. What follows a number with an
+            infinite width is not drawn, since nothing says how large it is.
         windows: Parts of an exposure in which the wavefront holds still. The scatter of
             the drift inside one of them is missing from the light. That of the history
             is there.
@@ -66,12 +68,7 @@ def simulate(
     prepared = prepare_all(sky, observatory, exposures)
     drift = _drift_of(observatory.telescope)
     path_key, image_key, read_key, kick_key = _keys_of(key)
-    # Noise is keyed by what it belongs to, never by a place in a list.
-    drawn = {
-        name: (one, _named_key(image_key, *sorted(one.exposures)))
-        for one in _images_of(image, exposures)
-        for name in one.exposures
-    }
+    leftovers = _images_of(image, exposures)
     detectors = _detectors_of(observatory, exposures)
     timeline, slews = _timeline(exposures, prepared, detectors)
     path, clock_s = drift.path(path_key), prepared[timeline[0].members[0]].start_s
@@ -84,31 +81,39 @@ def simulate(
         if kick is not None:
             slewed_nm = _slew(drift, slewed_nm, kick, kick_key, first_s)
         for i in cluster.members:
-            exposure, one = exposures[i], prepared[i]
+            one = prepared[i]
             window_s = one.start_s, one.stop_s
             wavefronts_nm = _in_windows(
                 drift, path, slewed_nm, clock_s, window_s, windows
             )
-            pattern = jnp.zeros(one.detector.charge_grid.shape)
-            if exposure.identity in drawn:
-                shared, seed = drawn[exposure.identity]
-                pattern = shared.sd * jax.random.normal(seed, pattern.shape)
-            light = replace(one, slew_kick_nm=None, noise=None)
-            items[i] = (light, wavefronts_nm, pattern)
+            items[i] = (replace(one, slew_kick_nm=None, noise=None), wavefronts_nm)
     collected, row = _on_each_detector(
         _collect_in_windows, items, detectors, drift.names, time_bins
     )
+    seen = [
+        [each[k] for each in collected[name]]
+        for name, k in zip(detectors, row, strict=True)
+    ]
+    # Noise is keyed by what it belongs to, never by a place in a list.
+    for one in leftovers:
+        at = [i for i, each in enumerate(exposures) if each.identity in one.exposures]
+        mine = _named_key(image_key, *sorted(one.exposures))
+        light = [jnp.stack([seen[i][k] for i in at]) for k in (2, 3)]
+        some = [exposures[i] for i in at], [prepared[i] for i in at]
+        drawn = light_of(one, *some, *light).patterns().sample(mine)
+        for i, more in zip(at, drawn, strict=True):
+            seen[i][0] = seen[i][0] + more
 
     frames = []
     for i, (exposure, one) in enumerate(zip(exposures, prepared, strict=True)):
-        charge, words = (each[row[i]] for each in collected[detectors[i]])
+        charge, words = seen[i][:2]
         mine = _named_key(read_key, exposure.identity)
         frames.append(_draw(exposure.identity, one, charge, words, mine))
     return tuple(frames)
 
 
 def _keys_of(key) -> tuple[Array, Array, Array, Array]:
-    """Return the keys of the drift, the star images, the reads and the slews."""
+    """Return the keys of the drift, the leftovers, the reads and the slews."""
     path_key, image_key, key = jax.random.split(key, 3)
     return path_key, image_key, *jax.random.split(key)
 
@@ -177,8 +182,12 @@ def _draw(identity, ready, charge, words, key) -> Frame:
 
 
 def _collect_in_windows(item, modes, time_bins):
-    """Return the charge of an exposure while its wavefront moves, and its status."""
-    ready, wavefronts_nm, pattern = item
+    """Return what an exposure collects while its wavefront moves.
+
+    Returns:
+        The charge, its status, that of the star alone, and the electrons of the star.
+    """
+    ready, wavefronts_nm = item
     ready, past = _split_history(ready, len(wavefronts_nm))
 
     def in_window(window):
@@ -197,12 +206,12 @@ def _collect_in_windows(item, modes, time_bins):
         )
         wavefront = _both(Wavefront(modes, nm) if modes else None, known)
         light = collect(part, wavefront, time_bins=time_bins)
-        charge = light.total()
-        return charge.data, charge.status, light.starlight_e
+        charge, star = light.total(), light.charge.data[COMPONENTS.index("star")]
+        return charge.data, charge.status, star, light.starlight_e
 
     count = len(wavefronts_nm)
-    charge, words, starlight_e = jax.lax.map(
+    charge, words, star, starlight_e = jax.lax.map(
         in_window, (jnp.arange(count), wavefronts_nm, past)
     )
     words = jnp.bitwise_or.reduce(words, axis=0)
-    return charge.mean(axis=0) + starlight_e.mean(axis=0) * pattern, words
+    return charge.mean(axis=0), words, star.mean(axis=0), starlight_e.mean(axis=0)

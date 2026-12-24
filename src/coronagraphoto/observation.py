@@ -83,7 +83,7 @@ class Collected(eqx.Module):
             neighbors are coupled. Its axis ``"component"`` follows ``COMPONENTS``. The
             dark charge is not in it.
         starlight_e: Electrons that the star would give if the optics let all of its
-            light pass. It is the size of a star image that exposures share.
+            light pass.
         missing_e: The same for the sources of each component that the optics could not
             place, shape (6,). Their light is not in ``charge``, and near them a pixel
             is unknown. The disk, the local sky and the glow of warm parts have no
