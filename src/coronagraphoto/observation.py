@@ -705,6 +705,14 @@ def source_response(
     the local zodiacal light of the scene and the glow of warm parts come as levels,
     named ``target.disk``, ``target.local_sky`` and ``target.thermal``.
 
+    **A detector that counts photons** records less of a source the fuller its pixels
+    are, and the slope is that at all the light of this sky, where a law of the same sky
+    and wavefront stands. A source that the sky does not hold then reads low, by about
+    ``x / 5`` of its light for ``x`` electrons per frame in its brightest pixel, and
+    its own photons are missing in the noise. So put the spectrum that was found into
+    the sky, and make the law, the response and the measurement once more, until it
+    stays: one more round was enough at 0.4 electrons per frame, and two at 2.
+
     Args:
         sky: The scene of each target, by name, as the law has it.
         observatory: The observatory.
@@ -724,8 +732,6 @@ def source_response(
     if (planet is None) == (offset_arcsec is None):
         raise ValueError("give either a planet of the scene or offset_arcsec")
     ready = prepare(sky, observatory, exposure)
-    if not ready.detector.gaussian_reads:
-        raise ValueError("the record of this detector is not linear in the light")
     passband, scene = ready.passband, ready.scene
     observer = ready.telescope.observer
     seen = sources(scene, passband, ready.start_s, ready.stop_s, observer)
@@ -756,7 +762,7 @@ def source_response(
         "thermal": bool(warm),
     }
     at = tuple(COMPONENTS.index(name) for name in present if present[name])
-    image, levels = _response(ready, offset, moved, wavefront, at)
+    image, levels = _response(ready, offset, moved, wavefront, at, True)
     names = [f"{exposure.target}.{COMPONENTS[i]}" for i in at]
     return SourceResponse(
         image,
@@ -837,15 +843,15 @@ def place_responses(
 
     Each record is the slope at no light. For a detector that counts photons, whose
     record bends, an electron adds less in a pixel that already holds some. Multiply by
-    the slope of ``detector.read_out`` at the charge of the exposure over that at no
-    charge.
+    what ``detector.push_forward`` gives an even charge at that of the exposure, over
+    what it gives at no charge.
     """
     upright = replace(ready, pointing=Pointing(0.0))
 
     def at(place):
         # At roll zero, +x of the detector is west and +y is north.
         offset = place * jnp.array([-1.0, 1.0]) / upright.magnified(1.0)
-        image, _ = _response(upright, offset, None, None, ())
+        image, _ = _response(upright, offset, None, None, (), False)
         return image.weigh("node", jnp.asarray(spectrum))
 
     images = jax.lax.map(at, jnp.asarray(places_arcsec), batch_size=batch_size)
@@ -853,8 +859,11 @@ def place_responses(
 
 
 @eqx.filter_jit
-def _response(ready, offset, moved_arcsec, wavefront, components):
-    """Return the record of one unit of light at each node, and of some components."""
+def _response(ready, offset, moved_arcsec, wavefront, components, among_light):
+    """Return the record of one unit of light at each node, and of some components.
+
+    ``among_light`` takes them on top of all the light of the scene, else alone.
+    """
     instrument, detector, plan = ready.instrument, ready.detector, ready.plan
     rule, camera = instrument.rule, instrument.camera
     grid = detector.cells() if camera is None else camera.cells()
@@ -867,16 +876,18 @@ def _response(ready, offset, moved_arcsec, wavefront, components):
     if moved_arcsec is None and ready.pointing.roll_stop_deg is None:
         places = places[:1]
 
+    dark = held = jnp.zeros(detector.charge_grid.shape)
+    # A record that is linear says the same at any charge, and at none for free.
+    bends = among_light and not detector.gaussian_reads
+    if components or bends:
+        light = collect(ready, wavefront)
+        if bends:
+            held = light.total().data
+
     def slope(charge):
         """Return what a charge adds to the record, marked as a record without it."""
-
-        def record(data):
-            image = read(ready, replace(charge, data=data))
-            return image.data, image
-
-        dark = jnp.zeros_like(charge.data)
-        _, added, marked = jax.jvp(record, (dark,), (charge.data,), has_aux=True)
-        return eqx.tree_at(lambda x: x.data, marked, added)
+        marked = read(ready, replace(charge, data=dark))
+        return replace(marked, data=detector.push_forward(charge.data, held, plan))
 
     def at_node(node):
         nm, value = node[0], node[1] / len(places)
@@ -892,10 +903,7 @@ def _response(ready, offset, moved_arcsec, wavefront, components):
 
     nodes = jnp.asarray(rule.nodes_nm), each * plan.live_time_s
     image = replace(jax.lax.map(at_node, nodes), axes=("node",))
-    levels = ()
-    if components:
-        charge = collect(ready, wavefront).charge
-        for i in components:
-            one = replace(charge, data=charge.data[i], status=charge.status[i], axes=())
-            levels += (slope(one).data,)
+    levels = tuple(
+        detector.push_forward(light.charge.data[i], held, plan) for i in components
+    )
     return image, levels

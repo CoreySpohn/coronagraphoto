@@ -8,7 +8,12 @@ from jax.typing import ArrayLike
 from optixstuff import FramePlan
 from optixstuff.light import Image
 
-from coronagraphoto.aperture_counts import Counts, Subtraction, _read_maps
+from coronagraphoto.aperture_counts import (
+    Counts,
+    Subtraction,
+    _floor_status,
+    _read_maps,
+)
 
 
 @eqx.filter_jit
@@ -18,6 +23,7 @@ def ideal_counts(
     electrons: ArrayLike,
     pixels: ArrayLike,
     response: ArrayLike,
+    star_flux: ArrayLike,
     passed: ArrayLike,
     subtraction: Subtraction,
     status: ArrayLike = 0,
@@ -38,6 +44,7 @@ def ideal_counts(
         pixels: Number of pixels under the aperture, a fraction allowed.
         response: Electrons in the whole aperture in one exposure for one
             photon/s/m^2/nm from the planet at each node, shape (Q,).
+        star_flux: Photons/s/m^2/nm of the star at the nodes, shape (Q,).
         passed: The planet's light that passes here over that at the best place.
         subtraction: How the light around the planet is taken away.
         status: One word of ``hwoutils.status`` for what the light does not know.
@@ -64,9 +71,11 @@ def ideal_counts(
     reference = pixels * maps["reference"][:, row, column] + read[1]
     slopes = jnp.maximum(maps["slopes"][:, row, column], 0)
     response = slopes[:, None] * jnp.asarray(response) * flat
+    status = status | _floor_status(subtraction, background[0, 0])
     return Counts(
         background,
         response,
+        response[0] @ jnp.asarray(star_flux),
         read,
         reference,
         passed,

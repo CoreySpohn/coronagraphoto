@@ -9,6 +9,7 @@ so a law that describes speckles wrongly fails against these frames.
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -20,7 +21,7 @@ from priorities import Process
 from skyscapes.scene import Scene
 
 from coronagraphoto.exposure import Exposure, Frame, _detectors_of, prepare_all
-from coronagraphoto.frames import _draw, _named_key, _split_history
+from coronagraphoto.frames import _draw, _in_windows, _named_key, _split_history
 from coronagraphoto.observation import _both, collect
 from coronagraphoto.observatory import Observatory
 from coronagraphoto.visit import _drift_of, _on_each_detector
@@ -60,7 +61,13 @@ def simulate_disturbed(
     edges_s = jnp.stack(
         [jnp.linspace(one.start_s, one.stop_s, windows + 1) for one in ready]
     )
-    moved_nm = jax.vmap(jax.vmap(history.window))(edges_s[:, :-1], edges_s[:, 1:])
+    calm_nm = jnp.zeros(len(drift.states))
+    moved_nm = [
+        _in_windows(
+            drift, history, calm_nm, one.start_s, (one.start_s, one.stop_s), windows
+        )
+        for one in ready
+    ]
     errors = _draw_errors(ready, error_key, (edges_s[:, :-1] + edges_s[:, 1:]) / 2)
     plain = [replace(one, noise=None) for one in ready]
     detectors = _detectors_of(observatory, exposures)
@@ -145,6 +152,7 @@ def _draw_errors(ready, key, times_s) -> list[Array]:
     return errors
 
 
+@eqx.filter_jit
 def _remember(key, flow, noise, shape) -> Array:
     """Draw complex normal numbers at some times, from the steps of one mode.
 

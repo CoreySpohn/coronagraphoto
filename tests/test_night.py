@@ -7,6 +7,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.testbudget.compiles import cache_hit_count, compile_count
 from optixstuff.grids import PixelGrid
 from optixstuff.light import Wavefront
 from physicaloptix.core import Field, PlaneKind
@@ -58,6 +59,23 @@ def test_frames_taken_one_by_one_are_those_of_simulate():
         else:
             np.testing.assert_allclose(alone.data, frame.data, rtol=1e-12)
         left, stop_s = after, prepare(SKY, observatory, exposure).stop_s
+
+
+def test_more_frames_need_no_new_program():
+    """Fails if a study of many draws compiles the camera or the drift at every call.
+
+    Each program stays in memory: with one for the drift of every exposure a study of a
+    hundred visits held a gigabyte.
+    """
+    observatory = telescope()
+
+    def draw(seed):
+        key = jax.random.key(seed)
+        simulate(SKY, observatory, FOUR[:2], key, windows=2)
+        take(SKY, observatory, FOUR[1], key, windows=2)
+        return compile_count() + cache_hit_count()
+
+    assert 0 < draw(0) == draw(1)
 
 
 def test_what_a_frame_alone_refuses():

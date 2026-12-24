@@ -4,6 +4,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from hashlib import sha256
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -84,7 +85,10 @@ def simulate(
             slewed_nm = _slew(drift, slewed_nm, kick, kick_key, first_s)
         for i in cluster.members:
             exposure, one = exposures[i], prepared[i]
-            wavefronts_nm = _in_windows(drift, path, slewed_nm, clock_s, one, windows)
+            window_s = one.start_s, one.stop_s
+            wavefronts_nm = _in_windows(
+                drift, path, slewed_nm, clock_s, window_s, windows
+            )
             pattern = jnp.zeros(one.detector.charge_grid.shape)
             if exposure.identity in drawn:
                 shared, seed = drawn[exposure.identity]
@@ -131,12 +135,14 @@ def _slew(drift, slewed_nm, kick, key, stop_s) -> Array:
     return slewed_nm.at[at].add(kick.sample(_fold_64(key, second)))
 
 
-def _in_windows(drift, path, slewed_nm, since_s, ready, windows) -> Array:
+@eqx.filter_jit
+def _in_windows(drift, path, slewed_nm, since_s, window_s, windows) -> Array:
     """Return the mean wavefront in equal parts of an exposure, ``(windows, M)``.
 
-    What slews left holds at ``since_s`` and decays from there.
+    What slews left holds at ``since_s`` and decays from there. The path is read in a
+    loop, which outside of a compiled function is a new program at every call.
     """
-    edges_s = jnp.linspace(ready.start_s, ready.stop_s, windows + 1)
+    edges_s = jnp.linspace(*window_s, windows + 1)
 
     def mean_nm(start_s, stop_s):
         _, left_nm = drift.coast(slewed_nm, start_s - since_s)
