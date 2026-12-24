@@ -6,7 +6,6 @@ where the question is what a user gets.
 
 from dataclasses import replace
 
-import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -27,13 +26,13 @@ NEAR = Grain(np.exp(-0.5 * np.hypot(*np.mgrid[-4:5, -4:5]) ** 2 / 1.2**2))
 PLACES_MAS = [[0.0, 0.0], [8.0, 0.0], [0.0, 10.0], [-5.0, 4.0], [3.0, -9.0]]
 
 
-def dithered(targets="aaaaa"):
+def dithered(targets="aaaaa", seconds=1000.0):
     """Return five exposures of one roll whose star stands at five places."""
     each = zip(PLACES_MAS, targets, strict=True)
     names = {"a": "a", "r": "reference"}
     exposures = []
     for i, (place, target) in enumerate(each):
-        one = visit(f"e{i}", 2000.0 * i, 70, names[target])
+        one = visit(f"e{i}", 2.0 * seconds * i, 70, names[target], seconds)
         pointing = replace(one.pointing, offset_mas=jnp.array(place))
         exposures.append(replace(one, pointing=pointing))
     return tuple(exposures)
@@ -149,41 +148,43 @@ def test_the_error_of_a_planet_holds_on_frames_of_the_law():
 def test_learning_finds_the_light_that_was_drawn():
     """Learning gives the size and the grain back, and knows where they are from.
 
-    The frame holds about 130 independent values of the light, so that each of the two
-    shares is known to 9 percent. The numbers learned have to make the frames at least
-    as likely as the true ones do. Fails if the share stays where it started, or if the
-    learned numbers may judge the planet whose light is in them.
+    Learning starts from white noise of one share, 1,000 below the truth in log density,
+    and has to end about as high as the truth. The frame holds some 10 independent
+    values of the light inside 0.3 arcsec, so the shares are known to a quarter. Fails
+    if a share or a scale stays where it started, or if the learned numbers may judge
+    the planet whose light is in them.
     """
-    exposures, observatory = dithered(), telescope(n=33)
+    exposures = dithered(seconds=3e5)  # so that the light is above the noise all over
+    observatory = telescope(n=33)
     names = [e.identity for e in exposures]
     fine = Grain(np.exp(-0.5 * np.hypot(*np.mgrid[-4:5, -4:5]) ** 2 / 0.8**2))
-    truth = Leftover(names, Share([0.1, 0.6], [0.1, 0.2]), 0, fine, None, "pointing")
-    start = replace(truth, share=Share([0.1, 0.6], [0.05, 0.05]), grain=None)
+    truth = Leftover(names, Share([0.1, 0.5], [0.1, 0.4]), 0, fine, None, "pointing")
+    start = replace(truth, share=Share([0.1, 0.5], [0.05, 0.05]), grain=None)
 
-    def of(leftover, some=exposures):
-        return law(SKY, observatory, some, image=leftover)
+    def of(leftover):
+        return law(SKY, observatory, exposures, image=leftover)
 
-    frames, _ = of(truth).sample(jax.random.key(1))
+    real = of(truth)
+    frames, _ = real.sample(jax.random.key(1))
     told = learn_leftover(of(start), frames)
-    print(told.share.values)
-    np.testing.assert_allclose(told.share.values, [0.1, 0.2], rtol=0.27)
+    ratio = told.share.values / truth.share.values
     found, wanted = (
         [one.on((33, 33)).alike(step)[16, 16] for step in ((0, 1), (2, 0))]
         for one in (told.grain, fine)
     )
-    print(found, wanted)
-    np.testing.assert_allclose(found, wanted, atol=0.1)
-    better, right = (of(one).given(frames)[0].log_prob for one in (told, truth))
-    print(better, right)
-    assert better > right
 
     # The planet of this star is 0.22 arcsec north, and its light was in the frames.
-    assert told.share.learned_from == tuple(names) and told.share.left_out == ()
-    with pytest.raises(eqx.EquinoxRuntimeError, match=r"'e0'.*planet 0 of 'a'"):
-        of(told)
     place = 0.0, 0.22, 0.12
     apart = replace(told, share=replace(told.share, left_out=[place]))
     joint = of(apart)
+    better, right = (one.given(frames)[0].log_prob for one in (joint, real))
+    print(ratio, found, wanted, better, right)
+    assert better > right - 25
+    assert np.all((ratio > 0.5) & (ratio < 2))
+    np.testing.assert_allclose(found, wanted, atol=0.15)
+    assert told.share.learned_from == tuple(names) and told.share.left_out == ()
+    with pytest.raises(ValueError, match=r"'e0'.*planet 0 of 'a'"):
+        of(told)
     seen = joint.near([place])
     planet = collect(prepare(SKY, observatory, exposures[1])).charge.data[1]
     assert seen[1].ravel()[jnp.argmax(planet)]

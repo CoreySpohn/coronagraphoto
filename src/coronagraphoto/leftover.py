@@ -24,7 +24,7 @@ from hwoutils.leaves import as_float_leaf, is_concrete, optional
 from hwoutils.status import PIXEL_UNKNOWN
 from hwoutils.transforms import correlate_separable
 from jax import Array
-from priorities import Grain, Patterns, SetLaw
+from priorities import Grain, Patterns
 from skyscapes.light import sources
 
 from coronagraphoto.exposure import _refuse_if
@@ -32,7 +32,7 @@ from coronagraphoto.exposure import _refuse_if
 __all__ = ["Follows", "Leftover", "Share", "learn_leftover"]
 
 _REACH = 4  # tol: algorithm, half width of the smoothing in standard deviations
-_FADES = 0.3  # tol: algorithm, where pairs of pixels cease to count, over the frame
+_LONGEST = 10.0  # tol: algorithm, most times that a step of learning is stretched
 _GAIN = 1.0  # tol: statistical, log density that a further turn has to add
 
 
@@ -98,7 +98,7 @@ def _as_share(share) -> Share | None:
     """Take a number for a share that is the same at all distances."""
     if share is None or isinstance(share, Share):
         return share
-    return Share([0.0], jnp.reshape(jnp.asarray(share, float), 1))
+    return Share([0.0], jnp.reshape(as_float_leaf(share), 1))
 
 
 class Follows(eqx.Module):
@@ -284,7 +284,7 @@ class LeftoverLight(eqx.Module):
             root = jnp.linalg.cholesky(jnp.fill_diagonal(both, 1.0, inplace=False))
             loads = [root[stars]]
         free = []
-        of_star = (stars[:, None] == jnp.arange(count)).astype(float)
+        of_star = 1.0 * (stars[:, None] == jnp.arange(count))
         for each in one.follows:
             number = self._numbers(each.what)
             mean = of_star.T @ number / jnp.sum(of_star, axis=0)[:, None]
@@ -391,14 +391,13 @@ def _refuse_own(leftover, exposure, ready, where, value):
     if share is None or exposure.identity not in share.learned_from:
         return value
     here = where[1:] - where[0]
-    lit = ready.scene.valid[1:]
     for i in range(ready.scene.n_planets):
         away = [
             jnp.hypot(here[i, 0] - e, here[i, 1] - n) > r for e, n, r in share.left_out
         ]
         outside = jnp.all(jnp.array(away)) if away else jnp.array(True)
         value = _refuse_if(
-            lit[i] & outside,
+            ready.scene.valid[i] & outside,
             value,
             f"the share of the leftover light was learned from the exposure "
             f"{exposure.identity!r} at the place where planet {i} of "
@@ -431,8 +430,15 @@ def learn_leftover(
     that make the frames most likely. It ends when a turn adds less than 1 to their log
     density. The grain is the same in all directions.
 
+    **Where the light lies below the noise** frames do not say how large it is. A share
+    there stays about where it started.
+
     **Another star** behind the same mask and filter is the better teacher: a planet or
     a disk that nobody knows of is then not in the numbers that are to judge it.
+
+    **What the numbers do not hold.** The light of a real star is no normal noise, and
+    a planet beside it may still scatter by more than its error. Ask places where there
+    is no planet, such as those around the star that was learned from.
 
     Args:
         joint: :class:`~coronagraphoto.visit.FrameLaw` of the exposures of one
@@ -476,14 +482,11 @@ def learn_leftover(
 
 def _learn(pixels, light, data, status, key, draws, turns) -> tuple[Array, Grain]:
     """Return the values of the share, and the grain, of the most likely leftover."""
-    one = light.leftover
-    ny, nx = light.starlight.shape[1:]
-    if one.grain is None:
-        # White noise has light at every scale. A turn finds what is too large at once,
-        # and hardly sees what starts far below the noise.
-        kernel = jnp.zeros((2 * ny - 1, 2 * nx - 1)).at[ny - 1, nx - 1].set(1.0)
-        one = replace(one, grain=Grain(kernel))
-    best, before = one, -math.inf
+    one, frame = light.leftover, light.starlight.shape[1:]
+    # White noise has light at every scale, if nothing else is given.
+    grain = Grain([[1.0]]) if one.grain is None else one.grain
+    one = replace(one, grain=replace(grain, kernel=grain.on(frame).weights))
+    best, highest, reach = one, -math.inf, 1.0
     for turn in range(turns):
         log_prob, factor, kernel = _turn(
             replace(pixels, image=replace(light, leftover=one).patterns()),
@@ -493,12 +496,17 @@ def _learn(pixels, light, data, status, key, draws, turns) -> tuple[Array, Grain
             status,
             jax.random.fold_in(key, turn),
             draws,
+            reach,
         )
-        if log_prob > before:
+        if log_prob < highest and reach > 1:
+            # The step went too far. One that is not stretched nearly always climbs.
+            one, reach = best, 1.0
+            continue
+        if log_prob > highest:
             best = one
-        if log_prob < before + _GAIN:
+        if log_prob < highest + _GAIN:
             break
-        before = log_prob
+        highest, reach = log_prob, 2 * reach
         one = replace(
             one,
             share=replace(one.share, values=one.share.values * factor),
@@ -508,54 +516,71 @@ def _learn(pixels, light, data, status, key, draws, turns) -> tuple[Array, Grain
 
 
 @eqx.filter_jit
-def _turn(pixels: SetLaw, distance_arcsec, at_arcsec, data, status, key, draws):
-    """Return the log density, how much each share is off, and the grain's kernel."""
+def _turn(pixels, distance_arcsec, at_arcsec, data, status, key, draws, reach):
+    """Return the log density, how much each share is off, and a better kernel."""
     scored, drawn = pixels.imagine(data, status, key, draws)
-    drawn = drawn[:, 0]
+    before, after = (each[:, 0] for each in drawn)
     far = jnp.mean(distance_arcsec, axis=0)
     # The weight of a pixel for each distance is that of its value in the line.
     weigh = jax.vmap(lambda unit: jnp.interp(far, at_arcsec, unit))
     weights = weigh(jnp.eye(at_arcsec.size))
-    power = jnp.mean(drawn**2, axis=0)
-    seen = jnp.sum(weights, axis=(1, 2))
-    factor = jnp.sqrt(
-        jnp.sum(weights * power, axis=(1, 2)) / jnp.where(seen > 0, seen, 1)
-    )
-    factor = jnp.where(seen > 0, factor, 1.0)
-    even = drawn / jnp.interp(far, at_arcsec, factor)
-    return scored.log_prob, factor, _kernel_of(even)
+
+    def at_distances(images):
+        return jnp.sum(weights * jnp.mean(images**2, axis=0), axis=(1, 2))
+
+    factor = jnp.sqrt(_change(at_distances, before, after, reach))
+    kernel = pixels.image.grain.kernel
+    middle = [size // 2 for size in kernel.shape]
+    shape = [size + 1 for size in kernel.shape]
+    rolled = jnp.roll(jnp.pad(kernel, (0, 1)), [-m for m in middle], (0, 1))
+    more = jnp.sqrt(_change(_spectrum_of, before, after, reach))
+    rolled = jnp.fft.ifft2(jnp.fft.fft2(rolled, shape) * more).real
+    return scored.log_prob, factor, jnp.roll(rolled, middle, (0, 1))[:-1, :-1]
 
 
-def _kernel_of(images: Array) -> Array:
-    """Return the kernel of the noise whose neighbors go together as in some images.
+def _change(measure, before: Array, after: Array, reach) -> Array:
+    """Return by how much some mean squares grow with what data say.
 
-    The mean product of two pixels at each step is faded out towards the size of the
-    frame, where few pairs are left. Its spectrum is then averaged over all directions:
-    one star shows about three independent values of each scale and direction, and a
-    grain that keeps them all fits that star and not the next one.
+    The mean square of draws that data allow is the next guess. Where data say little
+    those are mostly the guess before, and the true value is farther along. So the step
+    is divided by the share of the scatter that data take away, as far as ``reach``.
+
+    Args:
+        measure: Takes images ``(count, ny, nx)`` to mean squares.
+        before: Draws from before the data.
+        after: The same with data.
+        reach: Most times that a step is stretched.
+    """
+
+    def apart(images):
+        return measure(images - jnp.mean(images, axis=0))
+
+    def over(some, all_):
+        return jnp.where(all_ > 0, some / jnp.where(all_ > 0, all_, 1.0), 1.0)
+
+    known = 1 - over(apart(after), apart(before))
+    ratio = over(measure(after), measure(before))
+    return ratio ** (1 / jnp.clip(known, 1 / jnp.minimum(reach, _LONGEST), 1.0))
+
+
+def _spectrum_of(images: Array) -> Array:
+    """Return the power of images at each scale, the same in all directions.
+
+    One star shows about three independent values of each scale and direction. A grain
+    that keeps them all fits that star, and not the next one.
     """
     ny, nx = images.shape[-2:]
+    # Without a taper the edges of the frame put light of large scales into small ones.
+    taper = [jnp.sin(jnp.pi * (jnp.arange(n) + 0.5) / n) for n in (ny, nx)]
+    images = images * taper[0][:, None] * taper[1]
     shape = 2 * ny, 2 * nx
-    steps = [jnp.fft.fftfreq(n, 1 / n) for n in shape]
-    pairs = [n - jnp.abs(step) for n, step in zip((ny, nx), steps, strict=True)]
-    pairs = pairs[0][:, None] * pairs[1]
     power = jnp.mean(jnp.abs(jnp.fft.fft2(images, shape)) ** 2, axis=0)
-    alike = jnp.fft.ifft2(power).real / jnp.maximum(pairs, 1)
-    far = (steps[0][:, None] / ny) ** 2 + (steps[1] / nx) ** 2
-    alike = jnp.where(pairs > 0, alike * jnp.exp(-far / (2 * _FADES**2)), 0.0)
-    spectrum = jnp.maximum(_all_directions(jnp.fft.fft2(alike).real), 0.0)
-    kernel = jnp.fft.ifft2(jnp.sqrt(spectrum)).real
-    return jnp.roll(kernel, (ny - 1, nx - 1), axis=(0, 1))[:-1, :-1]
-
-
-def _all_directions(spectrum: Array) -> Array:
-    """Return a spectrum with each value replaced by the mean over its ring."""
-    ny, nx = spectrum.shape
-    ring = max(ny, nx) * jnp.hypot(jnp.fft.fftfreq(ny)[:, None], jnp.fft.fftfreq(nx))
+    steps = [jnp.fft.fftfreq(n) for n in shape]
+    ring = max(shape) * jnp.hypot(steps[0][:, None], steps[1])
     low = jnp.floor(ring).astype(int)
     up = ring - low
-    sums = jnp.zeros((2, max(ny, nx) + 1))
-    each = jnp.stack([spectrum, jnp.ones_like(spectrum)])
+    sums = jnp.zeros((2, max(shape) + 1))
+    each = jnp.stack([power, jnp.ones_like(power)])
     sums = sums.at[:, low].add(each * (1 - up)).at[:, low + 1].add(each * up)
     mean = sums[0] / jnp.maximum(sums[1], 1e-9)
     return mean[low] * (1 - up) + mean[low + 1] * up
