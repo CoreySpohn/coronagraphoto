@@ -33,8 +33,7 @@ __all__ = ["Follows", "Leftover", "Share", "learn_leftover"]
 
 _REACH = 4  # tol: algorithm, half width of the smoothing in standard deviations
 _FADES = 0.3  # tol: algorithm, where pairs of pixels cease to count, over the frame
-_LEAST = 0.1  # tol: algorithm, least factor on a variance in one turn
-_GAIN = 1.0  # tol: statistical, log density that a further turn has to add
+_STILL = 0.03  # tol: statistical, change of a share that ends the learning
 
 
 class Share(eqx.Module):
@@ -427,9 +426,9 @@ def learn_leftover(
     planet meets.
 
     Each turn draws patterns that the frames allow, for the numbers so far, and takes
-    the share at each distance and the grain from the draws. That climbs to the numbers
-    that make the frames most likely. It ends when a turn adds less than 1 to their log
-    density. The grain is the same in all directions.
+    the share at each distance and the grain from the draws. That climbs towards the
+    numbers that make the frames most likely. It ends when no share changes by more than
+    3 percent, and the best turn is returned. The grain is the same in all directions.
 
     **Where the light lies below the noise** frames hardly say how large it is, and a
     share there moves slowly from where it started. One with no pixel stays there.
@@ -461,11 +460,14 @@ def learn_leftover(
             "detector and one leftover at a time"
         )
     (light,) = joint.leftover
-    if light is None or light.leftover.share is None or np.any(light.leftover.floor):
+    start = None if light is None else light.leftover
+    if start is None or start.share is None or np.any(start.floor):
         raise ValueError(
             "learning starts from a leftover with a share and without a floor: give "
             "one to the law, such as Leftover(names, share=Share(at_arcsec, values))"
         )
+    if np.any(start.share.values == 0):
+        raise ValueError("a share of 0 stays 0: start from one above it, such as 0.05")
     data, status = joint.ordered(frames)
     places = tuple(map(_as_place, without))
     if places:
@@ -499,10 +501,9 @@ def _learn(pixels, light, data, status, key, draws, turns) -> tuple[Array, Grain
             draws,
         )
         if log_prob > highest:
-            best = one
-        if log_prob < highest + _GAIN:
+            best, highest = one, log_prob
+        if np.all(np.abs(factor - 1) < _STILL):
             break
-        highest = log_prob
         one = replace(
             one,
             share=replace(one.share, values=one.share.values * factor),
@@ -513,26 +514,25 @@ def _learn(pixels, light, data, status, key, draws, turns) -> tuple[Array, Grain
 
 @eqx.filter_jit
 def _turn(pixels, distance_arcsec, share, data, status, key, draws):
-    """Return the log density, how much each share is off, and a better kernel."""
+    """Return the log density, how much each share is off, and a better kernel.
+
+    The mean square of the draws is the variance that is wanted, over the one that is
+    there. Each value takes its mean over the pixels, by the part of it in their share.
+    That is one everywhere where the likelihood of independent pixels is highest.
+    """
     scored, drawn = pixels.imagine(data, status, key, draws)
     # A pixel that no exposure knows, by its record or by the law, has nothing to say.
     seen = jnp.any(~is_unknown(status | pixels.status), axis=0)
     drawn = jnp.where(seen, drawn[:, 0], 0.0)
     far = jnp.mean(distance_arcsec, axis=0)
-    # The mean square of the draws is the variance that is wanted, over the one that is
-    # there. A line through it takes the part of each value in the share of a pixel.
-    # Unlike a mean around each distance, it is not moved by what its neighbors lack.
-    parts = [
-        jnp.interp(far, share.at_arcsec, value) for value in jnp.diag(share.values)
-    ]
-    parts = jnp.stack(parts, axis=-1)
-    parts = parts / jnp.sum(parts, axis=-1, keepdims=True)
-    excess = jnp.where(seen, jnp.mean(drawn**2, axis=0) - 1, 0.0)
-    wide = parts.shape[-1]
-    line = jnp.where(seen[..., None], parts, 0.0).reshape(-1, wide)
-    step = jnp.linalg.lstsq(line, excess.ravel())[0]
-    factor = jnp.sqrt(jnp.maximum(1 + step, _LEAST))
-    return scored.log_prob, factor, _kernel_of(drawn / (parts @ factor), seen)
+    each = jax.vmap(lambda one: jnp.interp(far, share.at_arcsec, one))
+    parts = each(jnp.diag(share.values))
+    parts = parts / jnp.sum(parts, axis=0)
+    size = jnp.sum(jnp.where(seen, parts, 0.0), axis=(1, 2))
+    power = jnp.sum(parts * jnp.mean(drawn**2, axis=0), axis=(1, 2))
+    factor = jnp.where(size > 0, jnp.sqrt(power / jnp.where(size > 0, size, 1)), 1.0)
+    even = drawn / jnp.einsum("k,kyx->yx", factor, parts)
+    return scored.log_prob, factor, _kernel_of(even, seen)
 
 
 def _kernel_of(images: Array, seen: Array) -> Array:

@@ -214,3 +214,7 @@ def test_what_makes_no_sense_is_refused():
     joint = law(SKY, telescope(n=5), exposures[:2], image=Leftover(names[:2], floor=1))
     with pytest.raises(ValueError, match="leftover with a share"):
         learn_leftover(joint, [])
+    none = Leftover(names[:2], share=Share([0.1, 0.3], [0.1, 0.0]), common=1)
+    joint = law(SKY, telescope(n=5), exposures[:2], image=none)
+    with pytest.raises(ValueError, match="a share of 0 stays 0"):
+        learn_leftover(joint, [])
