@@ -770,7 +770,9 @@ def _timeline(exposures, prepared, detectors) -> tuple[tuple, list[Gaussian | No
         for time_s, side, i in sorted(
             (times[i][side], side, i) for i in members for side in (0, 1)
         ):
-            if time_s - last_s > 4 * np.spacing(abs(time_s)):  # else it is roundoff
+            if time_s - last_s > 4 * np.spacing(abs(time_s)) or (
+                side and at[i, 0] == len(cuts) - 1 and time_s > times[i][0]
+            ):
                 cuts.append((i, side))
                 last_s = time_s
             at[i, side] = len(cuts) - 1

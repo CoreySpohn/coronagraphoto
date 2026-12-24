@@ -189,13 +189,13 @@ class NearLaw(eqx.Module):
             longest: Largest factor on this visit that is tried.
 
         Returns:
-            From the first start to the last stop, in seconds. Infinite where no factor
-            up to ``longest`` is enough.
+            Elapsed seconds, or NaN if none of the sampled
+            factors succeeds, as a narrow interval may lie between them.
         """
         stretches = np.geomspace(1 / float(jnp.min(self.n_frames)), longest, 25)
         enough = [bool(self.width(name, x) <= width) for x in stretches]
         if not any(enough):
-            return jnp.array(jnp.inf)
+            return jnp.array(jnp.nan)
         first = enough.index(True)
         low, high = np.log(stretches[max(first - 1, 0)]), np.log(stretches[first])
         for _ in range(20 if first else 0):
@@ -275,7 +275,9 @@ def _width(near: NearLaw, at: int, stretch) -> Array:
     priors = rows[:, others] @ near.belief.root[others]
     inside = jnp.eye(priors.shape[1]) + priors.T @ priors
     mixed = priors.T @ rows[:, at]
-    information = rows[:, at] @ rows[:, at] - mixed @ jnp.linalg.solve(inside, mixed)
+    fitted = jnp.linalg.solve(inside, mixed)
+    residual = rows[:, at] - priors @ fitted
+    information = residual @ residual + fitted @ fitted
     return information**-0.5
 
 
@@ -351,7 +353,10 @@ def _lay_patch(ready, kernel, place_arcsec, reach_lod) -> _Patch:
     # lambda/D it is right to 2e-4 of the peak.
     side = 1 / 12**0.5
     inside = np.array([(a, b) for b in (-side, side) for a in (-side, side)])
-    middle = np.stack([x[from_y, from_x], y[from_y, from_x]], axis=-1)
+    middle = (
+        np.array([x[0, 0], y[0, 0]])
+        + np.stack([from_x, from_y], axis=-1) @ np.asarray(grid.basis).T
+    )
     places = middle + (inside @ np.asarray(grid.basis).T)[:, None]
     clock = float(ready[0].instrument.optics.clock_rad)
     lattices, read = _lay_lattices(places, np.unique(centers, axis=0), bluest, clock)
@@ -547,7 +552,9 @@ def _tell_apart(tree):
     if not is_concrete(tree):
         return None
     leaves, structure = jax.tree.flatten(tree)
-    return structure, tuple(np.asarray(x, np.float32).tobytes() for x in leaves)
+    return structure, tuple(
+        (a.shape, a.dtype.str, a.tobytes()) for a in map(np.asarray, leaves)
+    )
 
 
 def _view_stars(exposures, ready, patches, drift):
@@ -576,10 +583,10 @@ def _view_stars(exposures, ready, patches, drift):
         place, diameter = one.magnified(place), one.magnified(diameter)
         # Another roll may round the place of a star on the axis in another way.
         width = lambda_d_to_arcsec(1.0, nodes_nm[0], optics.diameter_m)
-        place = jnp.round(place / width, 9) * width + 0.0
+        rounded = jnp.round(place / width, 9) * width + 0.0
         # Errors on the pupil are carried from the middle of the star alone.
         diameter = None if unknown else diameter
-        numbers = _tell_apart((place, diameter, flux, one.command))
+        numbers = _tell_apart((rounded, diameter, flux, one.command))
         numbers = i if numbers is None else numbers
         key = exposure.instrument, exposure.settings, numbers
         if key not in keys:
@@ -588,7 +595,10 @@ def _view_stars(exposures, ready, patches, drift):
             electrons = positive_light(electrons * instrument.rule.weights_nm)
             star = place, diameter, electrons * area
             errors = [
-                (error, float(name in instrument.unknown))
+                (
+                    one.telescope.unknown.get(name, error),
+                    float(name in instrument.unknown),
+                )
                 for name, error in unknown.items()
             ]
             keys.append(key)
@@ -725,12 +735,15 @@ def law_near(
             edge = (noise.before.shape[1] - detector.grid.shape[0]) // 2
             before = noise.before[k][patch.from_y + edge, patch.from_x + edge]
             blurred = (patch.coupling * before) @ patch.coupling.T
-            # What one electron in every pixel adds to a record away from an edge.
+            # The row sum loses charge at a clipped edge. Divide by the
+            # surviving kernel weight to recover the conversion per electron.
             even = jnp.ones(charges[k].shape)
             _, each = jax.jvp(
                 lambda q, d=detector, p=one.plan: d.read_out(q, p), (even,), (even,)
             )
-            share = jnp.max(each) * patch.coupling * patch.flat
+            mass = patch.coupling.sum(axis=1)
+            gain = each[at] / jnp.where(mass > 0, mass, 1.0)
+            share = gain[:, None] * patch.coupling * patch.flat
             shares.setdefault(view[i], share)
             slopes = jnp.zeros((len(patch.rows), point.size))
             slopes = slopes.at[:, np.array(pixels.reads[k], int)].add(

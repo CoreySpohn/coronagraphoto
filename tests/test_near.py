@@ -283,7 +283,7 @@ def test_the_time_of_a_visit_gives_the_error_that_was_asked_for():
     time_s = float(near.visit_time_s("planet[0]", wanted))
     found = near.width("planet[0]", time_s / whole)
     np.testing.assert_allclose(found, wanted, rtol=1e-3)
-    assert near.visit_time_s("planet[0]", wanted / 1e3) == jnp.inf
+    assert jnp.isnan(near.visit_time_s("planet[0]", wanted / 1e3))
     # Ten frames in each exposure: a tenth of the visit is the shortest there is.
     shortest = float(near.visit_time_s("planet[0]", 1e3))
     np.testing.assert_allclose(shortest, whole / 10)
