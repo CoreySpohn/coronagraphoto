@@ -95,14 +95,20 @@ def simulate(
                 pattern = shared.sd * jax.random.normal(seed, pattern.shape)
             light = replace(one, slew_kick_nm=None, noise=None)
             items[i] = (light, wavefronts_nm, pattern)
-    collected, row = _on_each_detector(
-        _collect_in_windows, items, detectors, drift.names, time_bins
-    )
+    args = _collect_in_windows, items, detectors, drift.names, time_bins
+    return _draw_each(read_key, exposures, prepared, *args)
 
+
+def _draw_each(key, exposures, prepared, collect, items, detectors, *args):
+    """Collect the charge of the exposures, one detector at a time, and read each once.
+
+    The noise of a read is keyed by the identity of its exposure.
+    """
+    collected, row = _on_each_detector(collect, items, detectors, *args)
     frames = []
     for i, (exposure, one) in enumerate(zip(exposures, prepared, strict=True)):
         charge, words = (each[row[i]] for each in collected[detectors[i]])
-        mine = _named_key(read_key, exposure.identity)
+        mine = _named_key(key, exposure.identity)
         frames.append(_draw(exposure.identity, one, charge, words, mine))
     return tuple(frames)
 

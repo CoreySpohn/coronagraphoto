@@ -21,10 +21,10 @@ from priorities import Process
 from skyscapes.scene import Scene
 
 from coronagraphoto.exposure import Exposure, Frame, _detectors_of, prepare_all
-from coronagraphoto.frames import _draw, _in_windows, _named_key, _split_history
+from coronagraphoto.frames import _draw_each, _in_windows, _named_key, _split_history
 from coronagraphoto.observation import _both, collect
 from coronagraphoto.observatory import Observatory
-from coronagraphoto.visit import _drift_of, _on_each_detector
+from coronagraphoto.visit import _drift_of
 
 __all__ = ["simulate_disturbed"]
 
@@ -70,17 +70,10 @@ def simulate_disturbed(
     ]
     errors = _draw_errors(ready, error_key, (edges_s[:, :-1] + edges_s[:, 1:]) / 2)
     plain = [replace(one, noise=None) for one in ready]
-    detectors = _detectors_of(observatory, exposures)
     items = list(zip(plain, moved_nm, errors, strict=True))
-    collected, row = _on_each_detector(
-        _collect_disturbed, items, detectors, drift.names
-    )
-    frames = []
-    for i, (exposure, one) in enumerate(zip(exposures, ready, strict=True)):
-        charge, words = (each[row[i]] for each in collected[detectors[i]])
-        mine = _named_key(read_key, exposure.identity)
-        frames.append(_draw(exposure.identity, one, charge, words, mine))
-    return tuple(frames)
+    detectors = _detectors_of(observatory, exposures)
+    args = _collect_disturbed, items, detectors, drift.names
+    return _draw_each(read_key, exposures, ready, *args)
 
 
 def _names_of(one) -> tuple[str, ...]:

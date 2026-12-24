@@ -25,11 +25,12 @@ from hwoutils.leaves import (
     as_leaf,
     is_concrete,
     optional,
+    refuse_if,
     require_range,
 )
 from hwoutils.numerics import roundoff
 from hwoutils.precision import float_dtype, require_float64
-from hwoutils.status import NONFINITE, as_status
+from hwoutils.status import as_status, nonfinite_status
 from jaxtyping import Array, ArrayLike
 from optixstuff import FramePlan, Pointing
 from optixstuff.light import Passband, Wavefront
@@ -537,7 +538,7 @@ def _prepare_in_time(sky, observatory, exposures) -> list[PreparedExposure]:
             short = one.stop_s - one.start_s <= 2 * slack_s
             busy_s = one.start_s + one.plan.occupied_time_s(one.detector.hardware)
         why = f"the exposure {name!r} is not longer than the rounding of its start"
-        start_s = _refuse_if(short, one.start_s, why)
+        start_s = refuse_if(short, one.start_s, why)
         # Each is longer than its rounding, so one that comes after the exposure before
         # it comes after all earlier ones too.
         if where in last:
@@ -551,22 +552,10 @@ def _prepare_in_time(sky, observatory, exposures) -> list[PreparedExposure]:
                 why += f", and overlaps by {early_s} on the detector {where!r}"
             else:
                 why += ". Traced times have to come in order, without any overlap"
-            start_s = _refuse_if(over, start_s, why)
+            start_s = refuse_if(over, start_s, why)
         last[where] = name, busy_s, slack_s
         ready[i] = replace(one, start_s=start_s)
     return ready
-
-
-def _refuse_if(fault, value, why):
-    """Return a value, and refuse a fault: now if it is known, or when a program runs.
-
-    A known value stays a number, by which a law sorts exposures.
-    """
-    if not is_concrete(fault):
-        return eqx.error_if(value, fault, why)
-    if fault:
-        raise ValueError(why)
-    return value
 
 
 def _slack_s(exposure, ready) -> Array:
@@ -663,12 +652,23 @@ class Frame(eqx.Module):
             )
         self.exposure = exposure
         self.data = as_float_leaf(data).astype(float_dtype())
-        unusable = jnp.where(jnp.isfinite(self.data), 0, NONFINITE)
         words = jnp.broadcast_to(as_status(words), self.data.shape)
-        self.status = words | unusable.astype(jnp.int32)
+        self.status = words | nonfinite_status(self.data)
 
     def __check_init__(self):
         """Refuse data that are not one image."""
         if self.data.ndim != 2:
             raise ValueError(f"a frame has two axes (y, x), got {self.data.shape}")
         require_float64("a frame", self.data)
+
+
+def _in_order(frames, exposures) -> list[Frame]:
+    """Return one frame of each exposure in the order of a law, or refuse them."""
+    frames = tuple(frames)
+    by_name = {frame.exposure: frame for frame in frames}
+    if len(by_name) < len(frames) or set(by_name) != set(exposures):
+        raise ValueError(
+            f"this law needs one frame of each of {list(exposures)}, and got "
+            f"{[frame.exposure for frame in frames]}"
+        )
+    return [by_name[name] for name in exposures]
