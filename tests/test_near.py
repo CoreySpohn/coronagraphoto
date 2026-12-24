@@ -22,11 +22,11 @@ from physicaloptix.core import Field, PlaneKind
 from physicaloptix.elements import ModeBasis, MultiScaleVortex, SampledOptic
 from physicaloptix.live import LiveOptics
 from physicaloptix.path import OpticalPath, Stage
-from priorities import Process
+from priorities import Gaussian, Process
 
 from coronagraphoto.disturbed import simulate_disturbed
 from coronagraphoto.exposure import Frame, prepare
-from coronagraphoto.near import law_near
+from coronagraphoto.near import NearLaw, law_near
 from coronagraphoto.night import star_field
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
 from coronagraphoto.visit import Shared, law, settled
@@ -283,7 +283,7 @@ def test_the_time_of_a_visit_gives_the_error_that_was_asked_for():
     time_s = float(near.visit_time_s("planet[0]", wanted))
     found = near.width("planet[0]", time_s / whole)
     np.testing.assert_allclose(found, wanted, rtol=1e-3)
-    assert jnp.isnan(near.visit_time_s("planet[0]", wanted / 1e3))
+    assert near.visit_time_s("planet[0]", wanted / 1e3) == jnp.inf
     # Ten frames in each exposure: a tenth of the visit is the shortest there is.
     shortest = float(near.visit_time_s("planet[0]", 1e3))
     np.testing.assert_allclose(shortest, whole / 10)
@@ -363,6 +363,70 @@ def test_a_bad_pixel_and_frames_of_another_visit():
     for given in (frames[:1], [*frames, frames[0]], [*frames, stranger]):
         with pytest.raises(ValueError, match="one frame of each"):
             near.given(given)
+
+
+@pytest.mark.medium(reason="two laws near a planet")
+def test_a_window_that_ends_beside_the_planet_sees_what_the_array_sees():
+    """Fails if charge from beside a window is taken from another place.
+
+    The pixels are coupled, so those at the edge hold charge of pixels that the window
+    leaves out. How far the points reach moves the starlight by 5e-3.
+    """
+    coupled = InterpixelCapacitance([[0, 0.02, 0], [0.03, 0, 0.005], [0, 0, 0.01]])
+    sky, observatory = hole(unknown={}, ipc=coupled)
+    whole = near_planet(sky, observatory)
+    chip = dataclasses.replace(
+        observatory.detectors["array"], origin_yx=(2, 2), shape=(9, 9)
+    )
+    window = near_planet(
+        sky, dataclasses.replace(observatory, detectors={"array": chip})
+    )
+    records = {
+        (k, int(row), int(column)): i
+        for i, (k, row, column) in enumerate(
+            (k, row, column)
+            for k, (rows, columns) in enumerate(whole.pixels)
+            for row, column in zip(rows, columns, strict=True)
+        )
+    }
+    same = [
+        records[k, int(row) + 2, int(column) + 2]
+        for k, (rows, columns) in enumerate(window.pixels)
+        for row, column in zip(rows, columns, strict=True)
+    ]
+    assert len(same) < len(records)
+    np.testing.assert_allclose(window.mean, whole.mean[np.array(same)], rtol=1e-2)
+    light = whole.starlight()[np.ix_(same, same)]
+    np.testing.assert_allclose(window.starlight(), light, atol=1e-2 * light.max())
+
+
+def test_a_value_that_others_nearly_hide_keeps_its_error():
+    """Fails if a small difference of two large responses is lost to roundoff.
+
+    Two records of ``a (x + y)`` and one of ``x``, with noise and prior of one. The
+    pair says nothing about ``x`` beyond the prior of ``y``: a (x + y) twice has the
+    information ``2 a^2 / (1 + 2 a^2)`` about it, and the third record adds one.
+    """
+    size = 1e9
+    near = NearLaw(
+        mean=jnp.zeros(3),
+        status=jnp.zeros(3, int),
+        response=jnp.array([[size, size], [size, size], [1.0, 0.0]]),
+        point=jnp.zeros(2),
+        belief=Gaussian(("x", "y"), jnp.zeros(2), jnp.eye(2)),
+        noise=(jnp.eye(3),),
+        memories_s=jnp.ones((1, 2)),
+        settle_s=jnp.zeros((1, 2)),
+        parts={},
+        view=(0,),
+        start_s=jnp.zeros(1),
+        stop_s=jnp.ones(1),
+        live_s=jnp.ones(1),
+        n_frames=jnp.ones(1),
+        pixels=(),
+        exposures=("one",),
+    )
+    np.testing.assert_allclose(near.width("x"), 0.5**0.5, rtol=1e-9)
 
 
 @pytest.mark.medium(reason="three laws near a planet")
