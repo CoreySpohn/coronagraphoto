@@ -321,26 +321,35 @@ def test_an_error_can_be_differentiated_in_what_is_stated():
 
 @pytest.mark.medium(reason="one law near a planet")
 def test_light_that_changes_averages_the_product_of_two_histories():
-    """Fails if a window averages each field by itself and then multiplies.
+    """Fails if a window multiplies the averages of two fields, or settling is lost.
 
     Light is quadratic in the field. With one memory for all of them, the light of a
     window of length T has the variance of the mean of a history of half that memory.
+    A history of memory t that settles in s has the correlation of two exponentials,
+    with the weights t and -s over t - s, and its square that of three.
     """
     sky, observatory = hole()
     near = near_planet(sky, observatory)
-    memory_s = 100.0
+    assert near.settle_s is None
+    length_s, t, s = 10 * 50.0, 100.0, 40.0
 
-    def light(memory_s):
-        one = eqx.tree_at(
-            lambda near: (near.memories_s, near.settle_s),
-            near,
-            (jnp.full_like(near.memories_s, memory_s), jnp.zeros_like(near.settle_s)),
-        )
+    def light(memory_s, settle_s=None):
+        times = jnp.full_like(near.memories_s, memory_s)
+        settle = None if settle_s is None else jnp.full_like(times, settle_s)
+        one = dataclasses.replace(near, memories_s=times, settle_s=settle)
         return np.diag(one.starlight())[: len(near.pixels[0][0])]
 
-    u = 10 * 50.0 / (memory_s / 2)
-    expected = 2 * (u - 1 + np.exp(-u)) / u**2
-    np.testing.assert_allclose(light(memory_s) / light(1e30), expected, rtol=1e-9)
+    def mean(rate):
+        u = length_s * rate
+        return 2 * (u - 1 + np.exp(-u)) / u**2
+
+    three = t**2 * mean(2 / t) - 2 * s * t * mean(1 / t + 1 / s) + s**2 * mean(2 / s)
+    for found, expected in (
+        (light(t), mean(2 / t)),
+        (light(t, 0.0), mean(2 / t)),
+        (light(t, s), three / (t - s) ** 2),
+    ):
+        np.testing.assert_allclose(found / light(1e30), expected, rtol=1e-9)
 
 
 @pytest.mark.medium(reason="one law near a planet")

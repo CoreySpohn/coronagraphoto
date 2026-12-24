@@ -38,7 +38,7 @@ from jax.scipy.linalg import block_diag, solve_triangular
 from jax.typing import ArrayLike
 from optixstuff.light import Lattice, Wavefront
 from optixstuff.starlight import Ripples, Starlight, spread_power, wave_axis
-from priorities import Factor, Gaussian, correlation, window_correlation
+from priorities import Factor, Gaussian, product_correlation
 from skyscapes.light import sources
 from skyscapes.scene import Scene
 
@@ -82,7 +82,7 @@ class NearLaw(eqx.Module):
         memories_s: Memories of the one or two histories that each part of the starlight
             varies with, shape ``(T, 2)``, infinite where there is no second one.
         settle_s: Their settling times, in the same way, zero for a history that
-            follows at once.
+            follows at once. None where all of them do.
         parts: The parts between the pixels of two views of the star, in squared records
             per second, ``(T, P, P')`` for each pair of views ``i <= j``.
         view: For each exposure, which view of the star it has.
@@ -100,7 +100,7 @@ class NearLaw(eqx.Module):
     belief: Gaussian
     noise: tuple[Array, ...]
     memories_s: Array
-    settle_s: Array
+    settle_s: Array | None
     parts: dict[tuple[int, int], Array]
     view: tuple[int, ...] = eqx.field(static=True)
     start_s: Array
@@ -210,18 +210,11 @@ class NearLaw(eqx.Module):
 def _starlight(near: NearLaw, stretch) -> Array:
     ends = np.cumsum([0, *(len(noise) for noise in near.noise)])
 
-    def average(times):
-        memories_s, settle_s = times
-
-        def both(lag_s):
-            one, other = map(_alike, (lag_s, lag_s), memories_s, settle_s)
-            return one * other
-
-        return window_correlation(both, near.start_s, near.stop_s)
-
     # A longer visit is a shorter memory and settling time.
-    times = near.memories_s / stretch, near.settle_s / stretch
-    alike = jax.lax.map(average, times)
+    settle_s = None if near.settle_s is None else near.settle_s / stretch
+    alike = product_correlation(
+        near.memories_s / stretch, settle_s, near.start_s, near.stop_s
+    )
     alike = alike * stretch**2 * jnp.outer(near.live_s, near.live_s)
     total = jnp.zeros((ends[-1], ends[-1]))
     for (i, j), parts in near.parts.items():
@@ -233,13 +226,6 @@ def _starlight(near: NearLaw, stretch) -> Array:
         across = jnp.transpose(block, (2, 3, 0, 1))
         total = total.at[columns[:, :, None, None], rows].set(across)
     return total
-
-
-def _alike(lag_s, memory_s, settle_s):
-    """Return how alike a history is after a time. It follows at once where zero."""
-    at_once = settle_s == 0
-    settled = correlation(lag_s, memory_s, jnp.where(at_once, 1.0, settle_s))
-    return jnp.where(at_once, jnp.exp(-lag_s / memory_s), settled)
 
 
 @eqx.filter_jit
@@ -761,7 +747,7 @@ def law_near(
         belief=joint.belief.select(joint.belief.names[: point.size]),
         noise=noise,
         memories_s=pairs[0, 0][0],
-        settle_s=pairs[0, 0][1],
+        settle_s=None if views[0].settle_s is None else pairs[0, 0][1],
         parts={pair: parts for pair, (*_, parts) in pairs.items()},
         view=tuple(view),
         start_s=jnp.stack([one.start_s for one in ready]),
