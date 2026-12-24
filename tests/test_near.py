@@ -158,6 +158,10 @@ def judge(near, sky, observatory, exposures, visits, seed=0):
 def test_a_small_drift_and_exact_optics_give_the_law_of_the_frames():
     """Fails if a pixel, a coupling, a rate or a window differs between the two laws.
 
+    The pupil and the pixels are both turned by 0.3 rad from the axes of the sky, and an
+    optic takes no points for a field on other axes than those of its pupil. The star is
+    a third of a lambda/D wide, and seven points on it do not interfere.
+
     With nothing unknown and a drift whose own light is 1e-5 of the rest, what is left
     is the line of the law of whole frames. Its covariance on the pixels is written out
     from the response and the belief about each window. There is no planet, because the
@@ -166,6 +170,18 @@ def test_a_small_drift_and_exact_optics_give_the_law_of_the_frames():
     """
     ipc = InterpixelCapacitance([[0.0, 0.01, 0.0], [0.02, 0, 0.01], [0, 0.01, 0]])
     sky, observatory = hole(unknown={}, sigma_nm=1e-3, planet=0.0, ipc=ipc)
+    sky["a"] = eqx.tree_at(
+        lambda a: a.star.fixed_diameter_arcsec, sky["a"], jnp.asarray(LOD / 3)
+    )
+    band, chip = observatory.instruments["band"], observatory.detectors["array"]
+    c, s = 0.45 * LOD * np.cos(0.3), 0.45 * LOD * np.sin(0.3)
+    band = dataclasses.replace(
+        band, optics=dataclasses.replace(band.optics, clock_rad=0.3)
+    )
+    chip = dataclasses.replace(chip, basis_arcsec=((c, -s), (s, c)))
+    observatory = dataclasses.replace(
+        observatory, instruments={"band": band}, detectors={"array": chip}
+    )
     state = settled(sky, observatory)
     near = law_near(sky, observatory, ROLLS, PLACE, state, reach_lod=1.2)
     pixels = law(sky, observatory, ROLLS, state).pixels

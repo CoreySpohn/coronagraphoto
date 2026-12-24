@@ -20,6 +20,7 @@ from optixstuff.grids import PixelGrid
 from optixstuff.history import WavefrontHistory
 from optixstuff.light import Wavefront
 from optixstuff.toy_optics import ToyCoronagraph
+from optixstuff.wavefront_error import WavefrontError
 from priorities import Process
 
 from coronagraphoto.aperture_counts import (
@@ -217,6 +218,37 @@ def test_a_law_reads_a_planet_beside_a_known_history(live, delivery):
     assert abs(seen[1] - 1) < 3 * seen[2]
     assert abs(seen[0] - true[0]) < 10
     assert without[0] < seen[0] - 1e6
+
+
+@vv.case("delivered-starlight", "code-verification")
+@pytest.mark.medium(reason="two laws near a planet, one with a live optic")
+def test_the_law_near_a_planet_takes_the_star_that_was_delivered(live, delivery):
+    """Fails if it reads the star of the table, or an optic has to hold a pupil for it.
+
+    The hole drifts by 10 pm in each of eight modes. An unknown error without a name has
+    no way into a delivery, and that is refused with a word on what would be needed.
+    """
+    star, _ = delivery
+    drift = Process(DRIFT, jnp.full(len(DRIFT), 0.01), jnp.full(len(DRIFT), 5000.0))
+    place = (0.0, 4.5 * LOD)
+
+    def near(optics, unknown=None):
+        here = observatory(optics, drift=drift)
+        camera = replace(here.instruments["camera"], unknown=tuple(unknown or ()))
+        telescope = replace(here.telescope, unknown=unknown or {})
+        here = replace(here, telescope=telescope, instruments={"camera": camera})
+        state = settled(SKY, here, [PLANET])
+        return law_near(SKY, here, VISITS[:2], place, state, reach_lod=1.2)
+
+    true, seen = near(live), near(star)
+    peak = float(jnp.max(true.starlight()))
+    np.testing.assert_allclose(seen.starlight(), true.starlight(), atol=0.02 * peak)
+    widths = [float(one.width("planet[0]")) for one in (true, seen)]
+    np.testing.assert_allclose(widths[1], widths[0], rtol=0.02)
+    with pytest.raises(NotImplementedError, match=r"more modes.*Telescope\.drift"):
+        near(star, {"figure": WavefrontError(1.0, 0.0, jnp.inf)})
+    with pytest.raises(RuntimeError, match="another size"):
+        near(replace(star, diameter_arcsec=0.5 * LOD))
 
 
 @vv.case("delivered-starlight", "solution-verification")
