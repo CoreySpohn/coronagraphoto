@@ -299,7 +299,10 @@ A real subtraction is never exact. The speckles of the star change a little betw
 rolls, and a disk of dust that is not quite round looks different at each roll. Such an
 error grows as fast as the planet's signal does, so waiting does not help. `star_residual`
 and `disk_residual` state it as shares of the starlight and of the dust in the circle. They
-have no default, because a default would promise that every planet can be seen in time.
+have no default, because a default would promise that every planet can be seen in time. Where
+the mask of the model lets next to no starlight through, give `star_contrast` in place of
+`star_residual`, which is
+[a floor whatever the model lets through](../explanation/exposure_time.md).
 
 This circle holds little starlight and much dust, so here the dust is what matters:
 

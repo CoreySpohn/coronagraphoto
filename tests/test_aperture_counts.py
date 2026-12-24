@@ -16,6 +16,7 @@ from hwoutils.constants import arcsec2rad, c, h, k_B, nm2m
 from hwoutils.epoch import Epoch
 from hwoutils.status import (
     BLUR_LEFT_OUT,
+    FLOOR_LEFT_OUT,
     HEAD_ACCURACY,
     HIDDEN,
     PIXEL_UNKNOWN,
@@ -634,6 +635,7 @@ def by_hand(left=PERFECT, **changes):
     parts = {
         "background": jnp.array([[50.0, 5.0, 200.0, 40.0, 5.0], [40.0, 4, 160, 32, 4]]),
         "response": jnp.array([[60.0, 40.0], [48.0, 32.0]]),
+        "star_as_planet": jnp.array(5e9),
         "read": jnp.array([3.0, 80.0]),
         # Without the planets, and for a reference star without the disk too.
         "reference": jnp.array([316.0, 156.0]),
@@ -788,6 +790,49 @@ def test_a_planet_that_is_not_seen_says_why():
             reference_share=0.5,
             basis="which rolls?",
         )
+
+
+@vv.case("exposure-time", "code-verification")
+@pytest.mark.parametrize("kind", ["plain", "counting"])
+def test_no_time_shows_a_planet_below_the_contrast_that_stays(kind):
+    """After an endless time the ratio is the planet's contrast over the one that stays.
+
+    So it is behind any mask and for any reference, also behind one without starlight,
+    where a share of the starlight is no floor at all and has to say so. Fails if the
+    contrast counts from the starlight that passes and not from the star, or if the mask
+    does not dim what stays as it dims a planet there.
+    """
+    cam = camera(detector=CHIPS[kind]())
+    system = scene(star=1e5, diameter_lod=0.5, valid=jnp.zeros(2, bool))
+    dark = scene(star=1e5, diameter_lod=1e-3, valid=jnp.zeros(2, bool))
+    plan = FramePlan(1.0, 3600)  # short frames, whose counts hardly bend
+    at, how = to_sky(2.0 * LOD, 1.0 * LOD), dict(disk_residual=0.0, basis="a test")
+    table = reduce_to_apertures(ready_for(cam), CIRCLE, lattice())
+    for sky, word in ((system, 0), (dark, FLOOR_LEFT_OUT)):
+        ready = ready_for(cam, sky, plan=plan)
+        star = sources(ready.scene, ready.passband, ready.start_s, ready.stop_s).flux[0]
+        around = collect_background(ready)
+        for rolls, share in ((2, 0.0), (1, 0.25)):
+            own = dict(how, rolls=rolls, reference_share=share)
+            left = Subtraction(star_contrast=2e-9, **own)
+            got = around.counts(table, at, left)
+            assert got.status == 0
+            np.testing.assert_allclose(got.snr(7e-9 * star, 1e25), 3.5, rtol=1e-6)
+            assert np.isinf(got.visit_time_s(7e-9 * star, 4.0))
+            # The same floor as a share of the starlight, if there is any.
+            contrast = got.background[0, 0] / got.star_as_planet
+            left = Subtraction(star_residual=2e-9 / contrast, **own)
+            same = around.counts(table, at, left)
+            assert same.status == word
+            np.testing.assert_allclose(same.snr(7e-9 * star, 1e25), 3.5, rtol=1e-6)
+        both = Subtraction(star_residual=0.2, star_contrast=2e-9, **own)
+        lasting, got = np.hypot(0.2 * contrast, 2e-9), around.counts(table, at, both)
+        assert got.status == 0
+        np.testing.assert_allclose(got.snr(7e-9 * star, 1e25), 7e-9 / lasting)
+    nothing = around.counts(table, at, Subtraction(star_residual=0.0, **own))
+    assert nothing.status == 0 and nothing.background[0, 0] < 1
+    with pytest.raises(TypeError, match="how much starlight stays"):
+        Subtraction(**own)
 
 
 @vv.case("exposure-time", "code-verification")

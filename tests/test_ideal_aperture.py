@@ -60,10 +60,17 @@ def test_an_image_of_even_light_gives_the_same_counts(kind):
     pixels = np.pi * (circle.radius_lod * lod) ** 2 / pixel
     response = got.response[0] / maps["slopes"][0, grid[0] // 2, grid[1] // 2]
     want = ideal_counts(
-        detector, plan, electrons, pixels, response, got.passed, PERFECT
+        detector,
+        plan,
+        electrons,
+        pixels,
+        response,
+        around.star_flux,
+        got.passed,
+        PERFECT,
     )
     assert want.status == 0 and not is_unknown(got.status)
-    for name in ("background", "read", "reference", "response"):
+    for name in ("background", "read", "reference", "response", "star_as_planet"):
         np.testing.assert_allclose(
             getattr(got, name), getattr(want, name), rtol=1e-3, err_msg=name
         )
@@ -86,9 +93,10 @@ def test_an_ideal_aperture_takes_the_flat_of_its_pixel(kind):
     )
     electrons = jnp.array([4e-2, 0.0, 2e-2, 1e-2, 5e-3, 3e-3]) * plan.live_time_s / 100
     response = jnp.array([3.0, 2.0])
-    got = ideal_counts(halved, plan, electrons, 4.0, response, 1.0, PERFECT)
-    due = ideal_counts(detector, plan, electrons / 2, 4.0, response / 2, 1.0, PERFECT)
-    for name in ("background", "read", "reference", "response"):
+    rest = (jnp.array([100.0, 200.0]), 1.0, PERFECT)
+    got = ideal_counts(halved, plan, electrons, 4.0, response, *rest)
+    due = ideal_counts(detector, plan, electrons / 2, 4.0, response / 2, *rest)
+    for name in ("background", "read", "reference", "response", "star_as_planet"):
         np.testing.assert_allclose(
             getattr(got, name), getattr(due, name), rtol=1e-12, err_msg=name
         )

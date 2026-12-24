@@ -122,6 +122,9 @@ The {class}`~coronagraphoto.Subtraction` sets $v$ and $f$:
   and the reference is scaled up to it, noise included. That star shows no dust.
 - **`star_residual`** and **`disk_residual`**, the shares of the starlight and of the dust
   that stay. Together with the light in the circle they make $f$.
+- **`star_contrast`**, the starlight that stays as a contrast: the flux of a planet at this
+  place that gives as many electrons, over the flux of the star. It takes the place of
+  `star_residual`, or adds to it as another, independent error.
 
 ```{code-cell} ipython3
 table = reduce_to_apertures(ready, Circular(0.7), spots, batch_size=4)
@@ -139,6 +142,35 @@ print(f"two rolls:                          {hours_with(rolls=2):.2f} h")
 print(f"three rolls:                        {hours_with(rolls=3):.2f} h")
 print(f"half of the visit on a reference:   {hours_with(reference_share=0.5):.2f} h")
 print(f"two rolls, 5 percent of dust stays: {hours_with(rolls=2, disk_residual=0.05):.2f} h")
+```
+
+### A share of the starlight, or a contrast
+
+A share is a floor only if there is starlight to take it of. The mask of this example leaves 7
+electrons in the circle, and the planet gives 140, so a tenth of the starlight is nothing and
+the time does not change. With less than one electron the counts say so, by the mark
+`FLOOR_LEFT_OUT`. The first optics that anyone builds are ideal, and there it is always so.
+
+A contrast does not depend on what the model lets through. It is what a testbed or an
+instrument team states: no planet fainter than this share of its star shows up in any time.
+So the ratio of the planet's contrast to it is the highest S/N that a visit can reach:
+
+```{code-cell} ipython3
+def floor_of(**stays):
+    """The counts after two rolls that leave some starlight behind."""
+    left = Subtraction(disk_residual=0.0, rolls=2, reference_share=0.0, basis="an example", **stays)
+    return around.counts(table, around.offset_arcsec, left)
+
+
+here = floor_of(star_contrast=0.0)
+planet_contrast = float(around.flux.sum() / around.star_flux.sum())
+print(f"starlight in the circle: {float(here.background[0, 0]):.2g} electrons, a contrast of {float(here.background[0, 0] / here.star_as_planet):.1e}")
+print(f"the planet:              {float(here.response[0] @ around.flux):.2g} electrons, a contrast of {planet_contrast:.1e}")
+for name, value in (("star_residual", 0.1), ("star_contrast", 3.7e-11), ("star_contrast", 7.4e-11)):
+    there = floor_of(**{name: value})
+    hours = float(there.visit_time_s(around.flux, 7.0)) / 3600
+    highest = float(there.snr(around.flux, 1e15))
+    print(f"{name} = {value:.1e}: {hours:.2f} h to S/N = 7, highest S/N {highest:.0f}")
 ```
 
 ## Another date, another roll
