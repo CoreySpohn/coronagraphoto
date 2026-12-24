@@ -18,7 +18,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from chargedup.integration import AbstractDetector
-from hwoutils.constants import MJD_ZERO_JD, d2s
+from hwoutils.constants import d2s
 from hwoutils.epoch import Epoch, as_time, read_date, seconds_between
 from hwoutils.leaves import (
     as_float_leaf,
@@ -420,8 +420,7 @@ def _require_dust(scene, target) -> None:
 
 def _has_date(scene) -> bool:
     """Say whether seconds from the scene's epoch are a date."""
-    # Days from the epoch to 1858: positive for an epoch before that.
-    return float(scene.epoch.days(jd=MJD_ZERO_JD)) <= 0
+    return scene.epoch != Epoch()
 
 
 def _require_place(scene, observer, what, window_s) -> None:

@@ -216,7 +216,8 @@ def _mark_beyond(ready, image: Image, source_arcsec, word=PIXEL_UNKNOWN) -> Imag
 
 def _mark_blur(image: Image, path_arcsec) -> Image:
     """Mark light that moves too far within a time bin."""
-    return _mark(image, path_arcsec * image.cutoff > LONGEST_PATH, BLUR_LEFT_OUT)
+    cutoff = image.cutoff if image.cutoff is not None else 1 / image.grid.step
+    return _mark(image, path_arcsec * cutoff > LONGEST_PATH, BLUR_LEFT_OUT)
 
 
 def _turn_rad(pointing, time_bins=1):
@@ -238,7 +239,7 @@ def _follow(ready, offset_arcsec, moved_arcsec, i=0, time_bins=1):
     places = []
     for view, side in zip(views, _SIDES, strict=True):
         xy = offset_arcsec + side * moved_arcsec
-        places.append(view.detector_offsets_arcsec(*xy.T, parity=-1))
+        places.append(view.detector_offsets_arcsec(xy[..., 0], xy[..., 1], parity=-1))
     return views, [ready.magnified(jnp.stack(place, axis=-1)) for place in places]
 
 
@@ -493,11 +494,11 @@ def collect(
                 return jnp.moveaxis(electrons(flux), -1, 0)
 
             x, y = grid.coordinates()
-            arc = jnp.hypot(x - center[0], y - center[1]) * turn_rad
             shift = jnp.zeros(2)
             if instrument.pose is not None:
                 shift = instrument.pose.shift_arcsec
             x, y = x - shift[0], y - shift[1]
+            arc = jnp.hypot(x - center[0], y - center[1]) * turn_rad
             near_end = lattice.end_is_near(x, y, _CORE_LOD * lod_arcsec)
             outside = beyond.places()
             passes = optics.far_transmission(*outside)
@@ -643,6 +644,16 @@ def read(ready: PreparedExposure, charge: Image) -> Image:
     (ny, nx), (wide_y, wide_x) = detector.grid.shape, charge.grid.shape
     top, left = (wide_y - ny) // 2, (wide_x - nx) // 2
     words = charge.status[top : top + ny, left : left + nx]
+    ipc = getattr(detector.hardware, "ipc", None)
+    if ipc is not None:
+        kernel = ipc.kernel
+        ky, kx = kernel.shape
+        padded = jnp.pad(charge.status, ((ky // 2, ky // 2), (kx // 2, kx // 2)))
+        words = jnp.zeros_like(words)
+        for row, col in np.ndindex(kernel.shape):
+            y = top + ky - 1 - row
+            x = left + kx - 1 - col
+            words |= jnp.where(kernel[row, col] != 0, padded[y : y + ny, x : x + nx], 0)
     return Image(
         detector.read_out(charge.data, plan),
         words | detector.status(charge.data, plan),

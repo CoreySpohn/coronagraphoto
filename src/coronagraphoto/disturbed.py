@@ -192,8 +192,11 @@ def _collect_disturbed(item, modes):
                 for x in (ready, disturbed)
             )
             star = star * (design / errored)
-        return star, jnp.bitwise_or.reduce(light.status, axis=0)
+        return star, light.status[0]
 
     star, words = jax.lax.map(in_window, (moved_nm, past, errors))
-    calm = collect(whole).charge.data[1:].sum(axis=0)
-    return star.mean(axis=0) + calm, jnp.bitwise_or.reduce(words, axis=0)
+    calm = collect(whole).charge
+    used = jnp.bitwise_or.reduce(calm.status[1:], axis=0)
+    return star.mean(axis=0) + calm.data[1:].sum(axis=0), used | jnp.bitwise_or.reduce(
+        words, axis=0
+    )

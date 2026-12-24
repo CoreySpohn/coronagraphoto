@@ -182,12 +182,31 @@ def _collect_in_windows(item, modes, time_bins):
     ready, past = _split_history(ready, len(wavefronts_nm))
 
     def in_window(window):
-        nm, known = window
+        i, nm, known = window
+        start, end = i / count, (i + 1) / count
+        duration = ready.stop_s - ready.start_s
+        pointing = ready.pointing
+        if pointing.roll_stop_deg is not None:
+            turn = pointing.roll_stop_deg - pointing.roll_deg
+            pointing = replace(
+                pointing,
+                roll_deg=pointing.roll_deg + start * turn,
+                roll_stop_deg=pointing.roll_deg + end * turn,
+            )
+        part = replace(
+            ready,
+            start_s=ready.start_s + start * duration,
+            stop_s=ready.start_s + end * duration,
+            pointing=pointing,
+        )
         wavefront = _both(Wavefront(modes, nm) if modes else None, known)
-        light = collect(ready, wavefront, time_bins=time_bins)
+        light = collect(part, wavefront, time_bins=time_bins)
         charge = light.total()
         return charge.data, charge.status, light.starlight_e
 
-    charge, words, starlight_e = jax.lax.map(in_window, (wavefronts_nm, past))
+    count = len(wavefronts_nm)
+    charge, words, starlight_e = jax.lax.map(
+        in_window, (jnp.arange(count), wavefronts_nm, past)
+    )
     words = jnp.bitwise_or.reduce(words, axis=0)
-    return charge.mean(axis=0) + starlight_e[0] * pattern, words
+    return charge.mean(axis=0) + starlight_e.mean(axis=0) * pattern, words
