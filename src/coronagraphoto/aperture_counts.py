@@ -24,9 +24,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from chargedup.integration import AbstractDetector
-from hwoutils.leaves import as_float_leaf, is_concrete, require_range
+from hwoutils.leaves import as_float_leaf, is_concrete, optional, require_range
 from hwoutils.status import (
     BLUR_LEFT_OUT,
+    FLOOR_LEFT_OUT,
     HIDDEN,
     PIXEL_UNKNOWN,
     TOO_FAINT,
@@ -60,6 +61,7 @@ BACKGROUND = (*COMPONENTS, "dark")
 
 _MOST_MOVED = 0.5  # tol: physical, path in radii that loses 1 percent of the light
 _DIAMETER_ROOM = 0.05  # tol: physical, two ways to measure the diameter of one pupil
+_LEAST_STARLIGHT = 1.0  # tol: physical, counts under the aperture in one exposure
 _SAME = 1e-6  # tol: algorithm, roundoff between two computations of one value
 
 
@@ -85,21 +87,34 @@ class Subtraction(eqx.Module):
     of dust (HIP 32439) takes a visit of 4.0e4 s with 2 rolls, and of 4.6e4 s with a
     reference star on half of it.
 
+    **The starlight that stays** is stated in one way or both, one standard deviation
+    each, and there is no default. A share says how well the starlight of the model is
+    taken away. It is no floor behind optics that let next to none of it through, such
+    as an ideal mask or a dark hole without errors, and then the counts carry
+    ``FLOOR_LEFT_OUT``. A contrast says how faint a planet the instrument has been shown
+    to see in any time, whatever the model lets through. Two of them add as errors that
+    know nothing of each other.
+
     Attributes:
-        star_residual: Starlight that differs from the reference and stays, one standard
-            deviation, as a share of the mean starlight under the aperture. One number
-            holds for an aperture of about one resolution element. Give it anew where
-            the starlight changes for another reason than the wavefront, near the mask
-            above all. A contrast that stays is
-            ``contrast * (here.response[0] @ star_flux) / here.background[0, 0]``.
-        disk_residual: The same for the light of the disk. No default: 0 says that a
-            disk is taken away without any error.
+        star_residual: What stays as a share of the mean starlight under the aperture.
+            One number holds for an aperture of about one resolution element. Give it
+            anew where the starlight changes for another reason than the wavefront, near
+            the mask above all.
+        star_contrast: What stays as a contrast: the flux of a planet at the same place
+            that gives as many counts, over the flux of the star.
+        disk_residual: What stays of the light of the disk, as a share of it. No
+            default: 0 says that a disk is taken away without any error.
         rolls: Equal rolls of this star in the visit, 1 for none.
         reference_share: Share of the visit on a reference star, below 1.
         basis: Where the numbers come from, for a person to read.
     """
 
-    star_residual: Array = eqx.field(converter=as_float_leaf, kw_only=True)
+    star_residual: Array | None = eqx.field(
+        default=None, converter=optional(as_float_leaf), kw_only=True
+    )
+    star_contrast: Array | None = eqx.field(
+        default=None, converter=optional(as_float_leaf), kw_only=True
+    )
     disk_residual: Array = eqx.field(converter=as_float_leaf, kw_only=True)
     rolls: int = eqx.field(static=True, kw_only=True)
     reference_share: Array = eqx.field(converter=as_float_leaf, kw_only=True)
@@ -107,7 +122,15 @@ class Subtraction(eqx.Module):
 
     def __check_init__(self):
         """Refuse two references at once, and numbers without an origin."""
-        require_range("star_residual", self.star_residual, 0.0)
+        stated = self.star_residual, self.star_contrast
+        if all(value is None for value in stated):
+            raise TypeError(
+                "say how much starlight stays: star_residual as a share of it, or "
+                "star_contrast. 0 says that it is known without any error"
+            )
+        for name, value in zip(("star_residual", "star_contrast"), stated, strict=True):
+            if value is not None:
+                require_range(name, value, 0.0)
         require_range("disk_residual", self.disk_residual, 0.0)
         if not isinstance(self.rolls, int) or self.rolls < 1:
             raise ValueError("rolls must be a whole number of at least 1")
@@ -127,6 +150,9 @@ class Counts(eqx.Module):
     Attributes:
         background: All but the planet of interest, shape (2, 7), by ``BACKGROUND``.
         response: For one photon/s/m^2/nm from the planet at each node, shape (2, Q).
+        star_as_planet: Mean of the star itself, if it stood in the place of the planet:
+            what a contrast here counts from. The starlight of the model has the
+            contrast ``background[0, 0] / star_as_planet``.
         read: What the reads add, shape (2,).
         reference: Variance of the sum on a reference at its own charge, reads
             included: (a roll of this star, a reference star).
@@ -138,6 +164,7 @@ class Counts(eqx.Module):
 
     background: Array = eqx.field(converter=as_float_leaf)
     response: Array = eqx.field(converter=as_float_leaf)
+    star_as_planet: Array = eqx.field(converter=as_float_leaf)
     read: Array = eqx.field(converter=as_float_leaf)
     reference: Array = eqx.field(converter=as_float_leaf)
     passed: Array = eqx.field(converter=as_float_leaf)
@@ -161,8 +188,11 @@ class Counts(eqx.Module):
             # The reference is scaled up to the time on the star.
             scale = jnp.where(share > 0, kept / jnp.where(share > 0, share, 1.0), 0.0)
             added = scale * self.reference[1]
-        lasting = (left.star_residual * mean[0]) ** 2
-        lasting += (left.disk_residual * mean[2]) ** 2
+        lasting = (left.disk_residual * mean[2]) ** 2
+        if left.star_residual is not None:
+            lasting += (left.star_residual * mean[0]) ** 2
+        if left.star_contrast is not None:
+            lasting += (left.star_contrast * self.star_as_planet) ** 2
         per_s = kept / self.live_time_s
         return per_s * signal, per_s * (noise + added), per_s**2 * lasting
 
@@ -227,6 +257,7 @@ class Background(eqx.Module):
         words, light_words: Status words of the sums and of the light.
         live_time_s: Time in which the exposure collects light.
         per_flux: Electrons per photon/s/m^2/nm at each node with nothing lost, (Q,).
+        star_flux: Photons/s/m^2/nm of the star at the nodes, shape (Q,).
         offset_arcsec, flux: Place east and north of the star, and photons/s/m^2/nm at
             the nodes, of the planet of interest, or None without one.
         moved_arcsec: How far that planet moves in the exposure.
@@ -247,6 +278,7 @@ class Background(eqx.Module):
     words: Array
     per_flux: Array
     live_time_s: Array
+    star_flux: Array
     offset_arcsec: Array | None
     flux: Array | None
     moved_arcsec: Array
@@ -347,7 +379,9 @@ class Background(eqx.Module):
             variance, the planet adds no noise, and a bright one is promised too many
             counts, with no mark. ``BLUR_LEFT_OUT`` marks a planet of interest that
             moved by over half the circle's radius. It is taken to hold still, and over
-            1 percent of its light is lost.
+            1 percent of its light is lost. ``FLOOR_LEFT_OUT`` marks a
+            ``star_residual``, without a ``star_contrast``, of less than one electron of
+            starlight in this exposure.
         """
         if not np.array_equal(table.nodes_nm, self.rule.nodes_nm):
             raise ValueError("the table holds for other wavelengths than the exposure")
@@ -390,9 +424,11 @@ class Background(eqx.Module):
         radius = radius * frame.lod_to_arcsec(frame.reference_wavelength_nm)
         moved = size * self.moved_arcsec
         status |= jnp.where(moved > _MOST_MOVED * radius, BLUR_LEFT_OUT, 0)
+        status |= _floor_status(subtraction, background[0, 0])
         # No value where the status is unknown, so that derivatives stay finite.
         known = ~is_unknown(status)
-        values = (background, response, read, reference + read[1])
+        star = response[0] @ self.star_flux
+        values = (background, response, star, read, reference + read[1])
         values = (jnp.where(known, value, 0.0) for value in values)
         return Counts(*values, passed, self.live_time_s, status, subtraction)
 
@@ -442,9 +478,9 @@ def _collect_background(ready, planet, wavefront, time_bins) -> Background:
     rule, plan = instrument.rule, ready.plan
     offset = flux = None
     moved = jnp.zeros(())
+    window_s, observer = (ready.start_s, ready.stop_s), ready.telescope.observer
+    seen = sources(scene, ready.passband, *window_s, observer)
     if planet is not None:
-        window_s, observer = (ready.start_s, ready.stop_s), ready.telescope.observer
-        seen = sources(scene, ready.passband, *window_s, observer)
         offset, flux = seen.offset_arcsec[1 + planet], seen.flux[1 + planet]
         moved = jnp.hypot(*jnp.diff(seen.ends_arcsec[1 + planet], axis=0)[0])
         rest = scene.valid.at[planet].set(False)
@@ -458,6 +494,7 @@ def _collect_background(ready, planet, wavefront, time_bins) -> Background:
         **_read_maps(detector, plan, light, words),
         per_flux=response * rule.weights_nm * plan.live_time_s,
         live_time_s=plan.live_time_s,
+        star_flux=seen.flux[0],
         offset_arcsec=offset,
         flux=flux,
         moved_arcsec=moved,
@@ -563,6 +600,17 @@ def reduce_to_apertures(
     throughput, status = jnp.moveaxis(throughput, 2, 0), status.reshape(offsets.shape)
     made_of = _made_of(ready, wavefront)
     return ApertureTable(offsets, nodes_nm, throughput, status, aperture, made_of)
+
+
+def _floor_status(subtraction, starlight) -> Array:
+    """Mark a share of starlight that is no floor, because there is none to share."""
+    share, contrast = subtraction.star_residual, subtraction.star_contrast
+    if share is None:
+        return jnp.int32(0)
+    none = (share > 0) & (starlight < _LEAST_STARLIGHT)
+    if contrast is not None:
+        none = none & (contrast == 0)
+    return jnp.where(none, FLOOR_LEFT_OUT, 0).astype(jnp.int32)
 
 
 def _made_of(ready, wavefront) -> tuple:
