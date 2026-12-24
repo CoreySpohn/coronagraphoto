@@ -97,7 +97,8 @@ def test_an_error_holds_where_no_mark_is():
 
     100 visits for each size of the drift. At 3 nm the light of the drift is lost in the
     noise. At 25 nm the errors of a planet are 2.4 times the quoted ones, and 0.94 in
-    the 28 visits without a mark. With the squares of the drift in the law it is 1.08.
+    the 28 visits without a mark. With the squares of the drift in the law it is 1.08,
+    and 24 visits are marked for the light beyond those.
     """
 
     def study(sigma_nm, squares):
@@ -123,9 +124,10 @@ def test_an_error_holds_where_no_mark_is():
     assert marked.sum() <= 2 and abs(calm.std() - 1) < 0.25
     wild, marked = study(25.0, False)
     assert wild.std() > 1.7 and wild[~marked].std() < 1.35
-    for sigma_nm in (3.0, 25.0):
+    for sigma_nm, most in ((3.0, 2), (25.0, 40)):
         pulls, marked = study(sigma_nm, True)
-        assert marked.sum() <= 4 and abs(pulls.std() - 1) < 0.25
+        assert marked.sum() <= most and abs(pulls.std() - 1) < 0.25
+        assert pulls[~marked].std() < 1.25
 
 
 @vv.case("joint-likelihood", "code-verification")
@@ -177,6 +179,46 @@ def test_the_products_of_a_drift_are_as_wide_as_histories_make_them():
     np.testing.assert_allclose(drawn.std(axis=0) / size, 1, atol=0.12)
     alike = wanted / np.outer(size, size)
     np.testing.assert_allclose(np.corrcoef(drawn.T), alike, atol=0.12)
+
+
+@vv.case("joint-likelihood", "code-verification")
+@pytest.mark.medium(reason="a law of two exposures with squares, scored twice")
+def test_light_beyond_the_squares_is_seen():
+    """Fails if a law with squares is silent where the light has more than those.
+
+    Frames of the camera at one drift, without noise. What the score says it leaves out
+    is the light there less its Taylor sum to second order about no drift.
+    """
+    observatory = telescope(MODES, n=5, sigma_nm=120.0)
+    pair = visit("a", 0.0, 70), visit("b", 1500.0, 110)
+    joint = law_of(observatory, pair, squares=True)
+    center = joint.pixels.center
+    calm, _ = joint.given(frames_of(center, pair))
+    assert calm.status == 0 and np.abs(calm.left_out).max() < 1e-6 * center.max()
+
+    there = jnp.array([100.0, -140.0])
+    readies = [prepare(SKY, observatory, e) for e in pair]
+
+    def light(share):
+        """Return the records at a share of that drift."""
+        wavefront = Wavefront(MODES, share * there)
+        return jnp.stack([read(r, collect(r, wavefront).total()).data for r in readies])
+
+    slope = jax.jvp(light, (0.0,), (1.0,))[1]
+    bend = jax.jvp(lambda q: jax.jvp(light, (q,), (1.0,))[1], (0.0,), (1.0,))[1]
+    beyond = light(1.0) - (light(0.0) + slope + bend / 2)
+    # The mean of the law holds what the drift adds beyond its squares on average.
+    spread = Wavefront(MODES, jnp.zeros(2), jnp.eye(2) * 120.0)
+    mean = jnp.stack([read(r, collect(r, spread).total()).data for r in readies])
+    response = joint.pixels.response
+    squares = response[..., -3] + response[..., -1]
+    average = mean - (light(0.0) + 120.0**2 * squares)
+    far, _ = joint.given(frames_of(light(1.0), pair))
+    peak = np.abs(beyond - average).max()
+    assert peak > 100
+    # The drift that is found is not quite the true one: the law lacks this light.
+    np.testing.assert_allclose(far.left_out, beyond - average, rtol=0, atol=0.1 * peak)
+    assert far.status == MISFIT_LEFT_OUT and "beyond its squares" in far.reason
 
 
 @vv.case("joint-likelihood", "code-verification")
