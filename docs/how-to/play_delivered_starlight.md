@@ -362,8 +362,10 @@ star = DeliveredStar(package, grid=samples, known=dark_hole, field=listed, respo
 ```
 
 A pixel that would need a sample from outside of the hole is marked as unknown. It takes about two
-samples and four pixels from the edge of the hole until the first pixel is known, so ask for a
-wider region than the one that you look at. The files of `hwo_sim` have this form, with contrast
+samples and one pixel from the edge of the hole until the first pixel is known, and more where the
+charge of a detector spreads, so ask for a wider region than the one that you look at. Where the
+light around the hole is much brighter than in it, take two samples per pixel
+(`IntegratingDetector(chip, oversample=2)`), or the outermost known pixels err. The files of `hwo_sim` have this form, with contrast
 as their unit, and `tiptilt.hwo_sim_star` reads them.
 
 ## A telescope that moves in time, before any optic
