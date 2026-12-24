@@ -473,7 +473,7 @@ def prepare_all(
     """Prepare the exposures of one visit, in any order.
 
     One wavefront drifts through all of them, so no setting changes the drift, nor the
-    history.
+    errors that nobody names, nor the history.
     Otherwise the rules are those of :func:`check_exposures`.
 
     It works on traced values too. When the times themselves are traced, nobody can say
@@ -492,14 +492,15 @@ def prepare_all(
     if not exposures:
         raise ValueError("a call needs at least one exposure")
     ready = _prepare_in_time(sky, observatory, exposures)
-    for what, rule in (("drift", "one law"), ("history", "one past")):
+    lasting = ("drift", "one law"), ("unknown", "one law"), ("history", "one past")
+    for what, rule in lasting:
         baseline = jax.tree.leaves(getattr(observatory.telescope, what))
         for exposure, one in zip(exposures, ready, strict=True):
             mine = jax.tree.leaves(getattr(one.telescope, what))
             if any(a is not b for a, b in zip(mine, baseline, strict=True)):
                 raise ValueError(
-                    f"a setting of the exposure {exposure.identity!r} changes the "
-                    f"{what}, which goes on between exposures and has {rule}"
+                    f"a setting of the exposure {exposure.identity!r} changes "
+                    f"Telescope.{what}, which goes on between exposures and has {rule}"
                 )
     return ready
 
