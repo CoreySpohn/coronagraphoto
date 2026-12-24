@@ -190,10 +190,15 @@ class StarImage(eqx.Module):
     brighter than the modeled light, give :func:`law` a ``noise_charge`` that holds the
     light that was seen, or errors come out too small.
 
+    **It is light, so it lies on the** ``charge_grid`` **of the detector**, which has a
+    rim around the recorded pixels where charge leaks in from outside of a window. It
+    reaches the record through the coupling of the detector, also where the exposures
+    state a noise of their own that has none.
+
     Attributes:
         exposures: Identities of all exposures that share it.
         sd: Standard deviation of the charge in a pixel per electron of starlight at the
-            pupil: a number, or a map on the ``charge_grid`` of the detector.
+            pupil: a number, or a map on that grid.
     """
 
     exposures: tuple[str, ...] = eqx.field(static=True, converter=tuple)
@@ -1330,6 +1335,7 @@ def law(
         # as a term of the noise before the coupling. Its mean is in the mean already.
         unknown = None
         if one is not None:
+            noise = prepared[places[0]].detector.on_charge(noise)
             sees = jnp.array([names[i] in one.exposures for i in places])
             size = jnp.where(sees, starlight, 0.0)[:, None, None]
             unknown = jnp.broadcast_to(size * one.sd, charge.shape)

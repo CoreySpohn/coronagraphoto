@@ -207,8 +207,8 @@ def test_a_zero_point_replaces_what_it_measured():
     flat = Transmission([500.0, 520.0], [7.0, 7.0])
     expected = camera().response(Telescope(20.0), sensor())
     for measured in (
-        ZeroPoint(0.6 * open_pupil, flat, stop_fraction_at_calibration=0.6),
-        ZeroPoint(open_pupil, flat, stop_fraction_at_calibration=None),
+        ZeroPoint(0.6 * open_pupil, flat, stop_at_calibration=0.6),
+        ZeroPoint(open_pupil, flat, stop_at_calibration=None),
     ):
         # The area and the yield are inside the measurement, so others change nothing.
         for telescope, chip in (
@@ -218,7 +218,7 @@ def test_a_zero_point_replaces_what_it_measured():
             response = camera(gain=measured).response(telescope, chip)
             np.testing.assert_allclose(response, expected, rtol=1e-11)
     with pytest.raises(ValueError, match="fraction of light that a stop passes"):
-        ZeroPoint(1.0, flat, stop_fraction_at_calibration=1.0)
+        ZeroPoint(1.0, flat, stop_at_calibration=1.0)
 
 
 def test_any_rule_counts_the_calibrated_rate():
