@@ -36,6 +36,7 @@ from optixstuff.camera import AbstractCamera
 from optixstuff.history import WavefrontHistory
 from optixstuff.light import BandRule, Passband, Pose
 from optixstuff.optics import AbstractOptics
+from optixstuff.placement import Placement
 from optixstuff.spectral import Band, Transmission, within_band
 from optixstuff.warm_surface import WarmSurface
 from optixstuff.wavefront_error import WavefrontError
@@ -177,6 +178,13 @@ class Telescope(eqx.Module):
         )
 
 
+def _as_stop(value):
+    """Store a share, or a placement of its own that no fit of the optics moves."""
+    if isinstance(value, Placement):
+        return jax.tree.map(jnp.copy, value)
+    return as_float_leaf(value)
+
+
 class ZeroPoint(eqx.Module):
     """A measured count rate, in place of an area, a throughput and a detector yield.
 
@@ -189,22 +197,27 @@ class ZeroPoint(eqx.Module):
             pixels and over the whole of ``relative_response``.
         relative_response: Relative number of electrons per photon against wavelength:
             mirrors, filter and detector together. Its scale does not matter.
-        stop_fraction_at_calibration: Share of the reference's light that the stop
-            passed when the rate was measured, between 0 and 1, or None for a rate
-            corrected for the stop. A fit that moves the stop of the optics leaves it as
-            it was.
+        stop_at_calibration: What the stop did to the reference when the rate was
+            measured. A ``Placement`` says where the stop of the optics stood then, and
+            the optics work out the share of the light that it passed. **The reference
+            saw the same mirror as every star**, so that share follows a mirror that a
+            fit makes uneven, and the fit cannot trade it for the flux of the star. It
+            does not follow the stop, which stands elsewhere in every visit. A number
+            between 0 and 1 is that share for optics that cannot work it out, and it
+            stays. None is for a rate that was corrected for the stop.
     """
 
     electrons_per_s_per_jy: Array = eqx.field(converter=as_float_leaf)
     relative_response: Transmission
-    stop_fraction_at_calibration: Array | None = eqx.field(
-        converter=optional(as_float_leaf)
+    stop_at_calibration: Array | Placement | None = eqx.field(
+        converter=optional(_as_stop)
     )
 
     def __check_init__(self):
         """Refuse a rate, a share or a response that cannot calibrate anything."""
         _require_type("relative_response", self.relative_response, Transmission)
-        rate, fraction = self.electrons_per_s_per_jy, self.stop_fraction_at_calibration
+        rate, stop = self.electrons_per_s_per_jy, self.stop_at_calibration
+        fraction = None if isinstance(stop, Placement) else stop
         if rate.shape != () or (fraction is not None and fraction.shape != ()):
             raise ValueError("the rate and the fraction of a zero point are one number")
         require_range("electrons_per_s_per_jy", rate, 0.0, open_low=True)
@@ -222,7 +235,9 @@ class ZeroPoint(eqx.Module):
             raise ValueError("relative_response is zero at every wavelength")
         require_float64("a zero point", self)
 
-    def electrons_per_photon_m2(self, rule: BandRule) -> Array:
+    def electrons_per_photon_m2(
+        self, rule: BandRule, optics: AbstractOptics | None = None
+    ) -> Array:
         """Return electrons per photon/m^2 at the pupil, before the optics' own loss.
 
         The light of the reference source is integrated over the whole of
@@ -230,13 +245,21 @@ class ZeroPoint(eqx.Module):
 
         Args:
             rule: Wavelength rule that spans the whole of ``relative_response``.
+            optics: The optics that the rate was measured through, as they are now. Only
+                a ``stop_at_calibration`` that is a ``Placement`` needs them.
 
         Returns:
             Area times throughput times detector yield at each node, in m^2.
         """
         rate, curve = self.electrons_per_s_per_jy, self.relative_response
-        if self.stop_fraction_at_calibration is not None:
-            rate = rate / self.stop_fraction_at_calibration
+        if isinstance(self.stop_at_calibration, Placement):
+            if optics is None:
+                raise ValueError(
+                    "this rate was measured behind the stop of some optics: give them"
+                )
+            rate = rate / optics.passed_share(self.stop_at_calibration)
+        elif self.stop_at_calibration is not None:
+            rate = rate / self.stop_at_calibration
         passband = Passband(rule, curve, curve.wavelength_nm.nm)
         relative = passband.response
         reference = passband.moments(partial(jy_to_photons_per_nm_per_m2, 1.0))
@@ -396,7 +419,7 @@ class Instrument(eqx.Module):
         if isinstance(self.gain, ZeroPoint):
             if telescope.diameter_m is not None:
                 kept = kept * (telescope.diameter_m / self.optics.diameter_m) ** 2
-            return kept * self.gain.electrons_per_photon_m2(self.rule)
+            return kept * self.gain.electrons_per_photon_m2(self.rule, self.optics)
         measured = self.passband(detector).response
         return kept * self.collecting_area_m2(telescope) * measured
 
