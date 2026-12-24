@@ -68,6 +68,17 @@ class CoupledDetector(IntegratingDetector):
         return GridNoise(before, self.read_variance(plan), kernel)
 
 
+class ReadApart(eqx.Module):
+    """A noise that somebody states for the record alone, a variance for each pixel."""
+
+    variance: jax.Array
+
+    def __call__(self, detector, charge_e, plan):
+        """Half of it stands for photons, as nobody has to say which part does."""
+        half = self.variance[None] / 2
+        return GridNoise(half, half)
+
+
 def telescope(
     modes=MODES[1:],
     n=5,
@@ -246,7 +257,12 @@ def dense(observatory, exposures, image):
             values, nm, None, exposure
         )[0]
         electrons = np.asarray(charge).ravel() + 0.01 * float(exposure.plan.live_time_s)
-        noise.append(coupling @ np.diag(electrons) @ coupling.T + 4 * np.eye(pixels))
+        if exposure.noise is None:
+            noise.append(
+                coupling @ np.diag(electrons) @ coupling.T + 4 * np.eye(pixels)
+            )
+        else:
+            noise.append(np.diag(np.asarray(exposure.noise.variance).ravel()))
         sd = float(image.sd) if exposure.identity in image.exposures else 0.0
         light.append(float(star) * sd * coupling)
     covariance = rows @ unknown @ rows.T
@@ -266,19 +282,24 @@ def dense(observatory, exposures, image):
 
 @vv.case("joint-likelihood", "code-verification")
 @pytest.mark.medium(reason="two pixel laws, each with the camera's derivatives twice")
-@pytest.mark.parametrize("coupled", [False, True], ids=["alone", "coupled"])
-def test_the_law_is_a_dense_normal_law(coupled):
+@pytest.mark.parametrize("pixels", ["alone", "coupled", "coupled, read apart"])
+def test_the_law_is_a_dense_normal_law(pixels):
     """Fails if a response, a prior, the drift, the image or the noise enters wrongly.
 
     Four exposures share a planet's flux, an area, a placement that only one of them
     reads, two drifting modes with a slew in between, and a star image over three. Two
     pixels are lost. Everything is compared with matrices written out from ``collect``.
-    With coupled pixels the law itself approximates, and states its error.
+    With coupled pixels the law itself approximates, and states its error. Exposures
+    that state a noise of the record alone leave the star image coupled as it was.
     """
+    coupled = pixels != "alone"
     observatory = telescope(MODES, n=4 if coupled else 5, coupled=coupled)
-    image = StarImage(("one", "two", "three"), 3e-9)
-    mean, covariance, state, prior, cross = dense(observatory, FOUR, image)
-    joint = law(SKY, observatory, FOUR, settled(SKY, observatory, SHARED), image=image)
+    image, four = StarImage(("one", "two", "three"), 3e-9), FOUR
+    if pixels == "coupled, read apart":
+        own = ReadApart(30.0 + 5 * jnp.arange(16.0).reshape(4, 4))
+        four = [replace(exposure, noise=own) for exposure in FOUR]
+    mean, covariance, state, prior, cross = dense(observatory, four, image)
+    joint = law(SKY, observatory, four, settled(SKY, observatory, SHARED), image=image)
     assert joint.pixels.belief.names[:6] == (*NAMES, *MODES)
     shape = joint.pixels.mean.shape
     np.testing.assert_allclose(joint.pixels.center.ravel(), mean, rtol=1e-9)

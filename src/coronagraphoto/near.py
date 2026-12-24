@@ -693,7 +693,8 @@ def law_near(
         if pixels.noise.offsets is not None:
             raise ValueError("offsets of whole lines are not in this law")
         members = [ready[i] for i in group]
-        patch = _lay_patch(members, pixels.noise.kernel, place_arcsec, reach_lod)
+        kernel = members[0].detector.on_charge(pixels.noise).kernel
+        patch = _lay_patch(members, kernel, place_arcsec, reach_lod)
         for i in group:
             patches[i] = patch
     views, view = _view_stars(exposures, ready, patches, drift)
@@ -717,7 +718,7 @@ def law_near(
                 )
         else:
             charges = [as_float_leaf(noise_charge[i]) for i in group]
-        noise = _join_noise(members, charges)
+        noise = members[0].detector.on_charge(_join_noise(members, charges))
         for k, (i, one) in enumerate(zip(group, members, strict=True)):
             patch, detector = patches[i], one.detector
             at = patch.rows, patch.columns
