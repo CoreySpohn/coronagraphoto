@@ -946,13 +946,9 @@ def _check_owners(parts, path) -> None:
 
 def _fit(what, old, value) -> Array:
     """Return a value of a setting in the kind and shape of the array it replaces."""
-    convert = (
-        as_complex_leaf
-        if old.dtype.kind == "c"
-        else as_float_leaf
-        if is_param(old)
-        else as_leaf
-    )
+    convert = as_leaf
+    if is_param(old):
+        convert = as_complex_leaf if old.dtype.kind == "c" else as_float_leaf
     new = convert(value)
     if new.dtype.kind != old.dtype.kind:
         raise TypeError(f"{what}: got {new.dtype} values for an array of {old.dtype}")

@@ -474,6 +474,13 @@ def test_a_setting_passes_the_checks_of_what_it_changes(observatory):
         return RULE.weights_nm @ part.response(telescope, detector)
 
     np.testing.assert_allclose(slope(20.0), 20.0 * 0.5 * 0.72, rtol=1e-12)
+    # A mask may shift the phase, so its value is complex.
+    mask = Observatory(
+        observatory.telescope,
+        observatory.detectors,
+        {"blue": camera(optics=Spot(jnp.asarray(0.6 + 0j)))},
+    ).with_setting("phase", lambda o: o.instruments["blue"].optics.passed, 0.6j)
+    assert mask.configured(exposure(settings=["phase"]))[2].optics.passed == 0.6j
 
 
 def test_a_setting_changes_values_and_not_hardware(observatory):
@@ -815,6 +822,11 @@ def test_two_statements_of_one_fact_have_to_agree():
     with pytest.raises(ValueError, match="of the filter in gain is outside"):
         camera(gain=wide)
     camera(gain=wide, rule=BandRule.from_band(Band(490.0, 530.0)))
+    # Half of the light is in a line of 0.02 nm, in a curve over 1000 nm.
+    knots = [1.0, 9.99, 10.0, 10.01, 500.0, 510.0, 520.0, 1001.0]
+    line = Transmission(knots, [0.0, 0.0, 1.0, 0.0, 0.0, 1e-3, 0.0, 0.0])
+    with pytest.raises(ValueError, match="50% of the filter in gain is outside"):
+        camera(gain=line)
 
 
 def test_cosmic_rays_are_lost_beside_a_measured_rate_too():
