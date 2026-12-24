@@ -325,6 +325,9 @@ class FrameScore(eqx.Module):
     Each ratio is uncertain by 0.05. With ``squares`` in the law the ratio was 1.03 at
     0.02 nm and 1.00 at 0.15 nm, and none of the 400 visits had a mark.
 
+    Where the optics have no error of their own the misfit sees the light of the drift
+    before it matters: at 0.01 nm 0.36 of the visits had a mark, and the ratio was 1.07.
+
     Attributes:
         log_prob: Log density of the frames, as ``priorities.Scored`` has it.
         status: Why the score is refused, as there. ``MISFIT_LEFT_OUT`` if ``misfit`` is
