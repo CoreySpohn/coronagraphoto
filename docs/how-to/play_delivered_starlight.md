@@ -224,8 +224,8 @@ without = replace(observatory, telescope=Telescope(area_m2=25.0))
 measure(without)
 ```
 
-**Read the reason before the error.** Its short form is `score.status`, which is 0 where nothing
-is wrong.
+**Read the reason before the error.** Its short form is the mark `MISFIT_LEFT_OUT` of
+`hwoutils.status` in `score.status`.
 
 ### If the run is not exact
 
@@ -253,7 +253,9 @@ measure(poor, squares=True)
 ```
 
 With `squares=True` the quoted error holds for a drift of any size within `reach_nm`. For six
-modes it takes 21 more images of every exposure.
+modes it takes 21 more images of every exposure. In 60 visits with a drift of 20 pm the real
+error was 0.97 times the quoted one. Without the squares it was 11 times as large, and the score
+of each of these visits said so.
 
 A run may also be wrong as a whole. A history has three numbers for that, `scale`, `offset_nm`
 and `shift_s`, and a fit can free them like any other value:
