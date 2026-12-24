@@ -32,7 +32,6 @@ from coronagraphoto.exposure import _refuse_if
 __all__ = ["Follows", "Leftover", "Share", "learn_leftover"]
 
 _REACH = 4  # tol: algorithm, half width of the smoothing in standard deviations
-_FADES = 0.3  # tol: algorithm, where pairs of pixels cease to count, over the frame
 _STILL = 0.03  # tol: statistical, change of a share that ends the learning
 
 
@@ -72,7 +71,7 @@ class Share(eqx.Module):
                 f"{self.values.shape} for {self.at_arcsec.shape}"
             )
         if is_concrete((self.at_arcsec, self.values)):
-            if np.any(np.diff(self.at_arcsec) <= 0) or np.any(self.values < 0):
+            if np.any(np.diff(self.at_arcsec) <= 0) or np.any(np.less(self.values, 0)):
                 raise ValueError("a share needs rising distances, and no value below 0")
 
     def of(self, starlight: Array, distance_arcsec: Array) -> Array:
@@ -216,6 +215,7 @@ class Leftover(eqx.Module):
         grain: How near pixels of the detector go together, or None.
         common: Correlation of the patterns of two targets. It has to be said where the
             exposures have more than one: 1 is one pattern for all, 0 shares nothing.
+            A number of Python, since it says how many patterns there are.
         follows: What grows with a number of the exposure: ``"pointing"``, a
             :class:`Follows`, or several.
     """
@@ -224,12 +224,14 @@ class Leftover(eqx.Module):
     share: Share | None = eqx.field(default=None, converter=_as_share)
     floor: Array = eqx.field(default=0.0, converter=as_float_leaf)
     grain: Grain | None = None
-    common: Array | None = eqx.field(default=None, converter=optional(as_float_leaf))
+    common: float | None = eqx.field(
+        default=None, static=True, converter=optional(float)
+    )
     follows: tuple[Follows, ...] = eqx.field(default=(), converter=_as_follows)
 
     def __check_init__(self):
         """Refuse light without a size."""
-        if is_concrete(self.floor) and np.any(self.floor < 0):
+        if is_concrete(self.floor) and np.any(np.less(self.floor, 0)):
             raise ValueError("the floor of a leftover is a standard deviation")
         if self.share is None and is_concrete(self.floor) and not np.any(self.floor):
             raise ValueError(
@@ -276,8 +278,7 @@ class LeftoverLight(eqx.Module):
         one, count = self.leftover, max(self.stars) + 1
         stars = jnp.array(self.stars)
         # An exposure that sees nothing of it has a size of zero, and any load will do.
-        alike = is_concrete(one.common) and one.common == 1
-        if count == 1 or alike:
+        if count == 1 or one.common == 1:
             loads = [jnp.ones((len(stars), 1))]
         else:
             both = jnp.full((count, count), one.common)
@@ -344,7 +345,7 @@ def light_of(leftover, exposures, prepared, starlight, starlight_e) -> LeftoverL
                 "each"
             )
         least = -1 / (len(targets) - 1)
-        if is_concrete(leftover.common) and not least < leftover.common <= 1:
+        if not least < leftover.common <= 1:
             raise ValueError(
                 f"common is a correlation of {len(targets)} patterns, above "
                 f"{least:.2g} and up to 1, got {leftover.common}"
@@ -520,10 +521,10 @@ def _turn(pixels, distance_arcsec, share, data, status, key, draws):
     there. Each value takes its mean over the pixels, by the part of it in their share.
     That is one everywhere where the likelihood of independent pixels is highest.
     """
-    scored, drawn = pixels.imagine(data, status, key, draws)
+    scored, unknowns = pixels.imagine(data, status, key, draws)
     # A pixel that no exposure knows, by its record or by the law, has nothing to say.
     seen = jnp.any(~is_unknown(status | pixels.status), axis=0)
-    drawn = jnp.where(seen, drawn[:, 0], 0.0)
+    drawn = jnp.where(seen, pixels.image.unfold(unknowns)[:, 0], 0.0)
     far = jnp.mean(distance_arcsec, axis=0)
     each = jax.vmap(lambda one: jnp.interp(far, share.at_arcsec, one))
     parts = each(jnp.diag(share.values))
@@ -531,30 +532,26 @@ def _turn(pixels, distance_arcsec, share, data, status, key, draws):
     size = jnp.sum(jnp.where(seen, parts, 0.0), axis=(1, 2))
     power = jnp.sum(parts * jnp.mean(drawn**2, axis=0), axis=(1, 2))
     factor = jnp.where(size > 0, jnp.sqrt(power / jnp.where(size > 0, size, 1)), 1.0)
-    even = drawn / jnp.einsum("k,kyx->yx", factor, parts)
-    return scored.log_prob, factor, _kernel_of(even, seen)
+    white = unknowns[: seen.size].T.reshape(draws, *seen.shape)
+    white = jnp.where(seen, white / jnp.einsum("k,kyx->yx", factor, parts), 0.0)
+    return scored.log_prob, factor, _sharpened(pixels.image.grain.kernel, white)
 
 
-def _kernel_of(images: Array, seen: Array) -> Array:
-    """Return the kernel of the noise whose neighbors go together as in some images.
+def _sharpened(kernel: Array, white: Array) -> Array:
+    """Return the kernel under which what was white noise in the law would be white.
 
-    The mean product of two seen pixels at each step is faded out towards the size of
-    the frame, where few pairs are left. Its spectrum is then averaged over all
-    directions: one star shows about three independent values of each scale and
+    Light at a scale is off by the power of that noise there. Its spectrum is flat
+    where the kernel is right, so the edge of the frame does not carry the light of one
+    scale into another, and no scale becomes impossible. The spectrum is averaged over
+    all directions: one star shows about three independent values of each scale and
     direction, and a grain that keeps them all fits that star and not the next one.
     """
-    ny, nx = images.shape[-2:]
-    shape = 2 * ny, 2 * nx
-    steps = [jnp.fft.fftfreq(n, 1 / n) for n in shape]
-    pairs = jnp.abs(jnp.fft.fft2(1.0 * seen, shape)) ** 2
-    pairs = jnp.round(jnp.fft.ifft2(pairs).real)
-    power = jnp.mean(jnp.abs(jnp.fft.fft2(images, shape)) ** 2, axis=0)
-    alike = jnp.fft.ifft2(power).real / jnp.maximum(pairs, 1)
-    far = (steps[0][:, None] / ny) ** 2 + (steps[1] / nx) ** 2
-    alike = jnp.where(pairs > 0, alike * jnp.exp(-far / (2 * _FADES**2)), 0.0)
-    spectrum = jnp.maximum(_all_directions(jnp.fft.fft2(alike).real), 0.0)
-    kernel = jnp.fft.ifft2(jnp.sqrt(spectrum)).real
-    return jnp.roll(kernel, (ny - 1, nx - 1), axis=(0, 1))[:-1, :-1]
+    shape = tuple(2 * size for size in white.shape[1:])
+    power = jnp.mean(jnp.abs(jnp.fft.fft2(white, shape)) ** 2, axis=0)
+    power = power * jnp.abs(jnp.fft.fft2(kernel, shape)) ** 2
+    kernel = jnp.fft.ifft2(jnp.sqrt(_all_directions(power))).real
+    middle = tuple(size - 1 for size in white.shape[1:])
+    return jnp.roll(kernel, middle, axis=(0, 1))[:-1, :-1]
 
 
 def _all_directions(spectrum: Array) -> Array:
