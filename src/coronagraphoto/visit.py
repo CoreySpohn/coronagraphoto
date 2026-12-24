@@ -911,9 +911,7 @@ def _expand(case: _Case, width: int, slopes: bool, squares: bool, options: dict)
         record = read(ready, charge)
         # What one electron in every pixel adds, away from an edge that loses charge.
         even = jnp.ones(charge.data.shape)
-        _, each = jax.jvp(
-            lambda q: ready.detector.read_out(q, ready.plan), (charge.data,), (even,)
-        )
+        each = ready.detector.push_forward(even, charge.data, ready.plan)
         gain = jnp.max(each)
         rest = record.status, charge.data, light.starlight_e * gain, gain
         return record.data, rest
