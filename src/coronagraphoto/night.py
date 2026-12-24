@@ -20,7 +20,13 @@ from optixstuff.light import Pose, Wavefront
 from skyscapes.light import sources
 from skyscapes.scene import Scene
 
-from coronagraphoto.exposure import Exposure, Frame, PreparedExposure, prepare
+from coronagraphoto.exposure import (
+    Exposure,
+    Frame,
+    PreparedExposure,
+    for_each,
+    prepare,
+)
 from coronagraphoto.frames import (
     _collect_in_windows,
     _draw,
@@ -98,11 +104,14 @@ def take(
     if ready.slew_kick_nm is not None:
         slewed_nm = _slew(drift, slewed_nm, ready.slew_kick_nm, kicks, ready.start_s)
     path = drift.path(path_key)
-    wavefronts_nm = _in_windows(drift, path, slewed_nm, ready.start_s, ready, windows)
+    window_s = ready.start_s, ready.stop_s
+    wavefronts_nm = _in_windows(
+        drift, path, slewed_nm, ready.start_s, window_s, windows
+    )
     pattern = jnp.zeros(ready.detector.charge_grid.shape)
     item = replace(ready, slew_kick_nm=None, noise=None), wavefronts_nm, pattern
-    charge, words = _collect_in_windows(item, drift.names, time_bins)
-    frame = _draw(exposure.identity, ready, charge, words, read_key)
+    charge, words = for_each(_collect_in_windows, [item], drift.names, time_bins)
+    frame = _draw(exposure.identity, ready, charge[0], words[0], read_key)
     return frame, drift.coast(slewed_nm, ready.stop_s - ready.start_s)[1]
 
 
