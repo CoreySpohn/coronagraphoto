@@ -183,20 +183,16 @@ def _collect_in_windows(item, modes, time_bins):
 
     def in_window(window):
         i, nm, known = window
-        start, end = i / count, (i + 1) / count
-        duration = ready.stop_s - ready.start_s
-        pointing = ready.pointing
+        # Sky and roll move with the wavefront. The frames stay those of the exposure.
+        start, stop = i / count, (i + 1) / count
+        pointing, length_s = ready.pointing, ready.stop_s - ready.start_s
         if pointing.roll_stop_deg is not None:
-            turn = pointing.roll_stop_deg - pointing.roll_deg
-            pointing = replace(
-                pointing,
-                roll_deg=pointing.roll_deg + start * turn,
-                roll_stop_deg=pointing.roll_deg + end * turn,
-            )
+            last_deg = pointing.at(stop).roll_deg
+            pointing = replace(pointing.at(start), roll_stop_deg=last_deg)
         part = replace(
             ready,
-            start_s=ready.start_s + start * duration,
-            stop_s=ready.start_s + end * duration,
+            start_s=ready.start_s + start * length_s,
+            stop_s=ready.start_s + stop * length_s,
             pointing=pointing,
         )
         wavefront = _both(Wavefront(modes, nm) if modes else None, known)
