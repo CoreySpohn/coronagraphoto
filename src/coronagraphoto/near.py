@@ -58,6 +58,8 @@ from coronagraphoto.visit import (
 
 __all__ = ["NearLaw", "law_near"]
 
+_DARK = 1e-6  # tol: physical, share of the light of a star that a copy may leave out
+
 
 class NearLaw(eqx.Module):
     """The joint normal law of some pixels in all exposures of a visit.
@@ -497,6 +499,35 @@ def _look(optics, nodes_nm, wavefronts, pose, star, drift, errors, axis, patch, 
     )
 
 
+def _fold(view: Starlight, nodes: int) -> Starlight:
+    """Return a view with fewer copies of the star and the same light.
+
+    The points on a star do not interfere, so each is a copy of its field. Light is the
+    sum of their squares, and any rotation among them leaves it as it is. The points on
+    a small star see nearly one field and its slopes. Turned so that each copy is as
+    bright as it can be after those before it, most of them are dark, and are left out.
+    """
+    samples, points = view.known.shape
+    copies = samples // nodes
+    if copies == 1 or len(view.path_nm2) or not is_concrete(view):
+        return view
+    fields = np.concatenate((view.known[None], view.modes))
+    each = np.moveaxis(fields.reshape(-1, nodes, copies, points), 0, 2)
+    _, size, rows = np.linalg.svd(each.reshape(nodes, copies, -1), full_matrices=False)
+    light = size**2
+    bright = light > _DARK * light.sum(axis=1, keepdims=True)
+    kept = max(1, int(bright.sum(axis=1).max()))
+    turned = (size[..., None] * rows)[:, :kept].reshape(nodes, kept, -1, points)
+    turned = np.moveaxis(turned, 2, 0).reshape(-1, nodes * kept, points)
+    return replace(
+        view,
+        known=turned[0],
+        modes=turned[1:],
+        ripples=Ripples.none(nodes * kept, points),
+        wavelength_nm=np.repeat(np.asarray(view.wavelength_nm)[::copies], kept),
+    )
+
+
 @eqx.filter_jit
 def _shine(view):
     """Return the mean light of all unknown errors in each pixel of a view."""
@@ -561,20 +592,19 @@ def _view_stars(exposures, ready, patches, drift):
                 for name, error in unknown.items()
             ]
             keys.append(key)
-            views.append(
-                _look(
-                    optics,
-                    nodes_nm,
-                    (drift.names, one.command),
-                    instrument.pose,
-                    star,
-                    (drift.sigma, drift.tau_s, drift.settle_s),
-                    errors,
-                    axis,
-                    patch,
-                    one.magnification,
-                )
+            seen = _look(
+                optics,
+                nodes_nm,
+                (drift.names, one.command),
+                instrument.pose,
+                star,
+                (drift.sigma, drift.tau_s, drift.settle_s),
+                errors,
+                axis,
+                patch,
+                one.magnification,
             )
+            views.append(_fold(seen, len(nodes_nm)))
         view.append(keys.index(key))
     return views, view
 
