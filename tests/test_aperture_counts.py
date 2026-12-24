@@ -27,14 +27,7 @@ from hwoutils.status import (
 )
 from hwoutils.testing import ulps
 from jax.test_util import check_grads
-from optixstuff import (
-    Detector,
-    FramePlan,
-    Pointing,
-    PostProcessing,
-    Rates,
-    exposure_time,
-)
+from optixstuff import FramePlan, Pointing
 from optixstuff.aperture_table import ApertureTable, IdealCircle
 from optixstuff.apertures import Circular
 from optixstuff.grids import Frame, PixelGrid, SkyOrientation
@@ -647,12 +640,15 @@ def by_hand(left=PERFECT, **changes):
 
 
 @vv.case("exposure-time", "code-verification")
-def test_the_time_agrees_with_the_older_calculator_and_solves_its_equation():
-    """Fails if a term has another power of time than in ``optixstuff.exposure_time``.
+def test_the_time_solves_the_equation_of_the_calculators():
+    """Fails if a term has another power of time than in the equation of AYO.
 
-    ``n`` rolls multiply each background by ``n / (n - 1)``. A reference star on a share
-    ``r`` of the visit multiplies it by ``1 / r`` in the time on the star, which is the
-    rest of the visit. Its disk is none, so here there is none.
+    With ``p`` electrons/s of the planet, a variance of ``b`` per second and an error of
+    ``f`` electrons/s that stays, ``t = snr^2 b / (p^2 - snr^2 f^2)``. ``n`` rolls
+    multiply each background in ``b`` by ``n / (n - 1)``, which is the factor of 2 of
+    Stark et al. (2014) for two. A reference star on a share ``r`` of the visit
+    multiplies it by ``1 / r`` in the time on the star, which is the rest of the visit.
+    Its disk is none, so here there is none.
     """
     flux = jnp.array([0.3, 0.2])
     for star, disk, rolls, share in (
@@ -681,39 +677,14 @@ def test_the_time_agrees_with_the_older_calculator_and_solves_its_equation():
         )
         factor = rolls / (rolls - 1) if rolls > 1 else (1 / share if share else 1.0)
 
-        def rates(row, variance=None, got=got):
-            star, planets, disk, sky, _ = got.background[row, :, None] / 100
-            own = (got.response[row] @ flux)[None] / 100
-            return Rates(
-                (BAND,),
-                "electron",
-                planet=own,
-                star_leakage=star,
-                local_zodi=sky,
-                exozodi=disk,
-                field_sources=planets,
-                n_pix=jnp.array([[45.0, 40.0][row]]),
-                variance=variance,
-            )
-
-        # 9 pixels hold 5 electrons of dark, and 8 squared weights the 4 of its noise.
-        older = exposure_time(
-            rates(0, rates(1)),
-            Detector(
-                pixel_scale_arcsec=1.0,
-                shape=(5, 5),
-                dark_current_e_per_pixel_s=1e-3,
-                read_noise_e_rms=1.0,
-            ),
-            7.0,
-            frame_time_s=50.0,
-            post_processing=PostProcessing(
-                star, disk, background_variance_factor=factor
-            ),
-        )
+        # In one exposure of 100 s, worked out by hand from the numbers above.
+        planet, shot = 60 * 0.3 + 40 * 0.2, 48 * 0.3 + 32 * 0.2
+        b = (shot + factor * float(variance)) / 100
+        lasting = np.hypot(star * 50, disk * 200 * dust) / 100
+        expected = 49 * b / ((planet / 100) ** 2 - 49 * lasting**2)
         time = got.visit_time_s(flux, 7.0)
         np.testing.assert_allclose(
-            time * (1 - share), older.time_s[0], rtol=float(ulps(64, 1.0))
+            time * (1 - share), expected, rtol=float(ulps(64, 1.0))
         )
         np.testing.assert_allclose(got.snr(flux, time), 7.0, rtol=float(ulps(64, 1.0)))
 
