@@ -415,6 +415,18 @@ class Undrawn(Even):
     diameter_m: None = None
 
 
+@pytest.mark.parametrize("optics", [Even, Silent, toy])
+def test_a_diameter_that_is_typed_as_an_area_is_refused(optics):
+    """Fails if ``Telescope(6.5)`` makes every image five times too faint in silence.
+
+    One optic knows its open share, as a coronagraph package does, one does not, and a
+    toy stands in for a mirror with gaps.
+    """
+    with pytest.raises(ValueError, match="diameter_m="):
+        observatory(optics(), chip(shape=9), Telescope(D0))
+    observatory(optics(), chip(shape=9), Telescope(0.78 * np.pi / 4 * D0**2))
+
+
 def test_optics_without_a_share_take_the_area_of_the_mirror_as_drawn():
     """Fails if an area or a rate of the drawing is not scaled by the square of s."""
     with pytest.raises(ValueError, match="open share"):

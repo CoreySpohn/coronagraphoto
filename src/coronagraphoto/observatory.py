@@ -48,6 +48,9 @@ __all__ = ["Instrument", "Observatory", "Telescope", "ZeroPoint"]
 
 
 _AREA_ROOM = 0.1  # tol: physical, spiders, gaps and a soft edge between two areas
+# Open area of a mirror over a disk of the width that its lambda/D is counted in: a hole
+# of 0.7 of that width, and segments around a disk that an inscribed width leaves out.
+_LEAST_OPEN, _MOST_OPEN = 0.5, 1.5  # tol: physical
 _SIZE_ROOM = 0.01  # tol: physical, one diameter written with two or three digits
 _OUTSIDE_BAND = 0.01  # tol: physical, share of a filter that a rule may leave out
 _BARE_ERROR = 1e-3  # tol: physical, light of a flat star that bare nodes may miss
@@ -69,7 +72,9 @@ class Telescope(eqx.Module):
         area_m2: Open area of the entrance pupil, in m^2, or None with a
             ``diameter_m``. The optics count a photon that arrives on this area as one.
             An observatory refuses optics whose entrance pupil has an open area that
-            differs by over 10 percent.
+            differs by over 10 percent. For optics that do not know their open area it
+            refuses less than half, or more than one and a half, of a full disk of their
+            ``diameter_m``.
         drift: How the wavefront moves by itself, as named modes in nm, or None for a
             telescope that holds still. With a settling time a mode follows what drives
             it, such as heat, with a delay, and moves smoothly over short times.
@@ -597,19 +602,26 @@ def _require_samples(name, instrument, detector) -> None:
 
 def _require_area(name, telescope, instrument) -> None:
     """Refuse an area of the telescope that is not that of the pupil of the optics."""
-    area_m2 = telescope.area_m2
+    area_m2, optics = telescope.area_m2, instrument.optics
     if area_m2 is None or isinstance(instrument.gain, ZeroPoint):
         return
     if not is_concrete(area_m2):
         return
-    open_m2 = instrument.optics.open_area_m2()
-    if open_m2 is None:
+    area, open_m2, drawn_m = float(area_m2), optics.open_area_m2(), optics.diameter_m
+    if open_m2 is not None:
+        low, high = (1 - _AREA_ROOM) * open_m2, (1 + _AREA_ROOM) * open_m2
+        pupil = f"is open over {open_m2:.3g} m2"
+    elif drawn_m is not None:
+        disk_m2 = np.pi / 4 * drawn_m**2
+        low, high = _LEAST_OPEN * disk_m2, _MOST_OPEN * disk_m2
+        pupil = f"is {drawn_m:g} m wide, a disk of {disk_m2:.3g} m2"
+    else:
         return
-    area = float(area_m2)
-    if abs(area / open_m2 - 1) > _AREA_ROOM:
+    if not low <= area <= high:
         raise ValueError(
             f"the telescope has an area of {area:g} m2, and the entrance pupil of the "
-            f"optics of {name!r} is open over {open_m2:.3g} m2"
+            f"optics of {name!r} {pupil}. Give the diameter of a mirror as "
+            "Telescope(diameter_m=...)"
         )
 
 
