@@ -15,6 +15,7 @@ import pytest
 from hwoutils.status import MISFIT_LEFT_OUT
 from optixstuff.light import Wavefront
 from priorities import Gaussian, Process
+from scipy.stats import chi2, norm
 
 from coronagraphoto.exposure import prepare
 from coronagraphoto.frames import simulate
@@ -42,9 +43,10 @@ def law_of(observatory, exposures=ROLLS, **options):
 def test_the_two_numbers_are_those_of_a_dense_law():
     """Fails if the misfit, the light left out or the shift of a value is another one.
 
-    The misfit is compared with the dense covariance. The light that is left out is that
-    of a second law, expanded where the first one found the drift. Data without it move
-    the values by the shift.
+    The chi square, its mean and its variance are compared with the dense covariance,
+    and the number with the chance of such a chi square from SciPy. The light that is
+    left out is that of a second law, expanded where the first one found the drift. Data
+    without it move the values by the shift.
     """
     observatory = telescope(MODES, n=5, sigma_nm=10.0)
     joint = law_of(observatory)
@@ -62,10 +64,13 @@ def test_the_two_numbers_are_those_of_a_dense_law():
     found = lines @ np.asarray(score.belief.mean - pixels.belief.mean)
     found = np.ravel(score.left_out) + found
     share = 1 + np.maximum(found, -light) / whole
-    scatter = np.sqrt(np.sum(2 * share**2 + light / whole**2))
-    np.testing.assert_allclose(score.scatter, scatter, rtol=1e-9)
-    misfit = (chi - share.sum()) / scatter
-    np.testing.assert_allclose(score.misfit, misfit, atol=1e-6)
+    variance = np.sum(2 * share**2 + light / whole**2)
+    np.testing.assert_allclose(score.chi_square, chi, atol=1e-5)
+    np.testing.assert_allclose(score.chi_square_mean, share.sum(), rtol=1e-9)
+    np.testing.assert_allclose(score.chi_square_variance, variance, rtol=1e-9)
+    unit = variance / (2 * share.sum())
+    chance = chi2.sf(chi / unit, share.sum() / unit)
+    np.testing.assert_allclose(score.misfit, norm.isf(chance), atol=0.05)
 
     again = law_of(observatory, about=score.belief).pixels
     there = np.asarray(score.belief.mean).copy()
@@ -136,10 +141,19 @@ def test_an_error_holds_where_no_mark_is():
 def test_the_products_of_a_drift_are_as_wide_as_histories_make_them():
     """Fails if a product has the memory of one mode, a wrong share, or no image.
 
+    The two modes hold a slow piece in common, and one noise pushes both of their own.
     The covariance of the products is that of drawn histories, and the image of each one
     is a second difference of images of the camera.
     """
-    observatory = telescope(MODES, n=3, sigma_nm=4.0)
+    plain = telescope(MODES, n=3)
+    drift = Process(
+        MODES,
+        [4.0, 4.0],
+        [900.0, 1500.0, 8000.0],
+        mix=[[1.0, 0.0, 1.0], [0.0, 1.0, -0.8]],
+        stir=[[1.0, 0.0], [1.0, 0.5], [0.0, 1.0]],
+    )
+    observatory = replace(plain, telescope=replace(plain.telescope, drift=drift))
     pair = visit("a", 0.0, 70), visit("b", 1500.0, 110)
     joint = law_of(observatory, pair, squares=True)
     places = (0, 0), (0, 1), (1, 1)
