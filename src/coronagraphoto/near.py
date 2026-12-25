@@ -167,8 +167,10 @@ class NearLaw(eqx.Module):
             name: Its name in ``belief``.
             stretch: Factor on the visit.
         """
-        at = self.belief.names.index(name)
-        return _width(self._bare(), at, self._checked(stretch))
+        names = self.belief.names
+        if name not in names:
+            raise ValueError(f"{name!r} is no shared value of this visit; have {names}")
+        return _width(self._bare(), names.index(name), self._checked(stretch))
 
     def visit_time_s(self, name: str, width: float, longest: float = 1e3) -> Array:
         """Return the first time on the sky that measures a shared value to some width.
