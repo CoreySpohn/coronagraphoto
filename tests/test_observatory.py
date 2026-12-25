@@ -505,6 +505,14 @@ def test_a_setting_changes_values_and_not_hardware(observatory):
     others = {**observatory.instruments, "blue": camera(pose=None)}
     with pytest.raises(ValueError, match="'moved' was written for other hardware"):
         replace(observatory, instruments=others)
+    # A part that is put in place without a constructor shifts the values behind it.
+    blue = lambda o: o.instruments["blue"].pose  # noqa: E731
+    small = bare.with_setting("small", area, 3.0)
+    moved = eqx.tree_at(
+        blue, small, observatory.instruments["blue"].pose, is_leaf=lambda x: x is None
+    )
+    with pytest.raises(ValueError, match="'small' was written for other hardware"):
+        moved.configured(exposure(settings=["small"]))
 
 
 def test_parts_that_do_not_fit_are_refused():

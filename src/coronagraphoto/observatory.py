@@ -828,8 +828,8 @@ class Observatory(eqx.Module):
 
         Raises:
             ValueError: If the exposure names an unknown instrument or setting, if two
-                of its settings fill one value, or if a setting changes nothing that
-                this exposure reads.
+                of its settings fill one value, if a setting changes nothing that this
+                exposure reads, or if it was written for other hardware.
         """
         what = f"the exposure {exposure.identity!r}"
         name = exposure.instrument
@@ -846,6 +846,8 @@ class Observatory(eqx.Module):
                     f"{what} names the setting {setting!r}, and there are only "
                     f"{list(self.settings)}"
                 )
+            # A part that was replaced in place has passed no constructor.
+            self._check_setting(setting, self.settings[setting])
             for i, new in enumerate(self.settings[setting]._read(name)[0]):
                 if new is None:
                     continue
