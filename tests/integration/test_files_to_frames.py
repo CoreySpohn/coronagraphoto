@@ -33,7 +33,8 @@ BAND = Band(549.5, 550.5)
 FRAME = Frame(550.0, 6.0, "circumscribed")
 LOD = float(FRAME.lod_to_arcsec(550.0))
 PIXEL = 0.01
-SEEN = 40.0 * 0.4 * 0.5 * 1000.0  # m^2, mirrors, yield, and 1000 s in a band of 1 nm
+AREA_M2 = 0.8 * np.pi / 4 * 6.0**2  # the package says that 0.2 of its disk is obscured
+SEEN = AREA_M2 * 0.4 * 0.5 * 1000.0  # mirrors, yield, and 1000 s in a band of 1 nm
 
 
 def write_system(path, axes_AU):
@@ -123,7 +124,7 @@ def telescope(tmp_path_factory):
     )
     gain = Transmission([540.0, 560.0], [0.4, 0.4])
     camera = Instrument(optics, "chip", BandRule.from_band(BAND, order=1), gain)
-    return Observatory(Telescope(40.0), {"chip": chip}, {"camera": camera})
+    return Observatory(Telescope(AREA_M2), {"chip": chip}, {"camera": camera})
 
 
 def visit(roll_deg=0.0):
