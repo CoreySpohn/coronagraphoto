@@ -541,7 +541,8 @@ def test_parts_that_do_not_fit_are_refused():
     chip = sensor()
     for detectors, error, words in (
         ({"other": chip}, ValueError, "'blue' names the detector 'chip'"),
-        ({"chip": chip.hardware}, TypeError, "AbstractDetector"),
+        ({"chip": chip.hardware}, TypeError, "data sheet of a chip"),
+        (chip, TypeError, "by name"),
     ):
         with pytest.raises(error, match=words):
             Observatory(Telescope(20.0), detectors, {"blue": camera()})
@@ -584,6 +585,9 @@ def test_pixels_that_are_too_wide_are_refused_at_once(pixel_mas, needed):
         with pytest.raises(ValueError, match="oversample"):
             observatory(needed - 1)
     observatory(needed)
+    chip = Hardware(pixel_scale_arcsec=pixel_mas, shape=(4, 4), qe=0.8)
+    with pytest.raises(ValueError, match="in arcsec, not in mas"):
+        observatory(1)
 
 
 def test_an_exposure_says_when_where_and_how_long():
@@ -606,6 +610,7 @@ def test_an_exposure_says_when_where_and_how_long():
         ({"plan": 30.0}, "plan of the exposure 'a'"),
         ({"pointing": 5.0}, "pointing of the exposure 'a'"),
         ({"target": None}, "target of the exposure 'a'"),
+        ({"settings": "wheel"}, r"a list of names: \['wheel'\]"),
     ):
         with pytest.raises(TypeError, match=words):
             exposure(**changes)
@@ -656,6 +661,18 @@ def test_a_schedule_refuses_what_the_observatory_cannot_do(observatory):
     check_exposures(SKY, observatory, pair)
     with pytest.raises(ValueError, match="different epochs"):
         check_exposures(other, observatory, pair)
+
+
+def test_what_stands_in_the_wrong_place_is_said_by_name(observatory):
+    """Fails if a common slip ends in words about Python and not about the call."""
+    for call, words in (
+        (lambda: prepare(SKY["star"], observatory, exposure()), "dictionary of scenes"),
+        (lambda: prepare(SKY, observatory, [exposure()]), "of type Exposure"),
+        (lambda: check_exposures(SKY, observatory, exposure()), r"\[exposure\]"),
+        (lambda: collect(exposure()), r"prepare\(sky, observatory, exposure\)"),
+    ):
+        with pytest.raises(TypeError, match=words):
+            call()
 
 
 def test_a_date_counts_from_the_epoch_of_the_target(observatory):

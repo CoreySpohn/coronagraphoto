@@ -53,7 +53,7 @@ from optixstuff.light import BandRule, Pose, Wavefront
 from skyscapes.disk import AYOExozodi
 from skyscapes.light import background, sources
 
-from coronagraphoto.exposure import PreparedExposure
+from coronagraphoto.exposure import PreparedExposure, require_prepared
 from coronagraphoto.observation import COMPONENTS, _wavefront, collect
 
 __all__ = [
@@ -472,6 +472,7 @@ def collect_background(
         wavefront: As for :func:`~coronagraphoto.observation.collect`.
         time_bins: As for :func:`~coronagraphoto.observation.collect`.
     """
+    require_prepared(ready)
     if ready.pointing.roll_stop_deg is not None:
         raise ValueError("the roll changes and smears the planet out of the aperture")
     if ready.noise is not None:
@@ -586,6 +587,7 @@ def reduce_to_apertures(
         wavefront: As for :func:`~coronagraphoto.observation.collect`.
         batch_size: Places worked out at a time. More take more memory.
     """
+    require_prepared(ready)
     if ready.instrument.camera is not None:
         raise ValueError("a circle on the frame of a spectrograph is no aperture")
     instrument, detector, frame = ready.instrument, ready.detector, offsets.frame

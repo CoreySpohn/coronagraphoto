@@ -44,6 +44,11 @@ behind a public vortex coronagraph on a telescope 7.2 m wide.
   year](how-to/exposure_times_for_a_scene.md).
 - Starlight that somebody else computed, such as a thermal run of an observatory: [play it
   back](how-to/play_delivered_starlight.md).
+- A whole observation to copy and change: the scripts in
+  [`docs/observations`](https://github.com/CoreySpohn/coronagraphoto/tree/main/docs/observations)
+  describe a dark hole that drifts for 24 hours, an Earth twin in eight channels on three dates, a
+  survey of 300 stars, a warm telescope at 1800 nm, two rolls of NIRCam and a reference sequence
+  of the Roman Coronagraph.
 - Why it is built as it is: [how the parts fit together](explanation/architecture.md),
   [from light to a record](explanation/charge_and_record.md), [which way is
   up](explanation/image_orientation.md), [exposure time from a circle of

@@ -51,7 +51,15 @@ __all__ = [
     "for_each",
     "prepare",
     "prepare_all",
+    "require_prepared",
 ]
+
+
+def _as_names(names) -> tuple[str, ...]:
+    """Return the names, and refuse one text, whose letters would each be a name."""
+    if isinstance(names, str):
+        raise TypeError(f"settings is a list of names: [{names!r}], not {names!r}")
+    return tuple(names)
 
 
 class Exposure(eqx.Module):
@@ -102,7 +110,7 @@ class Exposure(eqx.Module):
     start_rounded_to_s: float = eqx.field(default=0.0, static=True, converter=float)
     pointing: Pointing
     plan: FramePlan
-    settings: tuple[str, ...] = eqx.field(default=(), static=True, converter=tuple)
+    settings: tuple[str, ...] = eqx.field(default=(), static=True, converter=_as_names)
     command: Wavefront | None = None
     slew_kick_nm: Gaussian | None = None
     noise: Callable | None = None
@@ -131,6 +139,13 @@ class Exposure(eqx.Module):
             raise ValueError(f"{what} takes no frames")
         if self.command is not None and self.command.spread_nm is not None:
             raise ValueError(f"the command of {what} is known, so it has no spread")
+
+    def __iter__(self):
+        """Refuse one exposure where a list of them is wanted."""
+        raise TypeError(
+            f"the exposure {self.identity!r} stands where a list of exposures is "
+            "wanted: put it into brackets, [exposure]"
+        )
 
     def __str__(self) -> str:
         """Describe the exposure in one line."""
@@ -351,6 +366,12 @@ def prepare(
             :meth:`Observatory.configured`. Where the times are traced, an exposure
             outside of the history gets marks and no number.
     """
+    if not isinstance(sky, Mapping):
+        raise TypeError(
+            "the sky is a dictionary of scenes by the names that exposures use, as in "
+            f"{{'Sun twin': scene}}, got {type(sky).__name__}"
+        )
+    _require_type("the exposure", exposure, Exposure)
     if exposure.target not in sky:
         raise ValueError(
             f"the exposure {exposure.identity!r} names the target "
@@ -407,6 +428,15 @@ def prepare(
         exposure.slew_kick_nm,
         exposure.noise,
     )
+
+
+def require_prepared(ready) -> None:
+    """Refuse an exposure that still holds names, where one as numbers is wanted."""
+    if not isinstance(ready, PreparedExposure):
+        raise TypeError(
+            "expected an exposure as numbers, prepare(sky, observatory, exposure), got "
+            f"{type(ready).__name__}"
+        )
 
 
 def _require_dust(scene, target) -> None:
