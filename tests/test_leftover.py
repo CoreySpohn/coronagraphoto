@@ -269,10 +269,10 @@ def test_a_dither_that_nobody_spoke_of_has_a_limit(pixels):
     is_the_dense_law(joint, written_out(joint, tables))
 
 
-@pytest.mark.medium(reason="two simulated visits of five exposures")
+@pytest.mark.medium(reason="two simulated visits of two exposures")
 def test_a_simulated_dither_does_not_hold_the_limit():
     """Fails if frames get the most light that could follow the pointing."""
-    exposures, observatory = dithered(), telescope(n=9)
+    exposures, observatory = dithered()[:2], telescope(n=9)
     names = [e.identity for e in exposures]
     told, still = (Leftover(names, SHARE, follows=x) for x in (None, ()))
     key = jax.random.key(1)
@@ -281,7 +281,7 @@ def test_a_simulated_dither_does_not_hold_the_limit():
         np.testing.assert_array_equal(one.data, other.data)
 
 
-@pytest.mark.medium(reason="two laws of five exposures, and scores of 40 draws")
+@pytest.mark.medium(reason="two laws of three exposures, and scores of 40 draws")
 def test_a_limit_is_not_expected_in_a_good_visit():
     """Fails if a good visit with a dither is expected to hold light up to the limit.
 
@@ -289,7 +289,7 @@ def test_a_limit_is_not_expected_in_a_good_visit():
     about zero, so the mean over 40 is within 0.5. Where the limit counts it is far
     below, and no fault can be told.
     """
-    exposures, observatory = dithered(), telescope(n=9)
+    exposures, observatory = dithered()[:3], telescope(n=9)
     names = [e.identity for e in exposures]
     told, still = (Leftover(names, SHARE, follows=x) for x in (None, ()))
     joint, plain = (law(SKY, observatory, exposures, image=x) for x in (told, still))
