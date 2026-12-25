@@ -336,18 +336,35 @@ def test_a_reference_that_shows_part_of_the_pattern_is_no_second_view():
     np.testing.assert_allclose(turned(None, (exposures[0], rolled)), 1.0)
 
 
+def followed(numbers, live_time_s, stars, width):
+    """Return the loads on what follows a number of each exposure, pixels aside."""
+    values = {f"e{i}": number for i, number in enumerate(numbers)}
+    follows = Follows(values, width=width)
+    image = Leftover(tuple(values), SHARE, common=0.0, follows=follows)
+    u = jnp.ones((len(numbers), 1, 1))
+    where, time_s = jnp.ones((len(numbers), 2)), jnp.array(live_time_s)
+    light = LeftoverLight(
+        image, u, u.ravel(), u, u, where, time_s, tuple(values), stars
+    )
+    return light.patterns().loads[:, -1]
+
+
 def test_roundoff_is_local_to_the_star():
     """Fails if one large value erases the other star's measured variation."""
-    values = {"a": 1e6, "b": 1e-11, "c": 0.0}
-    follows = Follows(values, width=1e12)
-    image = Leftover(tuple(values), SHARE, common=0.0, follows=follows)
-    u = jnp.ones((3, 1, 1))
-    light = LeftoverLight(
-        image, u, u.ravel(), u, u, jnp.ones((3, 2)), tuple(values), (0, 1, 1)
-    )
-    np.testing.assert_allclose(
-        light.patterns().loads[:, -1], [0.0, 5.0, -5.0], rtol=1e-13
-    )
+    loads = followed([1e6, 1e-11, 0.0], [9.0, 2.0, 2.0], (0, 1, 1), 1e12)
+    np.testing.assert_allclose(loads, [0.0, 5.0, -5.0], rtol=1e-13)
+
+
+def test_an_exposure_follows_a_number_as_its_parts_do():
+    """Fails if one long exposure and the short ones that make it up differ.
+
+    With a plain mean over the exposures the error of a planet beside a dither of 0.3
+    lambda/D was 2.7 times larger if one of two exposures was written as eight.
+    """
+    whole = followed([1.0, 3.0], [30.0, 10.0], (0, 0), 1.0)
+    parts = followed([1.0, 1.0, 1.0, 3.0], [5.0, 15.0, 10.0, 10.0], (0,) * 4, 1.0)
+    np.testing.assert_allclose(whole, [-0.5, 1.5], rtol=1e-13)
+    np.testing.assert_allclose(parts, [-0.5, -0.5, -0.5, 1.5], rtol=1e-13)
 
 
 def made(share=0.1, count=4, n=24):
