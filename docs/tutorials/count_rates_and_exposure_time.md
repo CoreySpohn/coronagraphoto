@@ -200,7 +200,9 @@ worked out once:
   planet at a set of places. It belongs to the instrument and serves every star.
 
 The places are a small grid, `spots`, around the planet. Between them the table is
-interpolated, and an eighth of $\lambda/D$ between two places is close enough.
+interpolated, and an eighth of $\lambda/D$ between two places is close enough. `center` says
+which sample of the grid lies on the star, counted from zero and with fractions. Written as below
+it puts the planet at 1.5 in both directions, in the middle of the four.
 
 ```{code-cell} ipython3
 around = collect_background(ready, planet=0)
@@ -251,18 +253,20 @@ t = \frac{(\mathrm{S/N})^2\,v}{p^2}.
 $$
 
 What goes into $v$? The planet's own electrons, the electrons around it, the dark current
-and the reads. With two rolls the light around the planet counts **twice**: once under the
+and the noise of the reads. With two rolls all but the planet counts **twice**: once under the
 planet, and once more in the roll that shows how bright that place is without it.
 
 There is one detail. The weights $w$ of the circle enter the variance squared, because the
 variance of $w N$ is $w^2 N$. So `here.background` and `here.response` have two rows: the
-first adds up $w$, for the count, and the second $w^2$, for its variance.
+first adds up $w$, for the count, and the second $w^2$, for its variance. The reads make no
+electrons, only noise, so they stand by themselves in `here.read`. They are zero for this chip,
+which states no read noise.
 
 ```{code-cell} ipython3
 seconds = float(here.live_time_s)
 p = planet_electrons / seconds
 own = float(here.response[1] @ around.flux) / seconds
-around_it = float(here.background[1].sum()) / seconds
+around_it = float(here.background[1].sum() + here.read[1]) / seconds
 v = own + 2 * around_it
 
 time_by_hand = 7.0**2 * v / p**2
