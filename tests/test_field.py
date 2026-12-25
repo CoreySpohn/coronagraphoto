@@ -1,5 +1,8 @@
 """Stars and galaxies behind a target, in images, laws, frames, sums and spectra."""
 
+import dataclasses
+from dataclasses import replace
+
 import equinox as eqx
 import ineedvalidation as vv
 import jax
@@ -18,11 +21,15 @@ from optixstuff import FramePlan, Pointing
 from optixstuff.apertures import Circular
 from optixstuff.grids import Frame as DiameterFrame
 from optixstuff.grids import PixelGrid
-from optixstuff.light import BandRule, Image
+from optixstuff.light import BandRule, Image, Wavefront
+from optixstuff.optics import AbstractOptics
 from optixstuff.spectral import Band, Transmission
 from optixstuff.toy_optics import ToyCoronagraph, ToySpectrograph
+from optixstuff.warm_surface import WarmSurface
 from orbix.observatory import PrecomputedObserver
 from orbix.testing import FixedObserver
+from physicaloptix.elements import ModeBasis
+from physicaloptix.live import LiveOptics
 from priorities import Process
 from scipy.special import gammainc
 from skyscapes.disk import AYOExozodi
@@ -46,6 +53,7 @@ from coronagraphoto.frames import simulate
 from coronagraphoto.observation import COMPONENTS, collect, expected, source_response
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
 from coronagraphoto.visit import Shared, law, settled
+from tests.test_aperture_counts import vortex
 
 pytestmark = pytest.mark.float64_only(reason="light of a visit and dates in seconds")
 BAND = Band(500.0, 520.0)
@@ -250,6 +258,80 @@ def test_an_image_is_the_sum_of_what_is_in_the_sky():
         np.testing.assert_allclose(
             both[:FIELD], none[:FIELD], atol=float(ulps(64, scale))
         )
+
+
+@vv.case("image-geometry", "code-verification")
+@pytest.mark.medium(reason="an image behind a live mask, its slopes, and 2000 points")
+def test_dust_sky_and_galaxies_share_a_pass_of_a_live_mask():
+    """Fails if one part of the sky takes the light or the marks of another one.
+
+    Behind a live vortex the dust, the galaxies, the local sky and the glow of warm
+    mirrors are imaged in one pass. The reference sends the light of each point through
+    the mask by itself, and each even sky alone. The slopes in what a fit can move, the
+    wavefront, the place of the galaxy and the level of the dust, are those of central
+    differences, whose error is below 1e-6.
+    """
+    optics = vortex(BAND)
+    x, y = optics.entrance.grid.coordinates()
+    modes = ModeBasis(jnp.stack([x, x**2 + y**2]), jnp.zeros(2), names=("tip", "focus"))
+    optics = replace(optics, modes=modes)
+
+    class Apart(LiveOptics):
+        """The same optic, which images one point and one even sky at a time."""
+
+        apply = AbstractOptics.apply
+        apply_together = AbstractOptics.apply_together
+
+    def ready(optics):
+        whole = Transmission([500.0, 520.0], [GAIN, GAIN])
+        rule = BandRule.from_band(BAND, order=1)
+        part = Instrument(optics, "chip", rule, whole)
+        warm = {"mirrors": WarmSurface(900.0, 0.5)}
+        telescope = Telescope(
+            optics.open_area_m2(), observer=OBSERVER, warm_surfaces=warm
+        )
+        obs = Observatory(telescope, camera(npix=7).detectors, {"cam": part})
+        return prepare({"a": scene(stars=(), galaxy=5.0)}, obs, visit())
+
+    def moved(one, z):
+        """The same exposure with everything that a fit can move elsewhere."""
+        galaxies, disk = one.scene.field_galaxies, one.scene.disk
+        return eqx.tree_at(
+            lambda x: (
+                x.scene.field_galaxies.east_arcsec,
+                x.scene.disk.level_zodis,
+                x.instrument.optics.modes.coeffs,
+            ),
+            one,
+            (
+                galaxies.east_arcsec + z[0] * LOD,
+                disk.level_zodis * (1 + z[1]),
+                10 * z[2:],
+            ),
+        )
+
+    def image(one, z):
+        wave = Wavefront(("tip", "focus"), [3.0, -20.0], [[4.0], [1.0]])
+        return collect(moved(one, z), wave).charge
+
+    one, still, along = ready(optics), jnp.zeros(4), jnp.array([0.3, 0.7, 0.5, -0.8])
+    draw = eqx.filter_jit(image)
+    got = draw(one, still)
+    fields = {f.name: getattr(optics, f.name) for f in dataclasses.fields(optics)}
+    due = draw(ready(Apart(**fields)), still)
+    np.testing.assert_array_equal(got.status, due.status)
+    slope = eqx.filter_jit(
+        lambda z, dz: jax.jvp(lambda z: image(one, z).data, (z,), (dz,))[1]
+    )(still, along)
+    after, before = (draw(one, sign * 1e-5 * along).data for sign in (1, -1))
+    parts = got.data, due.data, slope, (after - before) / 2e-5
+    for name, *part in zip(COMPONENTS, *parts, strict=True):
+        light, alone, slope, difference = map(np.asarray, part)
+        most = light.max()
+        assert most > 1.0, name
+        np.testing.assert_allclose(light, alone, rtol=0, atol=1e-13 * most)
+        atol = 1e-6 * np.abs(difference).max() + 1e-9 * most
+        np.testing.assert_allclose(slope, difference, rtol=0, atol=atol, err_msg=name)
 
 
 @vv.case("image-geometry", "code-verification")

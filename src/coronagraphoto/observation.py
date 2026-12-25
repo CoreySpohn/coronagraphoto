@@ -265,19 +265,8 @@ def _lay_points(instrument, grid) -> Lattice:
     return optics.lattice(PixelGrid.regular((1, 1), 2 * farthest, "arcsec"))
 
 
-def _draw_even(optics, nodes_nm, rest, lights) -> dict[str, Image]:
-    """Return the image of each even light by name, for the price of one of them."""
-    if not lights:
-        return {}
-    stack = jnp.stack(list(lights.values()))
-    images = jax.vmap(lambda light: optics.uniform(light, nodes_nm, *rest))(stack)
-    return {
-        name: jax.tree.map(lambda x, i=i: x[i], images) for i, name in enumerate(lights)
-    }
-
-
-def _draw_spread(optics, nodes_nm, rest, lattice, near_end, spread, skies):
-    """Return the image of each part of the sky that is no point, with all of its light.
+def _draw_skies(optics, nodes_nm, rest, lattice, near_end, evens, spread):
+    """Return the image of each even light, and of each other part without points.
 
     The light on the points comes first. The light from beyond them is that of an even
     sky there, as bright as each pixel sees the real one: the image of an even sky
@@ -285,23 +274,28 @@ def _draw_spread(optics, nodes_nm, rest, lattice, near_end, spread, skies):
     this can be wrong by more than ``FAR_ERROR``, and where the points end so close to
     it that the core of its image reaches past them.
 
-    ``spread`` holds, by name and with the nodes first, the light on the points, the
-    mean brightness beyond them as each pixel sees it, and the doubt of that mean.
-    ``skies`` holds an even sky of the mean color of that brightness, and its image.
+    ``evens`` holds the light per steradian at the nodes by name. ``spread`` holds, by
+    name and with the nodes first, the light on the points, the mean brightness beyond
+    them as each pixel sees it, and the doubt of that mean.
     """
+    if not spread:
+        stack = jnp.stack(list(evens.values()))
+        images = jax.vmap(lambda one: optics.uniform(one, nodes_nm, *rest))(stack)
+        return {name: _pick(images, i) for i, name in enumerate(evens)}
     lights, means, doubts = map(jnp.stack, zip(*spread.values(), strict=True))
-    colors = jnp.stack([color for color, _ in skies.values()])
-    evens = colors[..., None, None] * even_flux(lattice)
+    # An even sky of the mean color of each brightness, which ends with the points.
+    colors = jnp.mean(means, axis=(-2, -1))
+    ended = colors[..., None, None] * even_flux(lattice)
+    images, skies = optics.apply_together(
+        jnp.concatenate((lights, ended)),
+        jnp.stack([*colors, *evens.values()]),
+        nodes_nm,
+        *rest,
+        lattice,
+    )
 
-    def on_points(light):
-        return optics.apply(light, nodes_nm, *rest, lattice=lattice)
-
-    # What does not depend on the light is worked out once for all.
-    images = jax.vmap(on_points)(jnp.concatenate([lights, evens]))
-
-    def full(i, whole):
-        here = jax.tree.map(lambda x: x[i], images)
-        even = jax.tree.map(lambda x: x[i + len(spread)], images)
+    def full(i):
+        here, even, whole = _pick(images, i), _pick(images, i + count), _pick(skies, i)
         total = jnp.sum(colors[i])
         outside = (whole.data - even.data) / jnp.where(total == 0, 1.0, total)
         data = here.data + outside * jnp.sum(means[i], axis=0)
@@ -310,7 +304,14 @@ def _draw_spread(optics, nodes_nm, rest, lattice, near_end, spread, skies):
         unsure = near_end | (wrong > FAR_ERROR * jnp.abs(data))
         return _mark(replace(here, data=data, status=words), unsure, SOURCE_LEFT_OUT)
 
-    return {name: full(i, skies[name][1]) for i, name in enumerate(spread)}
+    count = len(spread)
+    drawn = {name: full(i) for i, name in enumerate(spread)}
+    return drawn | {name: _pick(skies, count + i) for i, name in enumerate(evens)}
+
+
+def _pick(images, i) -> Image:
+    """Return one image of a stack."""
+    return jax.tree.map(lambda x: x[i], images)
 
 
 def collect(
@@ -478,7 +479,7 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
             passed = far.instrument.response(ready.telescope, detector)
             light = sources(scene, far.passband, start, stop, observer).flux
             behind = jnp.asarray(rule.nodes_nm), electrons(light, rule, passed).T
-        spread, even = {}, None
+        spread, even, near_end = {}, None, None
         if scene.disk is not None:
             spread["disk"] = lattice_flux, disk_brightness
         if scene.field_galaxies is not None:
@@ -542,25 +543,20 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
                     return replace(image, status=words), lost
 
                 field = points(draw_marked, behind[1], slice(first_behind, None))
-            colors = {
-                name: jnp.mean(mean, axis=(-2, -1))
-                for name, (_, mean, _) in spread.items()
-            }
-            evens = {"local sky": even, "thermal": ahead, **colors}
+            evens = {"local sky": even, "thermal": ahead}
             evens = {name: one for name, one in evens.items() if one is not None}
-            drawn = _draw_even(optics, nodes_nm, rest, evens)
-            if spread:
-                skies = {name: (color, drawn[name]) for name, color in colors.items()}
-                for name, image in _draw_spread(
-                    optics, nodes_nm, rest, lattice, near_end, spread, skies
-                ).items():
-                    image = _mark_blur(image, arc)
-                    if name == "disk":
-                        disk = image, dark[1]
-                    else:
-                        both = field[0].data + image.data
-                        words = field[0].status | image.status
-                        field = replace(field[0], data=both, status=words), field[1]
+            drawn = {}
+            if evens or spread:
+                drawn = _draw_skies(
+                    optics, nodes_nm, rest, lattice, near_end, evens, spread
+                )
+            if "disk" in drawn:
+                disk = _mark_blur(drawn["disk"], arc), dark[1]
+            if "field" in drawn:
+                image = _mark_blur(drawn["field"], arc)
+                both = field[0].data + image.data
+                words = field[0].status | image.status
+                field = replace(field[0], data=both, status=words), field[1]
             if even is not None:
                 local_sky = drawn["local sky"], dark[1]
             if ahead is not None:
