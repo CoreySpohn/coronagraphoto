@@ -320,6 +320,7 @@ def collect(
     *,
     nodes: int | None = None,
     time_bins: int = 1,
+    components: tuple[str, ...] = COMPONENTS,
 ) -> Collected:
     """Return the mean charge of one exposure by component, before it is read.
 
@@ -406,17 +407,22 @@ def collect(
         time_bins: Equal parts of the time from start to stop, for a source that moves
             far. The light is spread evenly over all of it, reads between the frames
             included. A detector that counts photons takes one.
+        components: The ones of ``COMPONENTS`` to image. The others stay dark, and cost
+            nothing.
 
     Returns:
         The charge, and the light of sources that the optics could not place.
     """
+    if not set(components) <= set(COMPONENTS):
+        raise ValueError(f"components must be among {COMPONENTS}, got {components}")
+    components = tuple(name for name in COMPONENTS if name in components)
     # A compiled function takes a default that is written out for another call.
-    return _collect(ready, wavefront, nodes, time_bins)
+    return _collect(ready, wavefront, nodes, time_bins, components)
 
 
 # A program that takes many images compiles one that is inlined late only once.
 @eqx.filter_jit(inline=jax.Inline.XLA_LATE)
-def _collect(ready, wavefront, nodes, time_bins) -> Collected:
+def _collect(ready, wavefront, nodes, time_bins, components) -> Collected:
     scene, instrument, detector = ready.scene, ready.instrument, ready.detector
     optics, rule = instrument.optics, instrument.rule
     if type(time_bins) is not int or time_bins < 1:
@@ -437,22 +443,27 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
     observer, first_behind = ready.telescope.observer, 1 + scene.n_planets
     far = ready if scene.field_sources is None or nodes else _with_far_nodes(ready)
     turn_rad = _turn_rad(ready.pointing, time_bins)
+    warm = ready.telescope.warm_surfaces, instrument.warm_surfaces
+    holds_light = {
+        "star": True,
+        "planets": scene.n_planets > 0,
+        "disk": scene.disk is not None,
+        "local_sky": scene.local_zodi is not None,
+        "thermal": any(warm),
+        "field": scene.requires_observer,
+    }
+    lit = {name for name in components if holds_light[name]}
+    galaxies = "field" in lit and scene.field_galaxies is not None
     lattice = lod_arcsec = beyond = None
-    if scene.disk is not None or scene.field_galaxies is not None:
+    if "disk" in lit or galaxies:
         lattice = _lay_points(instrument, grid)
         lod_arcsec = optics.lod_arcsec(np.max(rule.nodes_nm)) or 1 / lattice.cutoff
         beyond = FarSky(lattice, lod_arcsec)
-    ahead = _glow(ready.telescope.warm_surfaces, passband)
-    after = _glow(instrument.warm_surfaces, passband)
-    holds_light = (
-        True,
-        scene.n_planets > 0,
-        scene.disk is not None,
-        scene.local_zodi is not None,
-        ahead is not None or after is not None,
-        scene.requires_observer,
+    ahead, after = (
+        _glow(some if "thermal" in lit else None, passband) for some in warm
     )
-    lit = np.flatnonzero(holds_light)
+    # A dark component costs a camera as much as a bright one, so it stays behind.
+    rows = [i for i, name in enumerate(COMPONENTS) if name in lit] or [0]
 
     def electrons(flux, rule=few, response=response):
         # The sky and the losses are cheap and stay on the full rule. Only the optics
@@ -489,9 +500,9 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
             light = sources(scene, far.passband, start, stop, observer).flux
             behind = jnp.asarray(rule.nodes_nm), electrons(light, rule, passed).T
         spread, even, near_end = {}, None, None
-        if scene.disk is not None:
+        if "disk" in lit:
             spread["disk"] = lattice_flux, disk_brightness
-        if scene.field_galaxies is not None:
+        if galaxies:
             spread["field"] = tuple(
                 partial(one, observer=observer)
                 for one in (galaxy_flux, galaxy_brightness)
@@ -523,7 +534,7 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
                 spread[name] = light_on(lattice, on_points), *far_light
         # Light per solid angle: the drawing holds that of s^-2 as much sky.
         per_angle = ready.magnified(1.0) ** 2
-        if scene.local_zodi is not None:
+        if "local_sky" in lit:
             even = electrons(background(scene, passband, middle)) / per_angle
 
         def points(one, counts, rows):
@@ -534,16 +545,16 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
 
         def through_optics(nodes_nm, counts, behind, spread, even, ahead, after):
             """Return the image of each component, summed over some of the nodes."""
-            star = draw(
-                nodes_nm, (True, center, diameter_arcsec, counts[:, 0], path[0])
+            star = nodes_nm, (True, center, diameter_arcsec, counts[:, 0], path[0])
+            dark = jax.tree.map(
+                lambda x: jnp.zeros(x.shape, x.dtype), jax.eval_shape(draw, *star)
             )
-            planets = disk = local_sky = thermal = field = dark = jax.tree.map(
-                jnp.zeros_like, star
-            )
-            if first_behind > 1:
-                rows = slice(1, first_behind)
-                planets = points(partial(draw, nodes_nm), counts, rows)
-            if scene.field_sources is not None:
+            planets = disk = local_sky = thermal = field = dark
+            star = draw(*star) if "star" in lit else dark
+            if "planets" in lit:
+                some = slice(1, first_behind)
+                planets = points(partial(draw, nodes_nm), counts, some)
+            if "field" in lit and scene.field_sources is not None:
 
                 def draw_marked(source):
                     image, lost = draw(behind[0], source)
@@ -576,8 +587,7 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
                 thermal = replace(thermal[0], data=glow), dark[1]
             parts = star, planets, disk, local_sky, thermal, field
             images, missing = zip(*parts, strict=True)
-            # A dark component costs a camera as much as a bright one.
-            images = [images[i] for i in lit]
+            images = [images[i] for i in rows]
             together = Image(
                 jnp.stack([image.data for image in images]),
                 jnp.stack([image.status for image in images]),
@@ -602,7 +612,7 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
         return light, missing, jnp.sum(counts[0])
 
     light, missing_e, starlight_e = _sum(in_bin, jnp.arange(time_bins))
-    charge = _gather(detector, light, lit)
+    charge = _gather(detector, light, np.array(rows))
     # The star keeps its place on the detector while the roll turns about it.
     star = sources(scene, passband, ready.start_s, ready.stop_s, observer)
     star = star.offset_arcsec[0]
@@ -612,14 +622,14 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
     return Collected(charge, starlight_e, missing_e)
 
 
-def _gather(detector, light: Image, lit) -> Image:
-    """Gather the light of the components that hold some, and leave the others dark."""
+def _gather(detector, light: Image, rows) -> Image:
+    """Gather the light of some components, and leave the other rows dark."""
     some = detector.gather(light)
     shape = len(COMPONENTS), *some.data.shape[1:]
     return replace(
         some,
-        data=jnp.zeros(shape).at[lit].set(some.data),
-        status=jnp.zeros(shape, some.status.dtype).at[lit].set(some.status),
+        data=jnp.zeros(shape).at[rows].set(some.data),
+        status=jnp.zeros(shape, some.status.dtype).at[rows].set(some.status),
     )
 
 
@@ -674,7 +684,7 @@ def expected(
         observatory: The observatory.
         exposure: The exposure.
         wavefront: As for :func:`collect`.
-        **options: ``nodes`` and ``time_bins`` of :func:`collect`.
+        **options: ``nodes``, ``time_bins`` and ``components`` of :func:`collect`.
 
     Returns:
         The record as :func:`read` gives it, and the charge as :func:`collect` does.

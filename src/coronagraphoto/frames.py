@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
+from functools import partial
 from hashlib import sha256
 
 import equinox as eqx
@@ -204,7 +205,7 @@ def _collect_in_windows(item, modes, time_bins):
     ready, wavefronts_nm = item
     ready, past = _split_history(ready, len(wavefronts_nm))
 
-    def in_window(window):
+    def in_window(window, components):
         i, nm, known = window
         # Sky and roll move with the wavefront. The frames stay those of the exposure.
         start, stop = i / count, (i + 1) / count
@@ -219,13 +220,22 @@ def _collect_in_windows(item, modes, time_bins):
             pointing=pointing,
         )
         wavefront = _both(Wavefront(modes, nm) if modes else None, known)
-        light = collect(part, wavefront, time_bins=time_bins)
+        light = collect(part, wavefront, time_bins=time_bins, components=components)
         charge, star = light.total(), light.charge.data[COMPONENTS.index("star")]
         return charge.data, charge.status, star, light.starlight_e
 
     count = len(wavefronts_nm)
+    windows = jnp.arange(count), wavefronts_nm, past
+    # Under ``vmap`` all windows share what does not change with the wavefront: behind a
+    # mask, the propagations of extended light. Sources gain nothing, and need memory.
+    shared = ("disk", "local_sky", "thermal")
+    if ready.scene.field_sources is None:
+        shared = (*shared, "field")
+    others = tuple(name for name in COMPONENTS if name not in shared)
     charge, words, star, starlight_e = jax.lax.map(
-        in_window, (jnp.arange(count), wavefronts_nm, past)
+        partial(in_window, components=others), windows
     )
-    words = jnp.bitwise_or.reduce(words, axis=0)
-    return charge.mean(axis=0), words, star.mean(axis=0), starlight_e.mean(axis=0)
+    more, marks, *_ = jax.vmap(partial(in_window, components=shared))(windows)
+    words = jnp.bitwise_or.reduce(words | marks, axis=0)
+    charge = (charge + more).mean(axis=0)
+    return charge, words, star.mean(axis=0), starlight_e.mean(axis=0)

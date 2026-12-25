@@ -27,7 +27,7 @@ from coronagraphoto.frames import (
     _seen_by_each,
     _split_history,
 )
-from coronagraphoto.observation import _both, collect
+from coronagraphoto.observation import COMPONENTS, _both, collect
 from coronagraphoto.observatory import Observatory
 from coronagraphoto.visit import _drift_of
 
@@ -189,8 +189,8 @@ def _collect_disturbed(item, modes):
         optics = ready.instrument.optics.with_errors(path_nm, log_amplitude)
         disturbed = replace(ready, instrument=replace(ready.instrument, optics=optics))
         wavefront = _both(Wavefront(modes, nm) if modes else None, known)
-        light = collect(disturbed, wavefront).charge
-        star = light.data[0]
+        light = collect(disturbed, wavefront, components=("star",)).total()
+        star = light.data
         if ready.telescope.diameter_m is not None:
             # The area is that of the design. Errors on the pupil are not another share
             # of it that is open.
@@ -199,8 +199,9 @@ def _collect_disturbed(item, modes):
                 for x in (ready, disturbed)
             )
             star = star * (design / errored)
-        return star, jnp.bitwise_or.reduce(light.status, axis=0)
+        return star, light.status
 
     star, words = jax.lax.map(in_window, (moved_nm, past, errors))
-    calm = collect(whole).charge.data[1:].sum(axis=0)
-    return star.mean(axis=0) + calm, jnp.bitwise_or.reduce(words, axis=0)
+    calm = collect(whole, components=COMPONENTS[1:]).total()
+    words = jnp.bitwise_or.reduce(words, axis=0) | calm.status
+    return star.mean(axis=0) + calm.data, words
