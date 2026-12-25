@@ -36,6 +36,7 @@ from skyscapes.scene import FlatStar, Planet, PrecomputedZodi, Scene
 
 from coronagraphoto.exposure import Exposure, prepare
 from coronagraphoto.observation import (
+    COMPONENTS,
     collect,
     detector_places,
     expected,
@@ -801,7 +802,8 @@ def test_a_dispersed_frame_holds_the_light_of_its_image():
     """The four components of the hand count, now on 25 lenslets of 0.05 arcsec.
 
     Every image of the test optic is even, so the array takes the light of its area.
-    Fails if a wavelength is lost or counts twice, or if the components mix.
+    Fails if a wavelength is lost or counts twice, or if the components mix, also where
+    one of them is dark and does not go through the camera.
     """
     record, light = expected({"a": system(dust=True)}, dispersed(), visit())
     per_pixel = np.array([0.08065008, 0.2016252, 9.073134, 0.9073134])
@@ -809,6 +811,13 @@ def test_a_dispersed_frame_holds_the_light_of_its_image():
     found = light.charge.data.sum((1, 2))
     np.testing.assert_allclose(found, due, rtol=1e-5)
     np.testing.assert_allclose(record.data.sum(), due.sum() + 3.26 * 4800, rtol=1e-5)
+    clean = expected({"a": system()}, dispersed(), visit())[1].charge
+    dusty = jnp.array([COMPONENTS.index(name) for name in ("disk", "local_sky")])
+    without = light.charge.data.at[dusty].set(0.0)
+    # Far from a spectrum the camera leaves only rounding.
+    atol = 1e-12 * float(without.max())
+    np.testing.assert_allclose(clean.data, without, rtol=0, atol=atol)
+    assert not np.any(clean.status[dusty])
     # The dust ends at the square of this optic, and the marks say no more than that.
     assert set(np.unique(record.status)) == {0, SOURCE_LEFT_OUT}
     # The light is where the wavelengths put it, not where the image was.

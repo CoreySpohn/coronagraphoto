@@ -444,6 +444,15 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
         beyond = FarSky(lattice, lod_arcsec)
     ahead = _glow(ready.telescope.warm_surfaces, passband)
     after = _glow(instrument.warm_surfaces, passband)
+    holds_light = (
+        True,
+        scene.n_planets > 0,
+        scene.disk is not None,
+        scene.local_zodi is not None,
+        ahead is not None or after is not None,
+        scene.requires_observer,
+    )
+    lit = np.flatnonzero(holds_light)
 
     def electrons(flux, rule=few, response=response):
         # The sky and the losses are cheap and stay on the full rule. Only the optics
@@ -567,6 +576,8 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
                 thermal = replace(thermal[0], data=glow), dark[1]
             parts = star, planets, disk, local_sky, thermal, field
             images, missing = zip(*parts, strict=True)
+            # A dark component costs a camera as much as a bright one.
+            images = [images[i] for i in lit]
             together = Image(
                 jnp.stack([image.data for image in images]),
                 jnp.stack([image.status for image in images]),
@@ -591,15 +602,7 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
         return light, missing, jnp.sum(counts[0])
 
     light, missing_e, starlight_e = _sum(in_bin, jnp.arange(time_bins))
-    holds_light = (
-        True,
-        scene.n_planets > 0,
-        scene.disk is not None,
-        scene.local_zodi is not None,
-        ahead is not None or after is not None,
-        scene.requires_observer,
-    )
-    charge = _gather(detector, light, np.flatnonzero(holds_light))
+    charge = _gather(detector, light, lit)
     # The star keeps its place on the detector while the roll turns about it.
     star = sources(scene, passband, ready.start_s, ready.stop_s, observer)
     star = star.offset_arcsec[0]
@@ -610,9 +613,8 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
 
 
 def _gather(detector, light: Image, lit) -> Image:
-    """Gather the components that hold light. The others stay dark, at no cost."""
-    some = replace(light, data=light.data[lit], status=light.status[lit])
-    some = detector.gather(some)
+    """Gather the light of the components that hold some, and leave the others dark."""
+    some = detector.gather(light)
     shape = len(COMPONENTS), *some.data.shape[1:]
     return replace(
         some,
