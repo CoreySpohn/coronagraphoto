@@ -293,7 +293,8 @@ class LeftoverLight(eqx.Module):
             away = number - mean[stars]
             # Equal numbers have a rounded mean. A pattern of no known size would take
             # the rest for a change, and with it all that the exposures share.
-            rounded = roundoff(jnp.max(jnp.abs(number), axis=0), n_ops=2 * len(stars))
+            size = jnp.maximum(jnp.abs(number), jnp.abs(mean[stars]))
+            rounded = roundoff(size, n_ops=2 * len(stars))
             number = jnp.where(jnp.abs(away) > rounded, away, 0.0)
             columns = of_star[:, :, None] * number[:, None, :]
             columns = columns.reshape(len(stars), -1)
