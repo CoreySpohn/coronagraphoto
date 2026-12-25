@@ -404,5 +404,6 @@ for hour in (0, 4, 8):
     print(f"hour {hour}: {float(seen.charge.data[0].sum()):9.0f} electrons of starlight")
 ```
 
-`tiptilt.random_walk_trajectory`, `tiptilt.creep_trajectory` and `tiptilt.ou_trajectory` give such
-tables for modes that are tied to each other, that creep one way, or that forget.
+`tiptilt.random_walk_trajectory` and `tiptilt.creep_trajectory` give such tables for modes that wander
+without end, tied to each other or not, and for modes that creep one way. For modes that forget,
+`sample` of a `priorities.Process` does.
