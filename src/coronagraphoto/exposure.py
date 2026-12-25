@@ -228,8 +228,10 @@ class PreparedExposure(eqx.Module):
 
     def pupil_axes_m(self) -> tuple[Array, Array]:
         """Return the places in meters of the columns and rows of the entrance pupil."""
-        x, y = self.instrument.optics.pupil_axes_m()
-        return self.magnified(x), self.magnified(y)
+        # Known places stay numbers in a compiled function: they say how many ripples
+        # an error has.
+        with jax.ensure_compile_time_eval():
+            return tuple(map(self.magnified, self.instrument.optics.pupil_axes_m()))
 
     def background_track(self, *, pm_mas_per_yr=(0.0, 0.0), parallax_mas=0.0) -> Array:
         """Return how far a source behind the target has moved, in this exposure.
