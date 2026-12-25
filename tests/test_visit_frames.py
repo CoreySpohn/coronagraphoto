@@ -445,7 +445,8 @@ def test_quoted_errors_are_the_scatter_of_real_frames():
     def read_flux(observatory, chosen, sd):
         """The weights of the best estimate of the flux, its error and the law."""
         some = [exposures[i] for i in chosen]
-        image = Leftover([e.identity for e in some], floor=sd, common=1)
+        names = [e.identity for e in some]
+        image = Leftover(names, floor=sd, common=1) if sd else None
 
         def build(flux):
             one = eqx.tree_at(
