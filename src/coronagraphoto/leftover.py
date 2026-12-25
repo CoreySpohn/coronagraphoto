@@ -357,6 +357,8 @@ def light_of(leftover, exposures, prepared, starlight, starlight_e) -> LeftoverL
         if each.identity in leftover.exposures:
             starlight_e = _refuse_own(leftover, each, one, where, starlight_e)
         drawn = one.magnified(here)
+        if one.instrument.pose is not None:
+            drawn = drawn + one.instrument.pose.shift_arcsec
         far = jnp.hypot(x - drawn[0], y - drawn[1]) / one.magnified(1.0)
         places.append(here)
         distances.append(far)

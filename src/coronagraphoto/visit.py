@@ -505,6 +505,9 @@ class FrameLaw(eqx.Module):
         for case in self.camera.cases:
             ready = case.ready(case.here())
             x, y = ready.detector.grid.coordinates()
+            if ready.instrument.pose is not None:
+                shift = ready.instrument.pose.shift_arcsec
+                x, y = x - shift[0], y - shift[1]
             mask = jnp.zeros(x.shape, bool)
             for east, north, radius in places:
                 for at in detector_places(ready, jnp.array([east, north])):

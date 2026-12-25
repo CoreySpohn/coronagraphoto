@@ -6,10 +6,12 @@ where the question is what a user gets.
 
 from dataclasses import replace
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from optixstuff.light import Pose
 from priorities import Gaussian, Grain, GridNoise, Patterns, SetLaw
 from scipy.ndimage import gaussian_filter
 
@@ -49,17 +51,27 @@ def test_the_size_and_the_table_are_those_by_hand():
     """Fails if a share, a correlation or a followed number goes to the wrong place.
 
     Two stars share a pattern to 0.6. What follows the pointing is unknown in size, and
-    what follows a warmth is as large as the leftover itself for each degree.
+    what follows a warmth is as large as the leftover itself for each degree. The
+    detector sits beside the axis, so the star and the planet lie elsewhere on it, and
+    the pixels near the planet hold its brightest one.
     """
     exposures = dithered("aarra")
     names = [e.identity for e in exposures]
     warm = dict(zip(names, (1.0, 2.0, -1.0, 4.0, 6.0), strict=True))
     follows = "pointing", Follows(warm, width=1.0)
-    observatory = telescope(n=9)
+    shift = np.array([-0.06, -0.04])
+    observatory = eqx.tree_at(
+        lambda o: o.instruments["band"].pose,
+        telescope(n=9),
+        Pose(shift),
+        is_leaf=lambda x: x is None,
+    )
     light = Leftover(names, SHARE, 1e-7, NEAR, common=0.6, follows=follows)
-    seen = image_of(light, exposures, observatory)
+    joint = law(SKY, observatory, exposures, image=light)
+    seen, close = joint.pixels.image, joint.near([(0.0, 0.22, 0.06)])
 
     x, y = observatory.detectors["array"].grid.coordinates()
+    x, y = x - shift[0], y - shift[1]
     for i, exposure in enumerate(exposures):
         ready = prepare(SKY, observatory, exposure)
         light = collect(ready)
@@ -70,6 +82,8 @@ def test_the_size_and_the_table_are_those_by_hand():
         size = share * gaussian_filter(star, 2, mode="nearest")
         wanted = size + 1e-7 * light.starlight_e
         np.testing.assert_allclose(seen.size[i], wanted, rtol=1e-3)
+        planet = np.asarray(light.charge.data[1])
+        assert exposure.target != "a" or close[i].ravel()[planet.argmax()]
 
     np.testing.assert_array_equal(seen.grain.kernel, NEAR.kernel)
     star = np.array([0, 0, 1, 1, 0])
