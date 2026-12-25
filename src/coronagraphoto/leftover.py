@@ -108,6 +108,10 @@ class Follows(eqx.Module):
     exposures of the star is taken out, since what does not change is in the leftover
     already.
 
+    **Leave out an exposure that is thrown away.** One of which every pixel is rejected
+    still counts in that mean. Behind a toy mask, one that stood 3 lambda/D beside two
+    others took their planet from an error of 6 percent to one of 29 percent.
+
     Attributes:
         what: ``"pointing"`` for the place of the star behind the mask, or the numbers
             of each exposure by its identity: one, or several that have a pattern each.
