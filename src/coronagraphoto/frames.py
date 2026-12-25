@@ -10,6 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 from optixstuff.light import Image, Wavefront
+from priorities import Gaussian
 from skyscapes.scene import Scene
 
 from coronagraphoto.exposure import Exposure, Frame, _detectors_of, prepare_all
@@ -144,8 +145,12 @@ def _slew(drift, slewed_nm, kick, key, stop_s) -> Array:
     One slew is one event, whoever names it: the one that ends at this second.
     """
     second = jnp.round(stop_s).astype(jnp.int64).astype(jnp.uint64)
-    at = jnp.array([drift.states.index(name) for name in kick.names])
-    return slewed_nm.at[at].add(kick.sample(_fold_64(key, second)))
+    drawn = kick.sample(_fold_64(key, second))
+    before, event = (
+        Gaussian(names, nm, jnp.zeros((nm.size, 0)))
+        for names, nm in ((drift.states, slewed_nm), (kick.names, drawn))
+    )
+    return drift.kick(before, event).mean
 
 
 @eqx.filter_jit

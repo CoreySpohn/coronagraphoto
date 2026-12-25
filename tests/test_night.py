@@ -16,11 +16,12 @@ from physicaloptix.core import Field, PlaneKind
 from physicaloptix.elements import ModeBasis
 from physicaloptix.live import LiveOptics
 from physicaloptix.path import OpticalPath
+from priorities import Gaussian, Process
 
 from coronagraphoto.exposure import prepare
 from coronagraphoto.frames import simulate
 from coronagraphoto.night import read_keys, star_field, take
-from coronagraphoto.observation import collect, positive_light
+from coronagraphoto.observation import collect, expected, positive_light
 from coronagraphoto.observatory import Observatory
 from tests.test_visit import BAND, FOUR, SKY, telescope, visit
 
@@ -61,6 +62,29 @@ def test_frames_taken_one_by_one_are_those_of_simulate():
         else:
             np.testing.assert_allclose(alone.data, frame.data, rtol=1e-12)
         left, stop_s = after, prepare(SKY, observatory, exposure).stop_s
+
+
+@pytest.mark.medium(reason="one exposure behind a slew, drawn and expected")
+def test_a_slew_that_moves_a_piece_reaches_the_frame():
+    """Fails if a frame loses a slew of a drift of pieces, or refuses it.
+
+    The slew moves the slow piece by so much that the mode moves by 18 nm. The drift
+    itself stands still, so the frame is the one that the camera expects.
+    """
+    pieces = Process(("astigmatism",), [1e-3], tau_s=[6e2, 3.6e4], mix=[[1.0, 2.0]])
+    observatory = telescope()
+    observatory = replace(
+        observatory,
+        telescope=replace(observatory.telescope, drift=pieces),
+        settings={},
+    )
+    slewed = visit("slewed", 0.0, 70, slew_kick_nm=Gaussian(("piece:1",), [2e4], [[0]]))
+    (frame,) = simulate(SKY, observatory, [slewed], jax.random.key(0), windows=2)
+    image, _ = expected(SKY, observatory, slewed)
+    calm, _ = expected(SKY, observatory, replace(slewed, slew_kick_nm=None))
+    light = float(image.data.sum())
+    assert light - float(calm.data.sum()) > 20 * light**0.5
+    assert abs(float(frame.data.sum()) - light) < 5 * light**0.5
 
 
 def test_more_frames_need_no_new_program():
