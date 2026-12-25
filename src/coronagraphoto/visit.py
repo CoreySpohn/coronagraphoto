@@ -599,14 +599,11 @@ class FrameLaw(eqx.Module):
         size = len(camera.cases) * len(_pairs(len(drift.names))[0]) * camera.squares
         first = found.mean.size - size
         products = found.mean[first:].reshape(len(camera.cases), -1)
-        items = [
-            (
-                case,
-                _rename(found, [f"{i}:{x}" for x in drift.states], drift.states),
-                own,
-            )
-            for i, (case, own) in enumerate(zip(camera.cases, products, strict=True))
-        ]
+        items = []
+        for i, (case, own) in enumerate(zip(camera.cases, products, strict=True)):
+            # Only what is said about this exposure, or a program knows their number.
+            mine = [f"{i}:{x}" for x in drift.states]
+            items.append((case, _rename(found.select(mine), mine, drift.states), own))
         seen, row = _on_each_detector(
             _look, items, camera.detectors, drift, camera.squares, dict(camera.options)
         )
