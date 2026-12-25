@@ -1,8 +1,10 @@
 """The counts of an ideal aperture in even light, for a calculation without an image."""
 
+from dataclasses import replace
+
 import equinox as eqx
 import jax.numpy as jnp
-from chargedup.integration import AbstractDetector
+from chargedup.integration import AbstractDetector, AbstractPixelArray
 from hwoutils.status import as_status
 from jax.typing import ArrayLike
 from optixstuff import FramePlan
@@ -14,6 +16,17 @@ from coronagraphoto.aperture_counts import (
     _floor_status,
     _read_maps,
 )
+
+
+def _middle_of(detector: AbstractDetector) -> AbstractDetector:
+    """Return the smallest window that keeps the middle pixel and all that leaks in."""
+    reach, (ny, nx) = detector.margin_px, detector.grid.shape
+    size = 2 * reach + 1
+    if not isinstance(detector, AbstractPixelArray) or size > min(ny, nx):
+        return detector
+    row, column = detector.origin_yx
+    first = row + ny // 2 - reach, column + nx // 2 - reach
+    return replace(detector, shape=(size, size), origin_yx=first)
 
 
 @eqx.filter_jit
@@ -49,6 +62,7 @@ def ideal_counts(
         subtraction: How the light around the planet is taken away.
         status: One word of ``hwoutils.status`` for what the light does not know.
     """
+    detector = _middle_of(detector)
     grid = detector.charge_grid.shape
     row, column = grid[0] // 2, grid[1] // 2
     # What the pixel takes of even light: its flat, as an image would have it.
