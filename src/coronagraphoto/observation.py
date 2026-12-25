@@ -413,7 +413,8 @@ def collect(
     return _collect(ready, wavefront, nodes, time_bins)
 
 
-@eqx.filter_jit
+# A program that takes many images compiles one that is inlined late only once.
+@eqx.filter_jit(inline=jax.Inline.XLA_LATE)
 def _collect(ready, wavefront, nodes, time_bins) -> Collected:
     scene, instrument, detector = ready.scene, ready.instrument, ready.detector
     optics, rule = instrument.optics, instrument.rule
