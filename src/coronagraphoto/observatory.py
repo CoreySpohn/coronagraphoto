@@ -19,7 +19,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from chargedup.integration import AbstractDetector
-from hwoutils.conversions import jy_to_photons_per_nm_per_m2
+from hwoutils.conversions import arcsec_to_mas, jy_to_photons_per_nm_per_m2
 from hwoutils.leaves import (
     as_complex_leaf,
     as_float_leaf,
@@ -586,8 +586,9 @@ def _require_samples(name, instrument, detector) -> None:
     taken = getattr(detector, "oversample", 1)
     needed = math.floor(2 * apart * taken * cutoff) + 1
     raise ValueError(
-        f"the detector of {name!r} samples the image every {1e3 * apart:.4g} mas, and "
-        f"lambda/D is {1e3 / cutoff:.4g} mas at the shortest wavelength: the samples "
+        f"the detector of {name!r} samples the image every "
+        f"{arcsec_to_mas(apart):.4g} mas, and lambda/D is "
+        f"{arcsec_to_mas(1 / cutoff):.4g} mas at the shortest wavelength: the samples "
         "have to be closer than half of that. Its pixels may stay as they are. Take "
         f"{needed} samples along each side of a pixel: "
         f"{type(detector).__name__}(hardware, oversample={needed})"

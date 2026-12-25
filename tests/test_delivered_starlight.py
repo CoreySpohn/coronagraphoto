@@ -343,15 +343,25 @@ def test_an_exposure_outside_of_the_history_gives_no_number(delivery):
 
 @pytest.mark.medium(reason="four laws of one or two exposures")
 def test_a_history_is_of_the_telescope(delivery):
-    """Fails if a setting changes the past, or a state forgets which one it learned on.
+    """Fails if a setting changes the past, or the memory of an error that lasts.
+
+    A state also knows which past it learned on.
 
     Before any frame a state serves every history, because a fit moves it.
     """
     star, history = delivery
     here = observatory(star, history)
     other = here.with_setting("later", lambda o: o.telescope.history.shift_s, 100.0)
-    with pytest.raises(ValueError, match="changes the history, which"):
+    with pytest.raises(ValueError, match=r"changes Telescope\.history"):
         law(SKY, other, [replace(VISITS[0], settings=("later",))])
+
+    figure = WavefrontError(1.0, 0.0, 100.0)
+    named = replace(here.telescope, unknown={"figure": figure})
+    faster = replace(here, telescope=named).with_setting(
+        "faster", lambda o: o.telescope.unknown["figure"].tau_s, 10.0
+    )
+    with pytest.raises(ValueError, match=r"changes Telescope\.unknown"):
+        law(SKY, faster, [replace(VISITS[0], settings=("faster",))])
 
     moved = observatory(star, replace(history, scale=1.1))
     start = settled(SKY, here, [PLANET])

@@ -20,14 +20,12 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.leaves import as_float_leaf, is_concrete, optional
+from hwoutils.leaves import as_float_leaf, is_concrete, optional, refuse_if
 from hwoutils.status import PIXEL_UNKNOWN, is_unknown
 from hwoutils.transforms import correlate_separable
 from jax import Array
 from priorities import Grain, Patterns
 from skyscapes.light import sources
-
-from coronagraphoto.exposure import _refuse_if
 
 __all__ = ["Follows", "Leftover", "Share", "learn_leftover"]
 
@@ -397,7 +395,7 @@ def _refuse_own(leftover, exposure, ready, where, value):
             jnp.hypot(here[i, 0] - e, here[i, 1] - n) > r for e, n, r in share.left_out
         ]
         outside = jnp.all(jnp.array(away)) if away else jnp.array(True)
-        value = _refuse_if(
+        value = refuse_if(
             ready.scene.valid[i] & outside,
             value,
             f"the share of the leftover light was learned from the exposure "

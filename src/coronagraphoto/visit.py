@@ -63,7 +63,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.epoch import Epoch
-from hwoutils.leaves import as_float_leaf, is_concrete, optional
+from hwoutils.leaves import as_float_leaf, is_concrete, optional, refuse_if
 from hwoutils.linalg import eigh
 from hwoutils.numerics import roundoff
 from hwoutils.precision import float_dtype
@@ -89,8 +89,8 @@ from coronagraphoto.exposure import (
     Frame,
     PreparedExposure,
     _detectors_of,
+    _in_order,
     _over_window,
-    _refuse_if,
     _slack_s,
     _times_are_known,
     for_each,
@@ -201,7 +201,7 @@ def _same(value, other, why):
     """Return a value that must equal another one, and refuse it if it does not."""
     with jax.ensure_compile_time_eval():
         differ = jnp.logical_not(eqx.tree_equal(value, other))
-    return _refuse_if(differ, value, why)
+    return refuse_if(differ, value, why)
 
 
 def _values(sky, observatory, shared) -> list[Array]:
@@ -486,14 +486,7 @@ class FrameLaw(eqx.Module):
         Args:
             frames: One record of every exposure, in any order.
         """
-        frames = tuple(frames)
-        by_name = {frame.exposure: frame for frame in frames}
-        if len(by_name) < len(frames) or set(by_name) != set(self.exposures):
-            raise ValueError(
-                f"this law needs one frame of each of {list(self.exposures)}, and got "
-                f"{[frame.exposure for frame in frames]}"
-            )
-        ordered = [by_name[name] for name in self.exposures]
+        ordered = _in_order(frames, self.exposures)
         return tuple(
             self.arrange([getattr(frame, field) for frame in ordered])
             for field in ("data", "status")
@@ -1205,7 +1198,7 @@ def law(
     with jax.ensure_compile_time_eval():
         differ = jnp.logical_not(eqx.tree_equal(state.history, past))
         differ = state.learned & differ
-    clock_s = _refuse_if(
+    clock_s = refuse_if(
         differ,
         clock_s,
         "the state has learned from frames about the drift around another history than "
