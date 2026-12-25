@@ -275,6 +275,7 @@ class Background(eqx.Module):
         light: Electrons in the pixels by ``BACKGROUND``, shape (7, y, x).
         local_sky: Photons/s/m^2/nm/sr of the local sky at the nodes, shape (Q,).
         round_dust: Whether the dust is known to look the same at every roll.
+        detector, pointing, pose, rule, plan: Those of the exposure and its instrument.
         roll_error_deg: ``Telescope.roll_error_deg``, which ``pointing`` holds.
         made_of: Optics, wavefront, pixels and pose of the image, which a table of
             the planet's light has to share. Sums stand for the large arrays in them.
