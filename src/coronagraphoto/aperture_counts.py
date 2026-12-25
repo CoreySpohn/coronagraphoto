@@ -91,7 +91,7 @@ class Subtraction(eqx.Module):
 
     ``rolls=1`` and ``reference_share=0`` say that there is no reference, and only
     photon noise and reads are left. Neither has a default, since a visit without its
-    reference is about a third of its true length. An Earth twin behind three zodis
+    reference is about half of its true length. An Earth twin behind three zodis
     of dust (HIP 32439) takes a visit of 4.0e4 s with 2 rolls, and of 4.6e4 s with a
     reference star on half of it.
 
