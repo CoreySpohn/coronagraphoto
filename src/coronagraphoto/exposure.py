@@ -656,6 +656,11 @@ class Frame(eqx.Module):
             data: Recorded electrons, in any real type and byte order.
             status: Signed integer words that broadcast to ``data``, 0 for good pixels.
         """
+        if not isinstance(exposure, str):
+            raise TypeError(
+                "a frame takes the identity of its exposure first, then the image: got "
+                f"{type(exposure).__name__} for the identity"
+            )
         words = as_leaf(status)
         if not jnp.issubdtype(words.dtype, jnp.signedinteger):
             raise TypeError(
