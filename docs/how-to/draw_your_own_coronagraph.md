@@ -187,7 +187,7 @@ shows.
 An {class}`~coronagraphoto.Instrument` takes any optic. So the camera of the first tutorial becomes yours if you
 change two things, the optic of the instrument and the diameter of the telescope. We look at the star and the planet
 alone, without the dust. A drawn coronagraph finds the image of a point in one go. For light from all over the sky it starts again
-for every pixel and every wavelength, and that is slow: this image takes seconds, and with the dust it took twelve minutes.
+for every pixel and every wavelength, and that is slow: this image takes seconds, and with the dust it takes minutes.
 
 ```{code-cell} ipython3
 from chargedup.integration import IntegratingDetector
@@ -263,7 +263,7 @@ print(f"largest difference: {abs(table_image - drawn_image).max() / drawn_image.
 ```
 
 `write_optics` keeps the error below `error`, a share of the peak of the brightest image. It is 2 percent if you do not say. It draws many images, one source
-after the other, so a finer design with a wider reach takes ten minutes and more.
+after the other, so a finer design with a wider reach takes minutes, without a word on the way.
 
 The images of the dust are in the package too, so now the whole sky is quick:
 
