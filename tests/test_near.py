@@ -17,6 +17,7 @@ from optixstuff import FramePlan
 from optixstuff.grids import PixelGrid
 from optixstuff.light import BandRule, Pose, Wavefront
 from optixstuff.spectral import Band, Transmission
+from optixstuff.starlight import Ripples, Starlight
 from optixstuff.wavefront_error import WavefrontError
 from physicaloptix.core import Field, PlaneKind
 from physicaloptix.elements import ModeBasis, MultiScaleVortex, SampledOptic
@@ -31,7 +32,7 @@ from coronagraphoto.disturbed import (
     simulate_disturbed,
 )
 from coronagraphoto.exposure import Frame, prepare
-from coronagraphoto.near import NearLaw, _couple, law_near
+from coronagraphoto.near import NearLaw, _couple, _fold, law_near
 from coronagraphoto.night import star_field
 from coronagraphoto.observation import collect
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
@@ -413,6 +414,9 @@ def test_light_that_changes_averages_the_product_of_two_histories():
         (light(t, s), three / (t - s) ** 2),
     ):
         np.testing.assert_allclose(found / light(1e30), expected, rtol=1e-9)
+    # Light that stays adds up, and does not average out like noise.
+    stays = dataclasses.replace(near, memories_s=jnp.full_like(near.memories_s, 1e30))
+    np.testing.assert_allclose(stays.starlight(3.0), 9 * stays.starlight(), rtol=1e-9)
 
 
 @pytest.mark.medium(reason="one law near a planet")
@@ -586,6 +590,27 @@ def test_a_flat_dims_the_starlight_and_a_charge_that_is_held_makes_the_noise():
     # Ten reads of one electron and the dark charge are what is left.
     dark_and_read = 10 + 500 * 1e-3
     np.testing.assert_allclose(np.diag(held.noise[0]), dark_and_read, rtol=1e-6)
+
+
+def test_copies_of_a_star_that_are_left_out_are_dark():
+    """Fails if the light of a resolved star is lost with its fainter copies.
+
+    Three points on a star see one field, its slope and its curvature, with 1, 5e-3 and
+    1e-10 of the light. The fields have no part in common.
+    """
+    fields = np.sqrt([[1.0], [5e-3], [1e-10]]) * np.fft.fft(np.eye(4))[:3]
+    star = Starlight(
+        fields,
+        np.zeros((0, 3, 4)),
+        Ripples.none(3, 4),
+        *np.zeros((2, 0, 1, 1)),
+        np.full(3, 3305.0),
+        np.eye(4)[None],
+        np.zeros(0),
+    )
+    seen = _fold(star, 1).known
+    assert seen.shape == (2, 4)
+    np.testing.assert_allclose(jnp.sum(jnp.abs(seen) ** 2, 0), 1.005, rtol=1e-6)
 
 
 def test_what_is_not_known_has_to_be_said():
