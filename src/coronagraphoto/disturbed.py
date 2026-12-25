@@ -22,6 +22,7 @@ from skyscapes.scene import Scene
 
 from coronagraphoto.exposure import Exposure, Frame, _detectors_of, prepare_all
 from coronagraphoto.frames import (
+    _edges,
     _named_key,
     _read_each,
     _seen_by_each,
@@ -70,9 +71,7 @@ def simulate_disturbed(
     if windows is None:
         windows = _count_windows(ready, drift)
     history = drift.path(path_key)
-    edges_s = jnp.stack(
-        [jnp.linspace(one.start_s, one.stop_s, windows + 1) for one in ready]
-    )
+    edges_s = jnp.stack([_edges(one.start_s, one.stop_s, windows) for one in ready])
     middle_s = (edges_s[:, :-1] + edges_s[:, 1:]) / 2
     # The mean over a window would lose the light of what moves inside it.
     moved_nm = [_read_at(history, times_s) for times_s in middle_s]

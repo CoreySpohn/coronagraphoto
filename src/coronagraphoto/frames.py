@@ -9,6 +9,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+from hwoutils.leaves import require_range
 from jax import Array
 from optixstuff.light import Image, Wavefront
 from priorities import Gaussian
@@ -155,6 +156,12 @@ def _slew(drift, slewed_nm, kick, key, stop_s) -> Array:
     return drift.kick(before, event).mean
 
 
+def _edges(start_s, stop_s, windows) -> Array:
+    """Return the edges of equal parts of a time, ``(windows + 1,)``."""
+    require_range("windows", windows, 1)
+    return jnp.linspace(start_s, stop_s, windows + 1)
+
+
 @eqx.filter_jit
 def _in_windows(drift, path, slewed_nm, since_s, window_s, windows) -> Array:
     """Return the mean wavefront in equal parts of an exposure, ``(windows, M)``.
@@ -162,7 +169,7 @@ def _in_windows(drift, path, slewed_nm, since_s, window_s, windows) -> Array:
     What slews left holds at ``since_s`` and decays from there. The path is read in a
     loop, which outside of a compiled function is a new program at every call.
     """
-    edges_s = jnp.linspace(*window_s, windows + 1)
+    edges_s = _edges(*window_s, windows)
 
     def mean_nm(start_s, stop_s):
         _, left_nm = drift.coast(slewed_nm, start_s - since_s)
@@ -182,7 +189,7 @@ def _split_history(ready, windows):
     telescope = ready.telescope
     if telescope.history is None:
         return ready, None
-    edges_s = jnp.linspace(ready.start_s, ready.stop_s, windows + 1)
+    edges_s = _edges(ready.start_s, ready.stop_s, windows)
     past = jax.vmap(telescope.history.over)(edges_s[:-1], edges_s[1:])
     return replace(ready, telescope=replace(telescope, history=None)), past
 
