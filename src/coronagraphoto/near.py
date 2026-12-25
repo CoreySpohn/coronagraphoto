@@ -680,7 +680,9 @@ def law_near(
             raise ValueError("offsets of whole lines are not in this law")
         members = [ready[i] for i in group]
         kernel = members[0].detector.on_charge(pixels.noise).kernel
-        patch = _lay_patch(members, kernel, place_arcsec, reach_lod)
+        # Known numbers say which pixels these are, also in a compiled function.
+        with jax.ensure_compile_time_eval():
+            patch = _lay_patch(members, kernel, place_arcsec, reach_lod)
         for i in group:
             detector = ready[i].detector
             flat = detector.hardware.flat

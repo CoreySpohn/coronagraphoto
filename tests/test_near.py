@@ -346,7 +346,10 @@ def test_the_time_of_a_visit_gives_the_error_that_was_asked_for():
 
 @pytest.mark.slow(reason="derivatives of a law near a planet")
 def test_an_error_can_be_differentiated_in_what_is_stated():
-    """Fails if a program needs the numbers of a spectrum, a memory or a stop."""
+    """Fails if a program needs the numbers of a spectrum, a memory or a stop.
+
+    Fails also if the law has no compiled form.
+    """
     sky, observatory = hole()
     parts = {
         "spectrum": lambda o: o.telescope.unknown["changes"].path_nm2,
@@ -355,6 +358,7 @@ def test_an_error_can_be_differentiated_in_what_is_stated():
     }
     rim = jnp.asarray(round_stop(0.38) * (1 - round_stop(0.3)))
 
+    @jax.jit
     def quoted(sizes):
         changed = observatory
         for size, (name, where) in zip(sizes, parts.items(), strict=True):
