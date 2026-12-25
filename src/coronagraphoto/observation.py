@@ -313,7 +313,6 @@ def _draw_spread(optics, nodes_nm, rest, lattice, near_end, spread, skies):
     return {name: full(i, skies[name][1]) for i, name in enumerate(spread)}
 
 
-@eqx.filter_jit
 def collect(
     ready: PreparedExposure,
     wavefront: Wavefront | None = None,
@@ -410,6 +409,12 @@ def collect(
     Returns:
         The charge, and the light of sources that the optics could not place.
     """
+    # A compiled function takes a default that is written out for another call.
+    return _collect(ready, wavefront, nodes, time_bins)
+
+
+@eqx.filter_jit
+def _collect(ready, wavefront, nodes, time_bins) -> Collected:
     scene, instrument, detector = ready.scene, ready.instrument, ready.detector
     optics, rule = instrument.optics, instrument.rule
     if type(time_bins) is not int or time_bins < 1:
