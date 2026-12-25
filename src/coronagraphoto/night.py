@@ -144,7 +144,8 @@ class _StarFieldOf(eqx.Module):
                 Pose(shift),
             )
 
-        copies = self.root * jax.lax.map(at_place, self.places)
+        # The places share the way to the last transform.
+        copies = self.root * jax.vmap(at_place)(self.places)
         return copies.reshape(-1, *self.grid.shape)
 
 
