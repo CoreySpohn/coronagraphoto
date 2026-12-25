@@ -38,6 +38,8 @@ behind a public vortex coronagraph on a telescope 7.2 m wide.
   frames.
 - Another day, roll, band or length: [change the
   observation](how-to/change_the_observation.md).
+- Your own mirror, mask and stop in place of a delivered coronagraph: [draw a coronagraph of
+  your own](how-to/draw_your_own_coronagraph.md).
 - A year of one star, or other mirrors: [exposure times through a
   year](how-to/exposure_times_for_a_scene.md).
 - Starlight that somebody else computed, such as a thermal run of an observatory: [play it
@@ -72,6 +74,7 @@ tutorials/count_rates_and_exposure_time
 :hidden:
 
 how-to/change_the_observation
+how-to/draw_your_own_coronagraph
 how-to/exposure_times_for_a_scene
 how-to/play_delivered_starlight
 ```

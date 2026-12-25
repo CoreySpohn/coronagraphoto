@@ -71,6 +71,7 @@ From there the ways part:
 | the time to see a planet | {func}`~coronagraphoto.collect_background` and {func}`~coronagraphoto.reduce_to_apertures` |
 | what frames say about anything: a planet's light, a drift, a calibration | {func}`~coronagraphoto.law`, and [photomancy](https://github.com/CoreySpohn/photomancy) for a fit |
 | what one source adds to the frames at each wavelength, to measure its spectrum | {func}`~coronagraphoto.source_response` |
+| the field of the star and how it answers a mirror, to dig a dark hole | {func}`~coronagraphoto.night.star_field`, and [tiptilt](https://tiptilt.readthedocs.io/en/latest/two_mirrors.html) for the command |
 
 [One planet, three routes](three_routes.md) runs the image, the table and the numbers of a
 paper side by side.
