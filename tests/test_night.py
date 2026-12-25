@@ -10,7 +10,7 @@ import pytest
 from hwoutils.files import difference, load, save
 from hwoutils.testbudget.compiles import cache_hit_count, compile_count
 from optixstuff.grids import PixelGrid
-from optixstuff.light import Wavefront
+from optixstuff.light import Pose, Wavefront
 from optixstuff.star_field import StarField
 from physicaloptix.core import Field, PlaneKind
 from physicaloptix.elements import ModeBasis
@@ -125,8 +125,9 @@ def test_the_square_of_the_stars_field_is_its_charge(basis, tmp_path):
     """Fails if the field that a loop believes in is not the light of the camera.
 
     On pixels that are square, and on some turned by a right angle with a shear, where
-    the places in a pixel need the whole basis. The exposure holds a command. Its mode
-    that the field names counts once, as a part of the total, and the other one stays.
+    the places in a pixel need the whole basis. The detector has been moved, and the
+    exposure holds a command. Its mode that the field names counts once, as a part of
+    the total, and the other one stays.
     """
     pupil = PixelGrid.pupil(24)
     x, y = pupil.coordinates()
@@ -138,7 +139,8 @@ def test_the_square_of_the_stars_field_is_its_charge(basis, tmp_path):
     optic = LiveOptics(entrance, OpticalPath(()), BAND, 6.5, modes, clock_rad)
     toy = telescope(modes=("tip",), n=7)
     chip = replace(toy.detectors["array"], basis_arcsec=basis)
-    instrument = replace(toy.instruments["band"], optics=optic)
+    pose = Pose([0.03, -0.01])
+    instrument = replace(toy.instruments["band"], optics=optic, pose=pose)
     observatory = Observatory(toy.telescope, {"array": chip}, {"band": instrument})
     held = Wavefront(("astigmatism", "tip"), [60.0, 40.0])
     ready = prepare(

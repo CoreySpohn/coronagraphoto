@@ -357,8 +357,11 @@ def pair(second, seconds=(10.0, 10.0), slews=(None, None)):
     return a, red("b", second, 70, seconds=seconds[1], slew_kick_nm=slews[1])
 
 
+TWO_INSIDE = (*pair(100.0, (1000.0, 200.0)), red("c", 500.0, 70, seconds=200.0))
+
+
 @vv.case("joint-likelihood", "code-verification")
-@pytest.mark.medium(reason="four programs for four orders of starts and stops")
+@pytest.mark.medium(reason="five programs for five orders of starts and stops")
 @pytest.mark.parametrize(
     ("given", "meant"),
     [
@@ -367,16 +370,18 @@ def pair(second, seconds=(10.0, 10.0), slews=(None, None)):
         (pair(0.4, slews=(None, KICK)), pair(0.4, slews=(KICK, None))),
         (pair(0.4, slews=(KICK, KICK)), pair(0.4, slews=(KICK, None))),
         (pair(9.7, slews=(None, KICK)), pair(10.0, slews=(None, KICK))),
+        (TWO_INSIDE, TWO_INSIDE),
     ],
-    ids=["inside", "stops", "slew of the second", "slew of both", "after"],
+    ids=["inside", "stops", "slew of the second", "slew of both", "after", "two"],
 )
 def test_rounded_starts_keep_every_window_and_one_slew(given, meant):
     """Fails if a rounding of 1 s changes a window, a slew or the clock.
 
     The second camera exposes inside the first one, stops 0.8 s after it, or starts
     0.4 s after it, which is together, so that one slew acts at the first start. Or it
-    starts 0.3 s before the end of the first, and then follows it, after a slew. The
-    drift has the closed form of the exposures that are meant.
+    starts 0.3 s before the end of the first, and then follows it, after a slew, also
+    in a call of its own. Or it exposes twice while the first one runs. The drift has
+    the closed form of the exposures that are meant.
     """
     observatory = two_cameras()
     rounded = [replace(e, start_rounded_to_s=1.0) for e in given]
@@ -384,11 +389,15 @@ def test_rounded_starts_keep_every_window_and_one_slew(given, meant):
     belief, process = joint.pixels.belief, observatory.telescope.drift
     parts = drift_in_closed_form(process, meant)
     for mode, (mean, covariance, _) in zip(process.names, parts, strict=True):
-        own = belief.select([f"0:{mode}", f"1:{mode}"])
+        own = belief.select([f"{i}:{mode}" for i in range(len(given))])
         np.testing.assert_allclose(own.mean, mean[1:], atol=1e-10)
         found = own.root @ own.root.T
         np.testing.assert_allclose(found, covariance[1:, 1:], atol=1e-8)
     assert joint.after.clock_s == max(e.start_s + e.plan.live_time_s for e in given)
+    if meant[1].start_s == 10.0:
+        first = law(SKY, observatory, rounded[:1])
+        after = law(SKY, observatory, rounded[1:], first.after).after
+        assert after.clock_s == joint.after.clock_s
 
 
 @pytest.mark.medium(reason="the checks of eleven calls, each with its camera")

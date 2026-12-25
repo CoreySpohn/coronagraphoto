@@ -8,15 +8,17 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from chargedup import InterpixelCapacitance
 from chargedup.counting import CountingDetector
 from chargedup.readout import RampReadout
 from hwoutils.epoch import Epoch
-from hwoutils.status import NONFINITE, REJECTED
+from hwoutils.status import NONFINITE, PIXEL_UNKNOWN, REJECTED, is_unknown
 from optixstuff import FramePlan, Pointing
 from optixstuff.light import Wavefront
 from priorities import Gaussian, GridNoise
 from scipy.ndimage import gaussian_filter
 
+import coronagraphoto.frames as frames_module
 import coronagraphoto.visit as visit_module
 from coronagraphoto.exposure import Frame, check_exposures, prepare
 from coronagraphoto.frames import _collect_in_windows, simulate
@@ -182,9 +184,12 @@ def test_an_exposure_can_have_its_own_noise():
 def test_a_star_image_is_in_the_units_of_the_record():
     """Fails if an image adds more to a law than its charge adds to a record.
 
-    Two ramps of four groups report three quarters of what they collect.
+    Two ramps of four groups report three quarters of what they collect. The pixels are
+    coupled, so those at the edge of the array lose charge. The image is that of the
+    light before that, and the loss is none of its own.
     """
-    observatory = telescope(n=3, readout=RampReadout(4))
+    ipc = InterpixelCapacitance([[0.0, 0.01, 0.0], [0.02, 0, 0.01], [0, 0.01, 0]])
+    observatory = telescope(n=3, readout=RampReadout(4), ipc=ipc)
     chip = observatory.detectors["array"]
     exposures = (FOUR[0], visit("two", 1100.0, 110, seconds=300.0))
     joint = law(
@@ -200,17 +205,18 @@ def test_a_star_image_is_in_the_units_of_the_record():
         adds = chip.read_out(empty + light, ready.plan) - chip.read_out(
             empty, ready.plan
         )
-        np.testing.assert_allclose(adds, 0.75 * light, rtol=1e-9)
-        np.testing.assert_allclose(joint.pixels.image.size[i], adds, rtol=1e-9)
+        np.testing.assert_allclose(adds[1, 1], 0.75 * light, rtol=1e-9)
+        np.testing.assert_allclose(joint.pixels.image.size[i], adds[1, 1], rtol=1e-9)
 
 
 @vv.case("joint-likelihood", "code-verification")
 @pytest.mark.medium(reason="three programs for an exposure that turns")
-def test_a_turning_exposure_is_the_sum_of_its_windows():
+def test_a_turning_exposure_is_the_sum_of_its_windows(monkeypatch):
     """Fails if each wavefront sees the roll of the whole exposure.
 
     The exposure turns by 40 degrees while astigmatism grows, in two windows. Each has
-    half of the frames. The star image counts for the light of both.
+    half of the frames. The star image counts for the light of both. What the camera
+    does not know in the second one alone, the frame does not know.
     """
     observatory = telescope()
     sky = {"a": system(contrast=0.1)}
@@ -235,6 +241,15 @@ def test_a_turning_exposure_is_the_sum_of_its_windows():
     want = sum(one.total().data + one.starlight_e * pattern for one in parts)
     np.testing.assert_allclose(got, want, rtol=1e-9)
     np.testing.assert_allclose(star, sum(one.charge.data[0] for one in parts))
+
+    def late(part, wavefront, time_bins):
+        light = collect(part, wavefront, time_bins=time_bins)
+        word = jnp.where(part.start_s > 400.0, PIXEL_UNKNOWN, 0).astype(jnp.int32)
+        return eqx.tree_at(lambda x: x.charge.status, light, light.charge.status | word)
+
+    monkeypatch.setattr(frames_module, "collect", late)
+    _, words, *_ = _collect_in_windows((whole, nm), MODES[1:], 1)
+    assert np.all(is_unknown(words))
 
 
 @vv.case("joint-likelihood", "code-verification")
@@ -293,6 +308,20 @@ def test_calls_that_make_no_sense_are_refused():
     refused("free value", state=settled(SKY, observatory, [width]))
     early = (FOUR[0], visit("two", 900.0, 110))
     refused("'two' starts before", exposures=early)
+
+    def blurred(detector, charge, plan):
+        """A noise that somebody states with another coupling than the detector's."""
+        noise = detector.noise(charge, plan)
+        turned = noise.kernel[:, ::-1]
+        return GridNoise(noise.before[None], noise.after[None], turned)
+
+    coupled = telescope(coupled=True)
+    dark = jnp.zeros(coupled.detectors["array"].charge_grid.shape)
+    pair = [
+        prepare(SKY, coupled, one) for one in (FOUR[0], replace(FOUR[0], noise=blurred))
+    ]
+    with pytest.raises(eqx.EquinoxRuntimeError, match="one coupling between"):
+        visit_module._join_noise(pair, [dark, dark])
     refused("different identities", exposures=(FOUR[0], FOUR[0]))
     other = Epoch(2460000.5)
     refused("counts time from", FOUR[:1], replace(start, epoch=other))
