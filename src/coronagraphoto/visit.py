@@ -425,8 +425,9 @@ class FrameLaw(eqx.Module):
             and the slews have gone on.
         turned: How far a place on the detector moves between two exposures of one
             leftover, over its distance from the star. It is that of the two farthest
-            rolls, and the least of all. Infinite without a leftover, where it has a
-            grain, and where a reference star shows the pattern without the target.
+            rolls of one star, and the least of all. Infinite without a leftover, where
+            it has a grain, and where a reference star shows the whole pattern
+            (``common=1``) without the target.
         leftover: For each group what its leftover is made of, or None.
         camera: What draws the exposures again at another drift.
     """
@@ -1348,11 +1349,14 @@ def _least_turn(images, exposures, prepared) -> Array:
         if one.grain is not None:
             continue
         mine = [i for i, e in enumerate(exposures) if e.identity in one.exposures]
-        if len({exposures[i].target for i in mine}) > 1:
+        targets = np.array([exposures[i].target for i in mine])
+        alike = targets[:, None] == targets
+        if not alike.all() and one.common == 1:
             continue
+        # A reference star with a pattern of its own is no other view of the target.
         rolls = jnp.stack([prepared[i].pointing.at(0.5).roll_deg for i in mine])
         half = jnp.radians(rolls[:, None] - rolls) / 2
-        least = jnp.minimum(least, 2 * jnp.max(jnp.abs(jnp.sin(half))))
+        least = jnp.minimum(least, 2 * jnp.max(alike * jnp.abs(jnp.sin(half))))
     return least
 
 

@@ -11,6 +11,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from optixstuff import Pointing
 from optixstuff.light import Pose
 from priorities import Gaussian, Grain, GridNoise, Patterns, SetLaw
 from scipy.ndimage import gaussian_filter
@@ -114,6 +115,22 @@ def test_the_size_and_the_table_are_those_by_hand():
 
     # A distance of zero, from a star on the middle of a pixel, has a slope too.
     assert np.all(np.isfinite(jax.grad(whole)(jnp.zeros(2))))
+
+
+@pytest.mark.medium(reason="laws of one and of two exposures")
+def test_a_reference_that_shows_part_of_the_pattern_is_no_second_view():
+    """Fails if a star that shares nothing takes the mark off one roll of the target."""
+    exposures = dithered("arrrr")[:2]
+    names = [e.identity for e in exposures]
+
+    def turned(common, exposures=exposures):
+        image = Leftover(names, SHARE, common=common)
+        return law(SKY, telescope(n=5), exposures, image=image).turned
+
+    assert turned(0.0) == turned(0.6) == 0.0
+    assert turned(1.0) == np.inf
+    rolled = replace(exposures[1], target="a", pointing=Pointing(130.0))
+    np.testing.assert_allclose(turned(None, (exposures[0], rolled)), 1.0)
 
 
 def made(share=0.1, count=4, n=24):
