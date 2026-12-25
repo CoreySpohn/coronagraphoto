@@ -265,19 +265,8 @@ def _lay_points(instrument, grid) -> Lattice:
     return optics.lattice(PixelGrid.regular((1, 1), 2 * farthest, "arcsec"))
 
 
-def _draw_even(optics, nodes_nm, rest, lights) -> dict[str, Image]:
-    """Return the image of each even light by name, for the price of one of them."""
-    if not lights:
-        return {}
-    stack = jnp.stack(list(lights.values()))
-    images = jax.vmap(lambda light: optics.uniform(light, nodes_nm, *rest))(stack)
-    return {
-        name: jax.tree.map(lambda x, i=i: x[i], images) for i, name in enumerate(lights)
-    }
-
-
-def _draw_spread(optics, nodes_nm, rest, lattice, near_end, spread, skies):
-    """Return the image of each part of the sky that is no point, with all of its light.
+def _draw_skies(optics, nodes_nm, rest, lattice, near_end, evens, spread):
+    """Return the image of each even light, and of each other part without points.
 
     The light on the points comes first. The light from beyond them is that of an even
     sky there, as bright as each pixel sees the real one: the image of an even sky
@@ -285,23 +274,28 @@ def _draw_spread(optics, nodes_nm, rest, lattice, near_end, spread, skies):
     this can be wrong by more than ``FAR_ERROR``, and where the points end so close to
     it that the core of its image reaches past them.
 
-    ``spread`` holds, by name and with the nodes first, the light on the points, the
-    mean brightness beyond them as each pixel sees it, and the doubt of that mean.
-    ``skies`` holds an even sky of the mean color of that brightness, and its image.
+    ``evens`` holds the light per steradian at the nodes by name. ``spread`` holds, by
+    name and with the nodes first, the light on the points, the mean brightness beyond
+    them as each pixel sees it, and the doubt of that mean.
     """
+    if not spread:
+        stack = jnp.stack(list(evens.values()))
+        images = jax.vmap(lambda one: optics.uniform(one, nodes_nm, *rest))(stack)
+        return {name: _pick(images, i) for i, name in enumerate(evens)}
     lights, means, doubts = map(jnp.stack, zip(*spread.values(), strict=True))
-    colors = jnp.stack([color for color, _ in skies.values()])
-    evens = colors[..., None, None] * even_flux(lattice)
+    # An even sky of the mean color of each brightness, which ends with the points.
+    colors = jnp.mean(means, axis=(-2, -1))
+    ended = colors[..., None, None] * even_flux(lattice)
+    images, skies = optics.apply_together(
+        jnp.concatenate((lights, ended)),
+        jnp.stack([*colors, *evens.values()]),
+        nodes_nm,
+        *rest,
+        lattice,
+    )
 
-    def on_points(light):
-        return optics.apply(light, nodes_nm, *rest, lattice=lattice)
-
-    # What does not depend on the light is worked out once for all.
-    images = jax.vmap(on_points)(jnp.concatenate([lights, evens]))
-
-    def full(i, whole):
-        here = jax.tree.map(lambda x: x[i], images)
-        even = jax.tree.map(lambda x: x[i + len(spread)], images)
+    def full(i):
+        here, even, whole = _pick(images, i), _pick(images, i + count), _pick(skies, i)
         total = jnp.sum(colors[i])
         outside = (whole.data - even.data) / jnp.where(total == 0, 1.0, total)
         data = here.data + outside * jnp.sum(means[i], axis=0)
@@ -310,7 +304,14 @@ def _draw_spread(optics, nodes_nm, rest, lattice, near_end, spread, skies):
         unsure = near_end | (wrong > FAR_ERROR * jnp.abs(data))
         return _mark(replace(here, data=data, status=words), unsure, SOURCE_LEFT_OUT)
 
-    return {name: full(i, skies[name][1]) for i, name in enumerate(spread)}
+    count = len(spread)
+    drawn = {name: full(i) for i, name in enumerate(spread)}
+    return drawn | {name: _pick(skies, count + i) for i, name in enumerate(evens)}
+
+
+def _pick(images, i) -> Image:
+    """Return one image of a stack."""
+    return jax.tree.map(lambda x: x[i], images)
 
 
 def collect(
@@ -319,6 +320,7 @@ def collect(
     *,
     nodes: int | None = None,
     time_bins: int = 1,
+    components: tuple[str, ...] = COMPONENTS,
 ) -> Collected:
     """Return the mean charge of one exposure by component, before it is read.
 
@@ -405,17 +407,22 @@ def collect(
         time_bins: Equal parts of the time from start to stop, for a source that moves
             far. The light is spread evenly over all of it, reads between the frames
             included. A detector that counts photons takes one.
+        components: The ones of ``COMPONENTS`` to image. The others stay dark, and cost
+            nothing.
 
     Returns:
         The charge, and the light of sources that the optics could not place.
     """
+    if not set(components) <= set(COMPONENTS):
+        raise ValueError(f"components must be among {COMPONENTS}, got {components}")
+    components = tuple(name for name in COMPONENTS if name in components)
     # A compiled function takes a default that is written out for another call.
-    return _collect(ready, wavefront, nodes, time_bins)
+    return _collect(ready, wavefront, nodes, time_bins, components)
 
 
 # A program that takes many images compiles one that is inlined late only once.
 @eqx.filter_jit(inline=jax.Inline.XLA_LATE)
-def _collect(ready, wavefront, nodes, time_bins) -> Collected:
+def _collect(ready, wavefront, nodes, time_bins, components) -> Collected:
     scene, instrument, detector = ready.scene, ready.instrument, ready.detector
     optics, rule = instrument.optics, instrument.rule
     if type(time_bins) is not int or time_bins < 1:
@@ -436,13 +443,27 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
     observer, first_behind = ready.telescope.observer, 1 + scene.n_planets
     far = ready if scene.field_sources is None or nodes else _with_far_nodes(ready)
     turn_rad = _turn_rad(ready.pointing, time_bins)
+    warm = ready.telescope.warm_surfaces, instrument.warm_surfaces
+    holds_light = {
+        "star": True,
+        "planets": scene.n_planets > 0,
+        "disk": scene.disk is not None,
+        "local_sky": scene.local_zodi is not None,
+        "thermal": any(warm),
+        "field": scene.requires_observer,
+    }
+    lit = {name for name in components if holds_light[name]}
+    galaxies = "field" in lit and scene.field_galaxies is not None
     lattice = lod_arcsec = beyond = None
-    if scene.disk is not None or scene.field_galaxies is not None:
+    if "disk" in lit or galaxies:
         lattice = _lay_points(instrument, grid)
         lod_arcsec = optics.lod_arcsec(np.max(rule.nodes_nm)) or 1 / lattice.cutoff
         beyond = FarSky(lattice, lod_arcsec)
-    ahead = _glow(ready.telescope.warm_surfaces, passband)
-    after = _glow(instrument.warm_surfaces, passband)
+    ahead, after = (
+        _glow(some if "thermal" in lit else None, passband) for some in warm
+    )
+    # A dark component costs a camera as much as a bright one, so it stays behind.
+    rows = [i for i, name in enumerate(COMPONENTS) if name in lit] or [0]
 
     def electrons(flux, rule=few, response=response):
         # The sky and the losses are cheap and stay on the full rule. Only the optics
@@ -478,10 +499,10 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
             passed = far.instrument.response(ready.telescope, detector)
             light = sources(scene, far.passband, start, stop, observer).flux
             behind = jnp.asarray(rule.nodes_nm), electrons(light, rule, passed).T
-        spread, even = {}, None
-        if scene.disk is not None:
+        spread, even, near_end = {}, None, None
+        if "disk" in lit:
             spread["disk"] = lattice_flux, disk_brightness
-        if scene.field_galaxies is not None:
+        if galaxies:
             spread["field"] = tuple(
                 partial(one, observer=observer)
                 for one in (galaxy_flux, galaxy_brightness)
@@ -513,7 +534,7 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
                 spread[name] = light_on(lattice, on_points), *far_light
         # Light per solid angle: the drawing holds that of s^-2 as much sky.
         per_angle = ready.magnified(1.0) ** 2
-        if scene.local_zodi is not None:
+        if "local_sky" in lit:
             even = electrons(background(scene, passband, middle)) / per_angle
 
         def points(one, counts, rows):
@@ -524,16 +545,16 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
 
         def through_optics(nodes_nm, counts, behind, spread, even, ahead, after):
             """Return the image of each component, summed over some of the nodes."""
-            star = draw(
-                nodes_nm, (True, center, diameter_arcsec, counts[:, 0], path[0])
+            star = nodes_nm, (True, center, diameter_arcsec, counts[:, 0], path[0])
+            dark = jax.tree.map(
+                lambda x: jnp.zeros(x.shape, x.dtype), jax.eval_shape(draw, *star)
             )
-            planets = disk = local_sky = thermal = field = dark = jax.tree.map(
-                jnp.zeros_like, star
-            )
-            if first_behind > 1:
-                rows = slice(1, first_behind)
-                planets = points(partial(draw, nodes_nm), counts, rows)
-            if scene.field_sources is not None:
+            planets = disk = local_sky = thermal = field = dark
+            star = draw(*star) if "star" in lit else dark
+            if "planets" in lit:
+                some = slice(1, first_behind)
+                planets = points(partial(draw, nodes_nm), counts, some)
+            if "field" in lit and scene.field_sources is not None:
 
                 def draw_marked(source):
                     image, lost = draw(behind[0], source)
@@ -542,25 +563,20 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
                     return replace(image, status=words), lost
 
                 field = points(draw_marked, behind[1], slice(first_behind, None))
-            colors = {
-                name: jnp.mean(mean, axis=(-2, -1))
-                for name, (_, mean, _) in spread.items()
-            }
-            evens = {"local sky": even, "thermal": ahead, **colors}
+            evens = {"local sky": even, "thermal": ahead}
             evens = {name: one for name, one in evens.items() if one is not None}
-            drawn = _draw_even(optics, nodes_nm, rest, evens)
-            if spread:
-                skies = {name: (color, drawn[name]) for name, color in colors.items()}
-                for name, image in _draw_spread(
-                    optics, nodes_nm, rest, lattice, near_end, spread, skies
-                ).items():
-                    image = _mark_blur(image, arc)
-                    if name == "disk":
-                        disk = image, dark[1]
-                    else:
-                        both = field[0].data + image.data
-                        words = field[0].status | image.status
-                        field = replace(field[0], data=both, status=words), field[1]
+            drawn = {}
+            if evens or spread:
+                drawn = _draw_skies(
+                    optics, nodes_nm, rest, lattice, near_end, evens, spread
+                )
+            if "disk" in drawn:
+                disk = _mark_blur(drawn["disk"], arc), dark[1]
+            if "field" in drawn:
+                image = _mark_blur(drawn["field"], arc)
+                both = field[0].data + image.data
+                words = field[0].status | image.status
+                field = replace(field[0], data=both, status=words), field[1]
             if even is not None:
                 local_sky = drawn["local sky"], dark[1]
             if ahead is not None:
@@ -571,6 +587,7 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
                 thermal = replace(thermal[0], data=glow), dark[1]
             parts = star, planets, disk, local_sky, thermal, field
             images, missing = zip(*parts, strict=True)
+            images = [images[i] for i in rows]
             together = Image(
                 jnp.stack([image.data for image in images]),
                 jnp.stack([image.status for image in images]),
@@ -595,15 +612,7 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
         return light, missing, jnp.sum(counts[0])
 
     light, missing_e, starlight_e = _sum(in_bin, jnp.arange(time_bins))
-    holds_light = (
-        True,
-        scene.n_planets > 0,
-        scene.disk is not None,
-        scene.local_zodi is not None,
-        ahead is not None or after is not None,
-        scene.requires_observer,
-    )
-    charge = _gather(detector, light, np.flatnonzero(holds_light))
+    charge = _gather(detector, light, np.array(rows))
     # The star keeps its place on the detector while the roll turns about it.
     star = sources(scene, passband, ready.start_s, ready.stop_s, observer)
     star = star.offset_arcsec[0]
@@ -613,15 +622,14 @@ def _collect(ready, wavefront, nodes, time_bins) -> Collected:
     return Collected(charge, starlight_e, missing_e)
 
 
-def _gather(detector, light: Image, lit) -> Image:
-    """Gather the components that hold light. The others stay dark, at no cost."""
-    some = replace(light, data=light.data[lit], status=light.status[lit])
-    some = detector.gather(some)
+def _gather(detector, light: Image, rows) -> Image:
+    """Gather the light of some components, and leave the other rows dark."""
+    some = detector.gather(light)
     shape = len(COMPONENTS), *some.data.shape[1:]
     return replace(
         some,
-        data=jnp.zeros(shape).at[lit].set(some.data),
-        status=jnp.zeros(shape, some.status.dtype).at[lit].set(some.status),
+        data=jnp.zeros(shape).at[rows].set(some.data),
+        status=jnp.zeros(shape, some.status.dtype).at[rows].set(some.status),
     )
 
 
@@ -676,7 +684,7 @@ def expected(
         observatory: The observatory.
         exposure: The exposure.
         wavefront: As for :func:`collect`.
-        **options: ``nodes`` and ``time_bins`` of :func:`collect`.
+        **options: ``nodes``, ``time_bins`` and ``components`` of :func:`collect`.
 
     Returns:
         The record as :func:`read` gives it, and the charge as :func:`collect` does.

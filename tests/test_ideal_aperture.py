@@ -5,6 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from hwoutils.status import is_unknown
+from optixstuff import FramePlan
 from optixstuff.aperture_table import IdealCircle
 
 from coronagraphoto.aperture_counts import (
@@ -100,3 +101,44 @@ def test_an_ideal_aperture_takes_the_flat_of_its_pixel(kind):
         np.testing.assert_allclose(
             getattr(got, name), getattr(due, name), rtol=1e-12, err_msg=name
         )
+
+
+@pytest.mark.parametrize("kind", ["maps", "coupled", "counting"])
+def test_an_ideal_aperture_reads_the_pixel_in_the_middle(kind):
+    """Fails if the counts miss what leaks in, or come from a pixel beside the middle.
+
+    Each map of the first detector scatters by a third from pixel to pixel, and pixels
+    of the first two leak into each other. The light is the middle pixel's by hand, and
+    the noise is what the maps of the whole detector hold there.
+    """
+    detector, plan = CHIPS[kind](), FramePlan(100.0, 36)
+    hardware = detector.hardware
+    electrons = jnp.array([4.0, 0.0, 2.0, 1.0, 0.5, 0.3])
+    rest = jnp.array([3.0, 2.0]), jnp.ones(2), 1.0, PERFECT
+    got = ideal_counts(detector, plan, electrons, 4.0, *rest)
+
+    middle = tuple(
+        o + n // 2 for o, n in zip(detector.origin_yx, detector.grid.shape, strict=True)
+    )
+    flat, dark, spurious = (
+        np.broadcast_to(1.0 if value is None else value, hardware.shape)[middle]
+        for value in (
+            hardware.flat,
+            hardware.dark_current_e_per_pixel_s,
+            hardware.clock_induced_charge_e_per_pixel_frame,
+        )
+    )
+    mean = np.append(electrons * flat, dark * 3600 + spurious * 36)
+    whole = detector.charge_grid.shape
+    light = jnp.broadcast_to(mean[:6, None, None], (6, *whole))
+    light = jnp.concatenate((light, detector.dark_charge(plan)[None]))
+    maps = _read_maps(detector, plan, light, jnp.zeros(whole, jnp.int32))
+    there = (..., whole[0] // 2, whole[1] // 2)
+    if kind != "counting":
+        np.testing.assert_allclose(got.background[0], 4 * mean, rtol=1e-12)
+    np.testing.assert_allclose(got.background, 4 * maps["parts"][there], rtol=1e-12)
+    np.testing.assert_allclose(got.read, 4 * maps["terms"][there], rtol=1e-12)
+    reference = 4 * (maps["reference"][there] + maps["terms"][there][1])
+    np.testing.assert_allclose(got.reference, reference, rtol=1e-12)
+    slopes = maps["slopes"][there][:, None] * jnp.array([3.0, 2.0]) * flat
+    np.testing.assert_allclose(got.response, slopes, rtol=1e-12)

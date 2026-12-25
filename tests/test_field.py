@@ -1,5 +1,8 @@
 """Stars and galaxies behind a target, in images, laws, frames, sums and spectra."""
 
+import dataclasses
+from dataclasses import replace
+
 import equinox as eqx
 import ineedvalidation as vv
 import jax
@@ -18,11 +21,16 @@ from optixstuff import FramePlan, Pointing
 from optixstuff.apertures import Circular
 from optixstuff.grids import Frame as DiameterFrame
 from optixstuff.grids import PixelGrid
-from optixstuff.light import BandRule, Image
+from optixstuff.history import WavefrontHistory
+from optixstuff.light import BandRule, Image, Wavefront
+from optixstuff.optics import AbstractOptics
 from optixstuff.spectral import Band, Transmission
 from optixstuff.toy_optics import ToyCoronagraph, ToySpectrograph
+from optixstuff.warm_surface import WarmSurface
 from orbix.observatory import PrecomputedObserver
 from orbix.testing import FixedObserver
+from physicaloptix.elements import ModeBasis
+from physicaloptix.live import LiveOptics
 from priorities import Process
 from scipy.special import gammainc
 from skyscapes.disk import AYOExozodi
@@ -42,10 +50,11 @@ from coronagraphoto.aperture_counts import (
     reduce_to_apertures,
 )
 from coronagraphoto.exposure import Exposure, prepare
-from coronagraphoto.frames import simulate
+from coronagraphoto.frames import _collect_in_windows, simulate
 from coronagraphoto.observation import COMPONENTS, collect, expected, source_response
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
 from coronagraphoto.visit import Shared, law, settled
+from tests.test_aperture_counts import vortex
 
 pytestmark = pytest.mark.float64_only(reason="light of a visit and dates in seconds")
 BAND = Band(500.0, 520.0)
@@ -250,6 +259,139 @@ def test_an_image_is_the_sum_of_what_is_in_the_sky():
         np.testing.assert_allclose(
             both[:FIELD], none[:FIELD], atol=float(ulps(64, scale))
         )
+
+
+MODES = ("tip", "focus")
+
+
+def masked():
+    """A live vortex with two modes at its entrance."""
+    optics = vortex(BAND)
+    x, y = optics.entrance.grid.coordinates()
+    modes = ModeBasis(jnp.stack([x, x**2 + y**2]), jnp.zeros(2), names=MODES)
+    return replace(optics, modes=modes)
+
+
+def behind_the_mask(optics, history=None, roll=0.0):
+    """Dust, a galaxy, the local sky and warm mirrors, seen by 7 x 7 pixels."""
+    whole = Transmission([500.0, 520.0], [GAIN, GAIN])
+    part = Instrument(optics, "chip", BandRule.from_band(BAND, order=1), whole)
+    telescope = Telescope(
+        optics.open_area_m2(),
+        observer=OBSERVER,
+        history=history,
+        warm_surfaces={"mirrors": WarmSurface(900.0, 0.5)},
+    )
+    obs = Observatory(telescope, camera(npix=7).detectors, {"cam": part})
+    return prepare({"a": scene(stars=(), galaxy=5.0)}, obs, visit(roll=roll))
+
+
+@vv.case("image-geometry", "code-verification")
+@pytest.mark.medium(reason="an image behind a live mask, its slopes, and 2000 points")
+def test_dust_sky_and_galaxies_share_a_pass_of_a_live_mask():
+    """Fails if one part of the sky takes the light or the marks of another one.
+
+    Behind a live vortex the dust, the galaxies, the local sky and the glow of warm
+    mirrors are imaged in one pass. The reference sends the light of each point through
+    the mask by itself, and each even sky alone. The slopes in what a fit can move, the
+    wavefront, the place of the galaxy and the level of the dust, are those of central
+    differences, whose error is below 1e-6.
+    """
+
+    class Apart(LiveOptics):
+        """The same optic, which images one point and one even sky at a time."""
+
+        apply = AbstractOptics.apply
+        apply_together = AbstractOptics.apply_together
+
+    def moved(one, z):
+        """The same exposure with everything that a fit can move elsewhere."""
+        galaxies, disk = one.scene.field_galaxies, one.scene.disk
+        return eqx.tree_at(
+            lambda x: (
+                x.scene.field_galaxies.east_arcsec,
+                x.scene.disk.level_zodis,
+                x.instrument.optics.modes.coeffs,
+            ),
+            one,
+            (
+                galaxies.east_arcsec + z[0] * LOD,
+                disk.level_zodis * (1 + z[1]),
+                10 * z[2:],
+            ),
+        )
+
+    def image(one, z):
+        wave = Wavefront(MODES, [3.0, -20.0], [[4.0], [1.0]])
+        return collect(moved(one, z), wave).charge
+
+    optics, still = masked(), jnp.zeros(4)
+    one, along = behind_the_mask(optics), jnp.array([0.3, 0.7, 0.5, -0.8])
+    draw = eqx.filter_jit(image)
+    got = draw(one, still)
+    fields = {f.name: getattr(optics, f.name) for f in dataclasses.fields(optics)}
+    due = draw(behind_the_mask(Apart(**fields)), still)
+    np.testing.assert_array_equal(got.status, due.status)
+    slope = eqx.filter_jit(
+        lambda z, dz: jax.jvp(lambda z: image(one, z).data, (z,), (dz,))[1]
+    )(still, along)
+    after, before = (draw(one, sign * 1e-5 * along).data for sign in (1, -1))
+    parts = got.data, due.data, slope, (after - before) / 2e-5
+    for name, *part in zip(COMPONENTS, *parts, strict=True):
+        light, alone, slope, difference = map(np.asarray, part)
+        most = light.max()
+        assert most > 1.0, name
+        np.testing.assert_allclose(light, alone, rtol=0, atol=1e-13 * most)
+        atol = 1e-6 * np.abs(difference).max() + 1e-9 * most
+        np.testing.assert_allclose(slope, difference, rtol=0, atol=atol, err_msg=name)
+
+
+@vv.case("image-geometry", "code-verification")
+@pytest.mark.medium(reason="an exposure in windows, each of them, and its slopes")
+def test_windows_of_an_exposure_share_the_light_that_does_not_move():
+    """Fails if dust or a galaxy misses the slew, the history or the turn of a window.
+
+    What a slew left decays by a third from one window to the next while the telescope
+    goes through a known history and the roll turns. The reference images each window by
+    itself. The slopes in the size of the slew and in the history are those of central
+    differences, whose error is below 1e-6.
+    """
+    times_s = jnp.linspace(-1.0, 1001.0, 12)
+    past = 20 * jax.random.normal(jax.random.key(0), (12, 2))
+    history = WavefrontHistory(MODES, times_s, past, held="linear")
+    one = behind_the_mask(masked(), history, Pointing(10.0, roll_stop_deg=22.0))
+    left_nm = jnp.outer(jnp.array([1.0, 0.67, 0.45]), jnp.array([30.0, -40.0]))
+
+    @eqx.filter_jit
+    def exposure(z):
+        """The charge for a larger slew, and for a history that went farther."""
+        there = eqx.tree_at(lambda x: x.telescope.history.scale, one, 1 + z[1])
+        return _collect_in_windows((there, left_nm * (1 + z[0])), MODES, 1)[:2]
+
+    due = []
+    for i, nm in enumerate(left_nm):
+        start_s, stop_s = (one.start_s + 1000.0 * (i + part) / 3 for part in (0, 1))
+        window = replace(
+            one,
+            start_s=start_s,
+            stop_s=stop_s,
+            pointing=Pointing(10.0 + 4 * i, roll_stop_deg=14.0 + 4 * i),
+            telescope=replace(one.telescope, history=None),
+        )
+        wave = Wavefront(MODES, nm) + history.over(start_s, stop_s)
+        due.append(collect(window, wave).total())
+    still, along = jnp.zeros(2), jnp.array([0.6, -0.8])
+    charge, words = exposure(still)
+    most = float(charge.max())
+    alone = sum(light.data for light in due) / 3
+    np.testing.assert_allclose(charge, alone, rtol=0, atol=1e-13 * most)
+    marks = due[0].status | due[1].status | due[2].status
+    np.testing.assert_array_equal(words, marks)
+    slope = eqx.filter_jit(jax.jacfwd(lambda z: exposure(z)[0]))(still) @ along
+    after, before = (exposure(sign * 1e-5 * along)[0] for sign in (1, -1))
+    difference = (after - before) / 2e-5
+    atol = 1e-6 * float(jnp.abs(difference).max())
+    np.testing.assert_allclose(slope, difference, rtol=0, atol=atol)
 
 
 @vv.case("image-geometry", "code-verification")
