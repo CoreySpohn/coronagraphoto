@@ -583,11 +583,18 @@ def _loop(function, common, varying, count, args):
     return jax.lax.map(one, (jnp.arange(count), varying))
 
 
+@eqx.filter_jit
+def _once(function, item, args):
+    return function(item, *args)
+
+
 def for_each(function, items, *args):
     """Call a function on every item, and stack the results in order.
 
-    Items of one kind and shape run in one compiled loop, which holds the arrays that
-    they have in common once. For exposures that is most of an observatory.
+    Outside a program each item runs by itself, so one compiled program serves any
+    number of items. Inside a program items of one kind and shape run in one loop, which
+    holds the arrays that they have in common once. For exposures that is most of an
+    observatory.
 
     Args:
         function: A function of a module, not one made on the spot, which would compile
@@ -595,6 +602,9 @@ def for_each(function, items, *args):
         items: Trees of arrays, such as prepared exposures.
         *args: The same for every item. What is not an array is static.
     """
+    if is_concrete((items, args)):
+        results = [_once(function, item, args) for item in items]
+        return jax.tree.map(lambda *x: jnp.stack(x), *results)
     kinds = {}
     for i, item in enumerate(items):
         leaves, structure = jax.tree.flatten(item)
