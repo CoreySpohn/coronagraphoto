@@ -8,7 +8,7 @@ share. :func:`learn_leftover` reads the first two off the frames of a star whose
 known, for use beside another one::
 
     told = learn_leftover(law(sky, observatory, seen, state, image=start), frames)
-    light = Leftover(names, share=told.share, grain=told.grain, follows="pointing")
+    light = Leftover(names, share=told.share, grain=told.grain)
     scored, _ = law(sky, observatory, exposures, state, image=light).given(frames)
 """
 
@@ -20,6 +20,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+from hwoutils.conversions import lambda_d_to_arcsec
 from hwoutils.leaves import as_float_leaf, is_concrete, optional, refuse_if
 from hwoutils.numerics import roundoff, safe_hypot
 from hwoutils.status import PIXEL_UNKNOWN, is_unknown
@@ -32,6 +33,7 @@ __all__ = ["Follows", "Leftover", "Share", "learn_leftover"]
 
 _REACH = 4  # tol: algorithm, half width of the smoothing in standard deviations
 _STILL = 0.03  # tol: statistical, change of a share that ends the learning
+_PER_LOD = 7.0  # tol: physical, most that light changes in one lambda/D, over itself
 
 
 class Share(eqx.Module):
@@ -107,13 +109,35 @@ class Follows(eqx.Module):
     already.
 
     Attributes:
-        what: ``"pointing"`` for the place of the star behind the mask, in arcsec along
-            x and y, or the numbers of each exposure by its identity: one, or several
-            that have a pattern each.
+        what: ``"pointing"`` for the place of the star behind the mask, or the numbers
+            of each exposure by its identity: one, or several that have a pattern each.
+            Light is quadratic in a small tilt, so with the pointing go the steps of the
+            star along x and y, in arcsec from its mean place, and their three products.
         width: Size of the light that one unit of the number adds, over that of the
-            leftover itself. Infinite where nothing is known of it: the law then keeps
-            of each pixel what no such pattern can make. That costs the light of a
-            planet in one contrast of the exposures for each number.
+            leftover itself. For the products of two steps it is squared. Infinite where
+            nothing is known of it: the law then keeps of each pixel what no such
+            pattern can make. That costs the light of a planet in one contrast of the
+            exposures for each number, until the mean of the exposures alone is left,
+            also for a step of next to nothing. None is infinite for numbers of your
+            own. **For the pointing None is 7 for each lambda/D**, which the law takes
+            from the band and the mirror. Behind 48 drawn mirrors and a vortex the
+            light changed by up to 2.0 times itself (rms) in one lambda/D, and random
+            light of a round pupil by 2.4 times. The rest is a margin of 3.
+
+    **The 7 is an upper limit, and not a size.** With a grain the law takes such a
+    change as different from pixel to pixel, which a real one is not: it goes together
+    over a speckle. So that no error comes out too small by this, the limit is raised to
+    the most that near pixels can add up to. Beside a dither of 0.08 lambda/D the error
+    of a planet is then within 1 percent of that for a change of any size. What is left
+    of the light in the mean of the exposures is as far from normal as before: quoted
+    errors were 2.0 times too small at 3 lambda/D and 2.1 times at 4, over 48 pairs of
+    stars with learned shares. For two rolls and a step far below that the error goes
+    over to the one of no step. Draws of frames hold the whole limit, which is more than
+    a telescope does: state a width to draw some.
+
+    **A width that you give** is taken as it is, with the grain. One matrix then links
+    all pixels of all patterns, and a score of five exposures of 40 by 40 pixels takes
+    11 s in place of 0.1 s. Coupled pixels are always in such a matrix.
     """
 
     what: str | dict[str, Array] = eqx.field(
@@ -123,7 +147,9 @@ class Follows(eqx.Module):
             else {name: as_float_leaf(value) for name, value in what.items()}
         )
     )
-    width: float = eqx.field(static=True, default=math.inf, converter=float)
+    width: float | None = eqx.field(
+        static=True, default=None, converter=optional(float)
+    )
 
     def __check_init__(self):
         """Refuse a name that means nothing, and a width that leaves nothing."""
@@ -132,14 +158,19 @@ class Follows(eqx.Module):
                 f"leftover light follows 'pointing' or numbers that are given for each "
                 f"exposure, and not {self.what!r}"
             )
-        if not self.width > 0:
+        if self.width is not None and not self.width > 0:
             raise ValueError(
                 f"light that follows a number needs a width above 0, got {self.width}. "
                 "Leave it out if nothing follows the number"
             )
 
 
+_POINTING = Follows("pointing")
+
+
 def _as_follows(follows) -> tuple[Follows, ...]:
+    if follows is None:
+        follows = "pointing"
     if isinstance(follows, str | Follows):
         follows = (follows,)
     return tuple(f if isinstance(f, Follows) else Follows(f) for f in follows)
@@ -216,7 +247,10 @@ class Leftover(eqx.Module):
             exposures have more than one: 1 is one pattern for all, 0 shares nothing.
             A number of Python, since it says how many patterns there are.
         follows: What grows with a number of the exposure: ``"pointing"``, a
-            :class:`Follows`, or several.
+            :class:`Follows`, or several. The pointing is followed unless you say
+            otherwise, and counts for nothing where the star stands at one place behind
+            the mask, as in two rolls about it. Without that, errors beside a dither of
+            0.08 lambda/D came out 10 times too small. ``()`` says that nothing changes.
     """
 
     exposures: tuple[str, ...] = eqx.field(static=True, converter=tuple)
@@ -226,7 +260,7 @@ class Leftover(eqx.Module):
     common: float | None = eqx.field(
         default=None, static=True, converter=optional(float)
     )
-    follows: tuple[Follows, ...] = eqx.field(default=(), converter=_as_follows)
+    follows: tuple[Follows, ...] = eqx.field(default=None, converter=_as_follows)
 
     def __check_init__(self):
         """Refuse light without a size."""
@@ -252,6 +286,9 @@ class LeftoverLight(eqx.Module):
         place_arcsec: Where the star is on the detector ``(E, 2)``, on the sky.
         stars: For each exposure the number of its star, or -1 for one that the leftover
             does not name.
+        lod_arcsec: The wavelength over the diameter of the mirror, on the sky.
+        still: Whether every star is known to stand at one place behind the mask.
+        coupled: Whether neighboring pixels are coupled in the law.
     """
 
     leftover: Leftover
@@ -262,6 +299,9 @@ class LeftoverLight(eqx.Module):
     place_arcsec: Array
     names: tuple[str, ...] = eqx.field(static=True)
     stars: tuple[int, ...] = eqx.field(static=True)
+    lod_arcsec: Array = eqx.field(default=1.0, converter=as_float_leaf)
+    still: bool = eqx.field(static=True, default=False)
+    coupled: bool = eqx.field(static=True, default=False)
 
     def patterns(self) -> Patterns:
         """Return the unknown patterns of these exposures."""
@@ -272,10 +312,11 @@ class LeftoverLight(eqx.Module):
             size = size + jax.vmap(one.share.of)(self.starlight, self.distance_arcsec)
         sees = jnp.array(self.stars)[:, None, None] >= 0
         size = jnp.where(sees, size, 0.0) * self.adds
-        return Patterns(size, *self._tables(), one.grain)
+        loads, free, ungrained = self._tables()
+        return Patterns(size, loads, free, one.grain, ungrained)
 
-    def _tables(self) -> tuple[Array | None, Array | None]:
-        """Return the exposures by patterns, of a known size and of an unknown one."""
+    def _tables(self) -> tuple[Array | None, Array | None, Array | None]:
+        """Return the exposures by patterns: with a size, without, and ungrained."""
         one, count = self.leftover, max(self.stars) + 1
         stars = jnp.array(self.stars)
         # An exposure that sees nothing of it has a size of zero, and any load will do.
@@ -285,34 +326,39 @@ class LeftoverLight(eqx.Module):
             both = jnp.full((count, count), one.common)
             root = jnp.linalg.cholesky(jnp.fill_diagonal(both, 1.0, inplace=False))
             loads = [root[stars]]
-        free = []
-        of_star = 1.0 * (stars[:, None] == jnp.arange(count))
+        free, ungrained = [], []
         for each in one.follows:
-            number = self._numbers(each.what)
-            mean = of_star.T @ number / jnp.sum(of_star, axis=0)[:, None]
-            away = number - mean[stars]
-            # Equal numbers have a rounded mean. A pattern of no known size would take
-            # the rest for a change, and with it all that the exposures share.
-            size = jnp.maximum(jnp.abs(number), jnp.abs(mean[stars]))
-            rounded = roundoff(size, n_ops=2 * len(stars))
-            number = jnp.where(jnp.abs(away) > rounded, away, 0.0)
-            columns = of_star[:, :, None] * number[:, None, :]
-            columns = columns.reshape(len(stars), -1)
-            if math.isinf(each.width):
-                free.append(columns)
-            else:
-                loads.append(each.width * columns)
-        return (
-            jnp.concatenate(loads, axis=1)
-            if loads[0].shape[1] + len(loads) > 2
-            else None,
-            jnp.concatenate(free, axis=1) if free else None,
+            pointing, width, into = isinstance(each.what, str), each.width, loads
+            if pointing and self.still:
+                continue
+            number, power = self._numbers(each.what)
+            columns = 1.0 * (stars[:, None] == jnp.arange(count))
+            columns = (columns[:, :, None] * number[:, None, :]).reshape(len(stars), -1)
+            if width is None and pointing:
+                width = _PER_LOD / self.lod_arcsec
+                # Coupled pixels are in one matrix anyway, and cannot leave before it.
+                if not self.coupled:
+                    into = ungrained
+                    if one.grain is not None:
+                        frame = self.starlight.shape[1:]
+                        columns = _most_together(one.grain, frame) * columns
+            elif width is None or math.isinf(width):
+                width, into = 1.0, free
+            into.append(jnp.tile(width**power, count) * columns)
+        if loads[0].shape[1] == len(loads) == 1:
+            loads = []
+        return tuple(
+            jnp.concatenate(each, axis=1) if each else None
+            for each in (loads, free, ungrained)
         )
 
-    def _numbers(self, what) -> Array:
-        """Return the numbers of each exposure, ``(E, k)``, for one that it follows."""
+    def _numbers(self, what) -> tuple[Array, np.ndarray]:
+        """Return what a leftover follows, ``(E, k)``, and the power of its width."""
         if isinstance(what, str):
-            return self.place_arcsec
+            x, y = self._from_mean(self.place_arcsec).T
+            products = self._from_mean(jnp.stack((x * x, x * y, y * y), axis=-1))
+            steps = jnp.stack((x, y), axis=-1)
+            return jnp.concatenate((steps, products), axis=1), np.array([1, 1, 2, 2, 2])
         mine = [
             name for name, star in zip(self.names, self.stars, strict=True) if star >= 0
         ]
@@ -320,13 +366,46 @@ class LeftoverLight(eqx.Module):
         if missing:
             raise ValueError(f"leftover light follows a number that {missing} lack")
         some = jnp.ravel(what[mine[0]])
-        return jnp.stack(
+        number = jnp.stack(
             [jnp.ravel(what[name]) if name in mine else 0 * some for name in self.names]
         )
+        return self._from_mean(number), np.ones(some.size)
+
+    def _from_mean(self, number: Array) -> Array:
+        """Return numbers ``(E, k)`` from their mean over the exposures of each star."""
+        stars = jnp.array(self.stars)
+        of_star = 1.0 * (stars[:, None] == jnp.arange(max(self.stars) + 1))
+        mean = (of_star.T @ number / jnp.sum(of_star, axis=0)[:, None])[stars]
+        # Equal numbers have a rounded mean. A pattern of no known size would take the
+        # rest for a change, and with it all that the exposures share.
+        size = jnp.maximum(jnp.abs(number), jnp.abs(mean))
+        rounded = roundoff(size, n_ops=2 * len(stars))
+        return jnp.where(jnp.abs(number - mean) > rounded, number - mean, 0.0)
+
+
+def _most_together(grain: Grain, frame: tuple[int, int]) -> Array:
+    """Return how much larger light without the grain has to be to hold all with it.
+
+    No sum over pixels then varies less than under the grain. It is the root of the
+    power of a grained pattern at the scale that has most of it, over the mean power.
+    """
+    spread = grain.on(frame)
+    return jnp.max(jnp.abs(spread.transform)) / jnp.linalg.norm(spread.weights)
+
+
+def _lod_arcsec(ready) -> Array | float:
+    """Return one wavelength over the diameter of the mirror, in arcsec on the sky."""
+    instrument, telescope = ready.instrument, ready.telescope
+    diameter = telescope.diameter_m
+    if diameter is None:
+        diameter = instrument.optics.diameter_m
+    if diameter is None:
+        diameter = 2 * jnp.sqrt(instrument.collecting_area_m2(telescope) / jnp.pi)
+    return lambda_d_to_arcsec(1.0, instrument.rule.band.center_nm, diameter)
 
 
 def light_of(
-    leftover, exposures, prepared, starlight, starlight_e, adds
+    leftover, exposures, prepared, starlight, starlight_e, adds, *, coupled=False
 ) -> LeftoverLight:
     """Return what one group of exposures says about its leftover.
 
@@ -337,6 +416,7 @@ def light_of(
         starlight: As :class:`LeftoverLight` has it.
         starlight_e: As there.
         adds: As there.
+        coupled: Whether neighboring pixels are coupled in the law that takes it.
     """
     targets, stars = [], []
     for each in exposures:
@@ -375,7 +455,10 @@ def light_of(
         places.append(here)
         distances.append(far)
     names = tuple(each.identity for each in exposures)
-    return LeftoverLight(
+    # A place that nobody stated is the axis, also where no number is known yet.
+    mine = [each for each, star in zip(exposures, stars, strict=True) if star >= 0]
+    on_axis = all(each.pointing.offset_mas is None for each in mine)
+    light = LeftoverLight(
         leftover,
         starlight,
         starlight_e,
@@ -384,7 +467,14 @@ def light_of(
         jnp.stack(places),
         names,
         tuple(stars),
+        _lod_arcsec(prepared[0]),
+        still=on_axis and len({each.settings for each in mine}) == 1,
+        coupled=coupled,
     )
+    moved = light._from_mean(light.place_arcsec)
+    if is_concrete(moved):
+        light = replace(light, still=not np.any(moved))
+    return light
 
 
 def _offsets(ready) -> Array:
@@ -503,6 +593,14 @@ def _learn(pixels, light, data, status, key, draws, turns) -> tuple[Array, Grain
     # White noise has light at every scale, if nothing else is given.
     grain = Grain([[1.0]]) if one.grain is None else one.grain
     one = replace(one, grain=replace(grain, kernel=grain.on(frame).weights))
+    # A limit is no size. It grows with the share, so a small share would look likely.
+    limited = [each.what == "pointing" and each.width is None for each in one.follows]
+    limited = np.array(limited, bool) & (not light.still)
+    if not light.coupled:
+        free = replace(_POINTING, width=math.inf)
+        each = zip(one.follows, limited, strict=True)
+        one = replace(one, follows=tuple(free if x else f for f, x in each))
+        limited = limited & False
     # A pattern for each star. Those after them only follow a number.
     stars = 1 if one.common == 1 else max(light.stars) + 1
     best, highest = one, -math.inf
@@ -517,7 +615,7 @@ def _learn(pixels, light, data, status, key, draws, turns) -> tuple[Array, Grain
             draws,
             stars,
         )
-        if log_prob > highest:
+        if log_prob > highest or np.any(limited):
             best, highest = one, log_prob
         if np.all(np.abs(factor - 1) < _STILL):
             break

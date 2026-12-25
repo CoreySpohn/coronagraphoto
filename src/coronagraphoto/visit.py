@@ -1311,7 +1311,8 @@ def law(
         if one is not None:
             noise = prepared[places[0]].detector.on_charge(noise)
             some = [exposures[i] for i in places], [prepared[i] for i in places]
-            light = light_of(one, *some, *starlight)
+            coupled = noise.kernel is not None
+            light = light_of(one, *some, *starlight, coupled=coupled)
         lights.append(light)
         unknown = None if light is None else light.patterns()
         mine = [reads[i] for i in places]

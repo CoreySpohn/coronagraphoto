@@ -23,6 +23,7 @@ from coronagraphoto.leftover import (
     Leftover,
     LeftoverLight,
     Share,
+    _most_together,
     learn_leftover,
     light_of,
 )
@@ -34,6 +35,9 @@ pytestmark = pytest.mark.float64_only(reason="log densities of thousands of elec
 
 SHARE = Share([0.05, 0.3], [0.1, 0.02])
 NEAR = Grain(np.exp(-0.5 * np.hypot(*np.mgrid[-4:5, -4:5]) ** 2 / 1.2**2))
+WIDE = Follows("pointing", width=50.0)
+ANY = Follows("pointing", width=np.inf)
+LOD_ARCSEC = 3305e-9 / 6.5 * 648000 / np.pi  # of the toy, on the sky
 PLACES_MAS = [[0.0, 0.0], [8.0, 0.0], [0.0, 10.0], [-5.0, 4.0], [3.0, -9.0]]
 
 
@@ -59,8 +63,9 @@ def image_of(leftover, exposures, observatory=None):
 def test_the_size_and_the_table_are_those_by_hand():
     """Fails if a share, a correlation or a followed number goes to the wrong place.
 
-    Two stars share a pattern to 0.6. What follows the pointing is unknown in size, and
-    what follows a warmth is half as large as the leftover itself for each degree. The
+    Two stars share a pattern to 0.6. What follows the pointing is at most 7 times the
+    leftover for one lambda/D of the wider mirror, and what follows a warmth is half as
+    large as the leftover itself for each degree. The
     detector sits beside the axis, so the star and the planet lie elsewhere on it, and
     the pixels near the planet hold its brightest one. The mirror is wider than its
     drawing, and all distances are angles on the sky.
@@ -109,16 +114,32 @@ def test_the_size_and_the_table_are_those_by_hand():
     np.testing.assert_allclose(seen.loads[:, 2:], each, atol=1e-12)
     places = np.array(PLACES_MAS) * 1e-3
     middle = np.stack([places[star == k].mean(axis=0) for k in (0, 1)])[star]
-    free = np.eye(2)[star][:, :, None] * (places - middle)[:, None]
-    np.testing.assert_allclose(seen.free, free.reshape(5, 4), atol=1e-12)
+    x, y = (places - middle).T
+    square = np.stack((x * x, x * y, y * y), axis=1)
+    of_star = np.stack([square[star == k].mean(axis=0) for k in (0, 1)])[star]
+    number = np.column_stack((x, y, square - of_star))
+    each = np.eye(2)[star][:, :, None] * number[:, None]
+    weights = np.asarray(NEAR.kernel)
+    most = weights.sum() / np.linalg.norm(weights)
+    limit = 7 / (LOD_ARCSEC / wider)
+    table = most * each * [limit, limit, limit**2, limit**2, limit**2]
+    np.testing.assert_allclose(seen.ungrained, table.reshape(5, 10), atol=1e-12)
+    assert seen.free is None
+    free = image_of(Leftover(names, SHARE, common=0.6, follows=ANY), exposures).free
+    np.testing.assert_allclose(free, each.reshape(5, 10), atol=1e-15)
+    sized = Leftover(names[:1] + names[1:2] + names[4:], follows=WIDE, floor=1.0)
+    three = image_of(sized, [exposures[i] for i in (0, 1, 4)])
+    power = np.array([50.0, 50, 2500, 2500, 2500])
+    np.testing.assert_allclose(three.loads[:, 1:], power * number[star == 0])
 
     # Exposures at one place have a rounded mean, which is no change of the pointing.
     three = [visit(f"e{i}", 2e3 * i, 70) for i in range(3)]
     for right in (3.0, -13.7, -15.4, 11.3):
         place = replace(three[0].pointing, offset_mas=jnp.array([right, 0.0]))
         at = [replace(e, pointing=place) for e in three]
-        still = Leftover(names[:3], 0.1, follows="pointing")
-        assert not np.any(image_of(still, at).free)
+        for follows in ("pointing", ANY):
+            still = Leftover(names[:3], 0.1, follows=follows)
+            assert image_of(still, at).is_one
 
     def whole(mas):
         place = replace(three[0].pointing, offset_mas=mas)
@@ -127,6 +148,176 @@ def test_the_size_and_the_table_are_those_by_hand():
 
     # A distance of zero, from a star on the middle of a pixel, has a slope too.
     assert np.all(np.isfinite(jax.grad(whole)(jnp.zeros(2))))
+
+
+def grained(grain, size):
+    """Return a pattern on a square frame for each of its unknowns, as columns."""
+    if grain is None:
+        return np.eye(size * size)
+    white = jnp.eye(size * size).reshape(-1, size, size)
+    return np.asarray(grain.on((size, size)).spread(white)).reshape(size**2, -1).T
+
+
+def written_out(joint, tables):
+    """Return the covariance of all pixels of a law, for patterns by hand.
+
+    ``tables`` has pairs of the exposures by patterns, and the grain that they have.
+    """
+    pixels = joint.pixels
+    count, n, _ = pixels.mean.shape
+    lines = np.zeros((*pixels.mean.shape, len(pixels.belief.names)))
+    for e, reads in enumerate(pixels.reads):
+        for k, name in enumerate(reads):
+            lines[e, ..., name] += pixels.response[e, ..., k]
+    root = lines.reshape(count * n * n, -1) @ np.asarray(pixels.belief.root)
+    size = np.asarray(pixels.image.size)
+    wide, margin = size.shape[1], (size.shape[1] - n) // 2
+    size, spread = size.reshape(count, -1), np.eye(n * n)
+    if pixels.noise.kernel is not None:
+        y, x = np.divmod(np.arange(wide * wide), wide)
+        rows, columns = np.divmod(np.arange(n * n), n)
+        a, b = rows[:, None] + margin - y + 1, columns[:, None] + margin - x + 1
+        near = (abs(a - 1) < 2) & (abs(b - 1) < 2)
+        spread = np.where(near, np.asarray(pixels.noise.kernel)[a * near, b * near], 0)
+    dense = np.diag(np.ravel(pixels.noise.after)) + root @ root.T
+    for e in range(count):
+        at = slice(e * n * n, (e + 1) * n * n)
+        before = np.ravel(pixels.noise.before[e])
+        dense[at, at] += (spread * before) @ spread.T
+    for table, grain in tables:
+        one = grained(grain, wide)
+        for load in np.asarray(table).T:
+            each = zip(size, load, strict=True)
+            light = np.vstack([spread @ (at * s[:, None] * one) for s, at in each])
+            dense += light @ light.T
+    return dense
+
+
+def by_hand(exposures):
+    """Return the steps of the pointing and their products, from their means."""
+    x, y = np.array([e.pointing.offset_mas for e in exposures]).T * 1e-3
+    x, y = x - x.mean(), y - y.mean()
+    products = np.stack((x * x, x * y, y * y), axis=1)
+    return np.column_stack((x, y, products - products.mean(axis=0)))
+
+
+def is_the_dense_law(joint, dense, kept=None):
+    """Compare the score of a drawn record, and a solve, with a matrix written out."""
+    pixels = joint.pixels
+    kept = np.eye(len(dense)) if kept is None else kept
+    inner = kept @ dense @ kept.T
+    data = joint.sample(jax.random.key(0))[0]
+    miss = np.ravel(jnp.stack([f.data for f in data]) - pixels.center)
+    planet = np.random.default_rng(0).normal(size=(len(dense), 1))
+    wanted = kept.T @ np.linalg.solve(inner, kept @ np.column_stack((miss, planet)))
+    log_prob = -0.5 * miss @ wanted[:, 0]
+    log_prob -= 0.5 * np.linalg.slogdet(2 * np.pi * inner)[1]
+    scored = pixels.given(*joint.ordered(data))
+    tol = 1e-9 if pixels.noise.kernel is None else 1e-5
+    np.testing.assert_allclose(scored.log_prob, log_prob, rtol=tol)
+    found = scored.solve(jnp.asarray(planet).reshape(*pixels.mean.shape, 1))
+    scale = np.abs(wanted[:, 1]).max()
+    np.testing.assert_allclose(np.ravel(found), wanted[:, 1], 0, 10 * tol * scale)
+
+
+@pytest.mark.medium(reason="laws of two, three and five exposures")
+@pytest.mark.parametrize("count", [2, 3, 5])
+def test_a_dither_of_any_size_leaves_one_sum_of_the_exposures(count):
+    """The law is then that of the one image that no pattern can change.
+
+    The pointing has five patterns, as many as the exposures or more, so they make any
+    difference between them. The dense law here is that of the sum over the exposures
+    of each pixel, each by one over the size of its leftover. Fails if a pattern that
+    others make already is counted, or the products of the steps are left out for five.
+    """
+    exposures, observatory = dithered()[:count], telescope(n=5)
+    names = [e.identity for e in exposures]
+    image = Leftover(names, SHARE, 1e-9, NEAR, follows=ANY)
+    joint = law(SKY, observatory, exposures, image=image)
+    dense = written_out(joint, [(np.ones((count, 1)), NEAR)])
+    size = np.asarray(joint.pixels.image.size).reshape(count, -1)
+    kept = (1 / size) / np.linalg.norm(1 / size, axis=0)
+    kept = np.concatenate([np.diag(each) for each in kept], axis=1)
+    is_the_dense_law(joint, dense, kept)
+
+
+@pytest.mark.medium(reason="laws of three exposures, with and without coupled pixels")
+@pytest.mark.parametrize("pixels", ["alone", "without a grain", "coupled"])
+def test_a_dither_that_nobody_spoke_of_has_a_limit(pixels):
+    """The law of a leftover that says nothing of the pointing is that written out.
+
+    Light changes by up to 7 times itself for a step of one lambda/D, and by 49 times
+    for its square. With a grain each pixel changes for itself, by the most that near
+    ones can add up to. Coupled pixels are in one matrix with the grain anyway, and
+    take the change with it. Fails if a dither is followed only on request, if a limit
+    goes to the wrong product, or if coupled pixels refuse it.
+    """
+    exposures = dithered()[:3]
+    names = [e.identity for e in exposures]
+    grain = None if pixels == "without a grain" else NEAR
+    observatory = telescope(n=5, coupled=pixels == "coupled")
+    image = Leftover(names, SHARE, 1e-9, grain)
+    joint = law(SKY, observatory, exposures, image=image)
+    limit = 7 / LOD_ARCSEC
+    changes = by_hand(exposures) * [limit, limit, limit**2, limit**2, limit**2]
+    if pixels == "alone":
+        weights = np.asarray(NEAR.kernel)
+        changes, grain = changes * weights.sum() / np.linalg.norm(weights), None
+    # Whoever asks how well frames fit has to know what is a limit and no light.
+    assert (joint.pixels.image.ungrained is None) == (pixels == "coupled")
+    tables = [(np.ones((3, 1)), image.grain), (changes, grain)]
+    is_the_dense_law(joint, written_out(joint, tables))
+
+
+@pytest.mark.medium(reason="laws of two exposures, and two that are compiled")
+def test_a_step_of_next_to_nothing_takes_nothing_from_a_planet():
+    """Two rolls 1e-3 mas apart know a planet as well as two at one place.
+
+    A step of 1 mas costs some of it, and any size of the change nearly all. Fails if
+    the default has no limit, or none that goes with the step. A roll about the star is
+    no step, and in a compiled law, where no place is known, it changes no number.
+    """
+    rolled = [visit(f"e{i}", 6e6 * i, 40.0 * i, seconds=3e6) for i in range(2)]
+    names, observatory = [e.identity for e in rolled], telescope(n=13)
+
+    def moved(mas):
+        steps = [jnp.array([mas * i, 0.0]) for i in range(2)]
+        at = [
+            replace(e, pointing=replace(e.pointing, offset_mas=step))
+            for e, step in zip(rolled, steps, strict=True)
+        ]
+        return tuple(at)
+
+    def error(exposures, follows="pointing"):
+        image = Leftover(names, SHARE, 0, NEAR, follows=follows)
+        joint = law(SKY, observatory, exposures, image=image)
+        planet = [
+            collect(prepare(SKY, observatory, e)).charge.data[1] for e in exposures
+        ]
+        planet = jnp.stack(planet)[..., None]
+        back = joint.pixels.given(joint.pixels.center, 0).solve(planet)
+        return jnp.sum(back * planet) ** -0.5
+
+    none, tiny, some = (error(moved(mas)) for mas in (0.0, 1e-3, 1.0))
+    np.testing.assert_allclose(error(rolled), none, rtol=1e-9)
+    np.testing.assert_allclose(tiny, none, rtol=0.01)
+    assert 2 * none < some < 0.5 * error(moved(1.0), ANY)
+    assert error(moved(1e-3), ANY) > 10 * none
+    np.testing.assert_allclose(eqx.filter_jit(error)(moved(0.0)), none, rtol=1e-9)
+    assert error(moved(1.0), ()) < 1.1 * none
+
+
+@pytest.mark.parametrize("dark_ring", [0.0, 0.12])
+def test_light_without_the_grain_can_hold_all_that_has_it(dark_ring):
+    """No sum over pixels varies more under a grain than in the limit without it.
+
+    Fails if the limit is that of one pixel, which is a quarter of it here.
+    """
+    square = np.sum(np.mgrid[-5:6, -5:6] ** 2, axis=0)
+    grain = Grain(np.exp(-0.5 * square / 1.5**2) * (1 - dark_ring * square))
+    one = grained(grain, 17)
+    most = np.linalg.eigvalsh(one @ one.T)[-1] ** 0.5
+    assert 0.9 < most / _most_together(grain, (17, 17)) <= 1
 
 
 @pytest.mark.medium(reason="laws of one and of two exposures")
@@ -227,17 +418,20 @@ def test_learning_finds_the_light_that_was_drawn():
     and has to end about as high as the truth. The stamp of the star shows some 10
     independent values of the light, so the shares and the correlations are known to a
     quarter. A share at 3 arcsec has no pixel, so it stays, and ends nothing. A planet
-    that is far brighter than the star is left out by its place. Fails if a share or a
-    scale stays where it started, if pixels that are not known or are left out count, or
-    if the learned numbers may judge a planet whose light is in them.
+    that is far brighter than the star is left out by its place. Light changes with the
+    pointing as real optics have it, a third of what a law allows for. Fails if a share
+    or a scale stays where it started, as it does if that limit counts as a size, if
+    pixels that are not known or are left out count, or if the learned numbers may judge
+    a planet whose light is in them.
     """
     exposures = dithered(seconds=3e5)  # so that the light is above the noise all over
     observatory = telescope(n=33)
     names = [e.identity for e in exposures]
     fine = Grain(np.exp(-0.5 * np.hypot(*np.mgrid[-4:5, -4:5]) ** 2 / 0.8**2))
-    truth = Leftover(names, Share([0.1, 0.5], [0.1, 0.4]), 0, fine, None, "pointing")
+    moves = Follows("pointing", width=2.4 / LOD_ARCSEC)
+    truth = Leftover(names, Share([0.1, 0.5], [0.1, 0.4]), 0, fine, None, moves)
     share = Share([0.1, 0.5, 1.5, 3.0], [0.05, 0.05, 0.05, 0.07])
-    start = replace(truth, share=share, grain=None)
+    start = Leftover(names, share)
 
     def of(leftover):
         return law(SKY, observatory, exposures, image=leftover)
@@ -257,7 +451,9 @@ def test_learning_finds_the_light_that_was_drawn():
         for one in (told.grain, fine)
     )
 
-    better, right = (one.given(frames)[0].log_prob for one in (of(told), real))
+    better, right = (
+        of(replace(one, follows=ANY)).given(frames)[0].log_prob for one in (told, truth)
+    )
     assert better > right - 25
     assert np.all((ratio > 0.5) & (ratio < 2)) and told.share.values[3] == 0.07
     np.testing.assert_allclose(found, wanted, atol=0.25)
