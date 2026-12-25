@@ -69,6 +69,7 @@ BACKGROUND = (*COMPONENTS, "dark")
 _MOST_MOVED = 0.5  # tol: physical, path in radii that loses 1 percent of the light
 _DIAMETER_ROOM = 0.05  # tol: physical, two ways to measure the diameter of one pupil
 _LEAST_STARLIGHT = 1.0  # tol: physical, counts under the aperture in one exposure
+_PARTS = 256  # tol: algorithm, parts of a large array whose sums stand for it
 _SAME = 1e-6  # tol: algorithm, roundoff between two computations of one value
 
 
@@ -276,7 +277,7 @@ class Background(eqx.Module):
         round_dust: Whether the dust is known to look the same at every roll.
         roll_error_deg: ``Telescope.roll_error_deg``, which ``pointing`` holds.
         made_of: Optics, wavefront, pixels and pose of the image, which a table of
-            the planet's light has to share.
+            the planet's light has to share. Sums stand for the large arrays in them.
         magnification: The telescope's diameter over the one that the optics are drawn
             for, or None.
     """
@@ -623,10 +624,30 @@ def _floor_status(subtraction, starlight) -> Array:
     return jnp.where(none, FLOOR_LEFT_OUT, 0).astype(jnp.int32)
 
 
+def _sum_parts(x):
+    """Return a small array as it is, and for a large one the sums of its parts.
+
+    They serve to tell two optics apart, so that the background of each star of a survey
+    does not keep all images of a delivery. The weights of the sums tell an array from
+    its mirror image. Values of both signs are added apart: nothing cancels, and two
+    arrays that agree to some share have sums that do.
+    """
+    if not eqx.is_array(x) or x.size <= 16 * _PARTS:
+        return x
+    if jnp.iscomplexobj(x):
+        x = jnp.stack((x.real, x.imag))
+    # Steps of the golden ratio spread the weights evenly over 1 to 2.
+    turn = jnp.arange(x.size, dtype=jnp.uint32) * jnp.uint32(2654435769)
+    x = x.ravel() * (1 + turn / 2.0**32)
+    parts = jnp.pad(x, (0, -x.size % _PARTS)).reshape(_PARTS, -1)
+    return jnp.stack([jnp.sum(jnp.maximum(s * parts, 0), axis=1) for s in (1, -1)])
+
+
 def _made_of(ready, wavefront) -> tuple:
     """Return all that the light of a source at a place depends on.
 
-    A wavefront stands as its mean and its covariance: a scatter has many roots.
+    A wavefront stands as its mean and its covariance: a scatter has many roots. Large
+    arrays stand as :func:`_sum_parts`.
     """
     detector, instrument = ready.detector, ready.instrument
     added = instrument.optics.point_wavefront(_wavefront(ready, wavefront))
@@ -639,7 +660,8 @@ def _made_of(ready, wavefront) -> tuple:
     grid = detector.charge_grid
     center = tuple(n // 2 for n in grid.shape)
     pixels = grid, detector.charge_weights(jnp.ones((1, 1)), center)
-    return instrument.optics, added, pixels, instrument.pose
+    made_of = instrument.optics, added, pixels, instrument.pose
+    return jax.tree.map(_sum_parts, made_of)
 
 
 def _differs(one, other):

@@ -1165,6 +1165,36 @@ def test_a_table_and_its_observatory_say_the_same(differs):
         around.counts(table, to_sky(3.0 * LOD, 0.0), PERFECT)
 
 
+class HeldMask(Spot):
+    """The spot, with a large array that a delivered table or a live mask has."""
+
+    mask: jax.Array | None = None
+
+
+def test_a_background_tells_optics_apart_without_their_arrays():
+    """Fails if a background carries the arrays of its optics, or takes others for them.
+
+    Of a mask of 262 kB it keeps 4 kB. The mirror image of the mask, whose rows are the
+    parts that are summed, its conjugate, its negative and one of 16,384 samples that is
+    a tenth larger make other optics. The rounding of every sample does not.
+    """
+    mask = jax.random.normal(jax.random.key(0), (128, 128), complex)
+
+    def ready(mask):
+        return ready_for(camera(HeldMask(mask=mask)))
+
+    table = reduce_to_apertures(ready(mask), CIRCLE, lattice())
+    around = collect_background(ready(mask * (1 + 4 * np.finfo(float).eps)))
+    made_of = eqx.filter(around.made_of, eqx.is_array)
+    assert sum(x.nbytes for x in jax.tree.leaves(made_of)) < mask.nbytes / 50
+    here = to_sky(2.0 * LOD, 1.0 * LOD)
+    assert not is_unknown(around.counts(table, here, PERFECT).status)
+    changed = mask.at[77, 3].multiply(1.1)
+    for other in (mask[:, ::-1], mask[::-1], mask.conj(), -mask, changed):
+        with pytest.raises(ValueError, match="table was made with"):
+            collect_background(ready(other)).counts(table, here, PERFECT)
+
+
 @pytest.mark.parametrize("moved_by", ["drift", "slew"])
 def test_the_predicted_wavefront_reaches_the_counts(moved_by):
     """Fails if a drift or a slew moves a drawn frame and not its mean or its time."""
