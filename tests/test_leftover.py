@@ -287,10 +287,14 @@ def test_a_limit_is_not_expected_in_a_good_visit():
     """Fails if a good visit with a dither is expected to hold light up to the limit.
 
     The frames hold no light that follows the pointing. Their misfit scatters by one
-    about zero, so the mean over 40 is within 0.5. Where the limit counts it is far
-    below, and no fault can be told.
+    about zero, so the mean over 40 is within 0.5. Where the limit counts it is about
+    -5 for these steps of 0.3 lambda/D, and a fault has to be that much larger to be
+    told.
     """
-    exposures, observatory = dithered()[:3], telescope(n=9)
+    observatory, exposures = telescope(n=9), []
+    for one in dithered()[:3]:
+        far = replace(one.pointing, offset_mas=3 * one.pointing.offset_mas)
+        exposures.append(replace(one, pointing=far))
     names = [e.identity for e in exposures]
     told, still = (Leftover(names, SHARE, follows=x) for x in (None, ()))
     joint, plain = (law(SKY, observatory, exposures, image=x) for x in (told, still))
