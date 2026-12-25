@@ -720,9 +720,8 @@ class Observatory(eqx.Module):
                 )
             if instrument.camera is not None and is_concrete(instrument.camera):
                 # A window may cut spectra. It is the array that has to hold them.
-                array = self.detectors[instrument.detector].hardware.grid
                 with jax.ensure_compile_time_eval():
-                    instrument.camera.check_detector(array)
+                    instrument.camera.check_detector(detector.array_grid)
         _require_sizes(self.telescope, self.instruments)
         for name, instrument in self.instruments.items():
             _require_area(name, self.telescope, instrument)
