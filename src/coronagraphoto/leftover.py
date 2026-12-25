@@ -105,7 +105,7 @@ class Follows(eqx.Module):
     """Leftover light that grows with a known number of each exposure.
 
     It is one pattern times that number, for each star. The mean of the number over the
-    exposures of the star is taken out, since what does not change is in the leftover
+    time on the star is taken out, since what does not change is in the leftover
     already.
 
     **Leave out an exposure that is thrown away.** One of which every pixel is rejected
@@ -289,6 +289,7 @@ class LeftoverLight(eqx.Module):
         adds: What an electron adds to the record, ``(E, 1, 1)`` or for each pixel.
         distance_arcsec: Distance of each pixel from the star, on the sky.
         place_arcsec: Where the star is on the detector ``(E, 2)``, on the sky.
+        live_time_s: Time in which each exposure collects light, ``(E,)``.
         stars: For each exposure the number of its star, or -1 for one that the leftover
             does not name.
         lod_arcsec: The wavelength over the diameter of the mirror, on the sky.
@@ -302,6 +303,7 @@ class LeftoverLight(eqx.Module):
     adds: Array
     distance_arcsec: Array
     place_arcsec: Array
+    live_time_s: Array
     names: tuple[str, ...] = eqx.field(static=True)
     stars: tuple[int, ...] = eqx.field(static=True)
     lod_arcsec: Array = eqx.field(default=1.0, converter=as_float_leaf)
@@ -377,10 +379,14 @@ class LeftoverLight(eqx.Module):
         return self._from_mean(number), np.ones(some.size)
 
     def _from_mean(self, number: Array) -> Array:
-        """Return numbers ``(E, k)`` from their mean over the exposures of each star."""
+        """Return numbers ``(E, k)`` from their mean over the time on each star.
+
+        So an exposure says the same as its parts.
+        """
         stars = jnp.array(self.stars)
-        of_star = 1.0 * (stars[:, None] == jnp.arange(max(self.stars) + 1))
-        mean = (of_star.T @ number / jnp.sum(of_star, axis=0)[:, None])[stars]
+        of_star = stars[:, None] == jnp.arange(max(self.stars) + 1)
+        time_s = self.live_time_s[:, None] * of_star
+        mean = (time_s.T @ number / jnp.sum(time_s, axis=0)[:, None])[stars]
         # Equal numbers have a rounded mean. A pattern of no known size would take the
         # rest for a change, and with it all that the exposures share.
         size = jnp.maximum(jnp.abs(number), jnp.abs(mean))
@@ -494,6 +500,7 @@ def light_of(
         adds,
         jnp.stack(distances),
         jnp.stack(places),
+        jnp.stack([one.plan.live_time_s for one in prepared]),
         names,
         tuple(stars),
         _lod_arcsec(prepared[0]),
