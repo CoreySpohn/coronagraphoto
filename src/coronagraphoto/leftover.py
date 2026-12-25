@@ -21,6 +21,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.leaves import as_float_leaf, is_concrete, optional, refuse_if
+from hwoutils.numerics import roundoff
 from hwoutils.status import PIXEL_UNKNOWN, is_unknown
 from hwoutils.transforms import correlate_separable
 from jax import Array
@@ -287,7 +288,11 @@ class LeftoverLight(eqx.Module):
         for each in one.follows:
             number = self._numbers(each.what)
             mean = of_star.T @ number / jnp.sum(of_star, axis=0)[:, None]
-            number = number - mean[stars]
+            away = number - mean[stars]
+            # Equal numbers have a rounded mean. A pattern of no known size would take
+            # the rest for a change, and with it all that the exposures share.
+            rounded = roundoff(jnp.max(jnp.abs(number), axis=0), n_ops=2 * len(stars))
+            number = jnp.where(jnp.abs(away) > rounded, away, 0.0)
             columns = of_star[:, :, None] * number[:, None, :]
             columns = columns.reshape(len(stars), -1)
             if math.isinf(each.width):

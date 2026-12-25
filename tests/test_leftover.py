@@ -99,6 +99,14 @@ def test_the_size_and_the_table_are_those_by_hand():
     free = np.eye(2)[star][:, :, None] * (places - middle)[:, None]
     np.testing.assert_allclose(seen.free, free.reshape(5, 4), atol=1e-12)
 
+    # Exposures at one place have a rounded mean, which is no change of the pointing.
+    three = [visit(f"e{i}", 2e3 * i, 70) for i in range(3)]
+    for right in (3.0, -13.7, -15.4, 11.3):
+        place = replace(three[0].pointing, offset_mas=jnp.array([right, 0.0]))
+        at = [replace(e, pointing=place) for e in three]
+        still = Leftover(names[:3], 0.1, follows="pointing")
+        assert not np.any(image_of(still, at).free)
+
 
 def made(share=0.1, count=4, n=24):
     """Return a law of bright exposures with a leftover, and planets to ask it about.
