@@ -87,13 +87,7 @@ def simulate(
                 drift, path, slewed_nm, clock_s, window_s, windows
             )
             items[i] = (replace(one, slew_kick_nm=None, noise=None), wavefronts_nm)
-    collected, row = _on_each_detector(
-        _collect_in_windows, items, detectors, drift.names, time_bins
-    )
-    seen = [
-        [each[k] for each in collected[name]]
-        for name, k in zip(detectors, row, strict=True)
-    ]
+    seen = _seen_by_each(_collect_in_windows, items, detectors, drift.names, time_bins)
     # Noise is keyed by what it belongs to, never by a place in a list.
     for one in leftovers:
         at = [i for i, each in enumerate(exposures) if each.identity in one.exposures]
@@ -103,11 +97,25 @@ def simulate(
         drawn = light_of(one, *some, *light).patterns().sample(mine)
         for i, more in zip(at, drawn, strict=True):
             seen[i][0] = seen[i][0] + more
+    return _read_each(read_key, exposures, prepared, seen)
 
+
+def _seen_by_each(collect, items, detectors, *args) -> list[list[Array]]:
+    """Return what a function collects in each exposure, run detector by detector."""
+    collected, row = _on_each_detector(collect, items, detectors, *args)
+    return [
+        [each[k] for each in collected[name]]
+        for name, k in zip(detectors, row, strict=True)
+    ]
+
+
+def _read_each(key, exposures, prepared, seen) -> tuple[Frame, ...]:
+    """Read the charge of each exposure once, with noise keyed by its identity."""
     frames = []
-    for i, (exposure, one) in enumerate(zip(exposures, prepared, strict=True)):
-        charge, words = seen[i][:2]
-        mine = _named_key(read_key, exposure.identity)
+    for exposure, one, (charge, words, *_) in zip(
+        exposures, prepared, seen, strict=True
+    ):
+        mine = _named_key(key, exposure.identity)
         frames.append(_draw(exposure.identity, one, charge, words, mine))
     return tuple(frames)
 

@@ -24,7 +24,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from chargedup.integration import AbstractDetector
-from hwoutils.leaves import as_float_leaf, is_concrete, optional, require_range
+from hwoutils.leaves import (
+    as_float_leaf,
+    is_concrete,
+    optional,
+    refuse_if,
+    require_range,
+)
 from hwoutils.status import (
     BLUR_LEFT_OUT,
     FLOOR_LEFT_OUT,
@@ -45,7 +51,7 @@ from optixstuff.light import BandRule, Pose, Wavefront
 from skyscapes.disk import AYOExozodi
 from skyscapes.light import background, sources
 
-from coronagraphoto.exposure import PreparedExposure, _refuse_if
+from coronagraphoto.exposure import PreparedExposure
 from coronagraphoto.observation import COMPONENTS, _wavefront, collect
 
 __all__ = [
@@ -393,7 +399,7 @@ class Background(eqx.Module):
         size = 1.0 if self.magnification is None else self.magnification
         offset_arcsec = as_float_leaf(offset_arcsec)
         if table.made_of is not None:
-            offset_arcsec = _refuse_if(
+            offset_arcsec = refuse_if(
                 _differs(table.made_of, self.made_of),
                 offset_arcsec,
                 "the table was made with other optics, pixels, pose, drift, history or "

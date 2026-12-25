@@ -42,7 +42,7 @@ from priorities import Factor, Gaussian, product_correlation
 from skyscapes.light import sources
 from skyscapes.scene import Scene
 
-from coronagraphoto.exposure import Exposure, Frame, prepare_all
+from coronagraphoto.exposure import Exposure, Frame, _in_order, prepare_all
 from coronagraphoto.observation import positive_light
 from coronagraphoto.observatory import Observatory
 from coronagraphoto.visit import (
@@ -146,14 +146,7 @@ class NearLaw(eqx.Module):
         Returns:
             The updated belief, and the log density of the records.
         """
-        frames = tuple(frames)
-        by_name = {frame.exposure: frame for frame in frames}
-        if len(by_name) < len(frames) or set(by_name) != set(self.exposures):
-            raise ValueError(
-                f"this law needs one frame of each of {list(self.exposures)}, and got "
-                f"{[frame.exposure for frame in frames]}"
-            )
-        ordered = [by_name[name] for name in self.exposures]
+        ordered = _in_order(frames, self.exposures)
         return self.score(
             self.cut([frame.data for frame in ordered]),
             self.cut([frame.status for frame in ordered]),
