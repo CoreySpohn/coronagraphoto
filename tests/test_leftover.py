@@ -11,6 +11,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.status import MISFIT_LEFT_OUT, REJECTED
 from optixstuff import Pointing
 from optixstuff.light import Pose
 from priorities import Gaussian, Grain, GridNoise, Patterns, SetLaw
@@ -269,6 +270,42 @@ def test_a_dither_that_nobody_spoke_of_has_a_limit(pixels):
     is_the_dense_law(joint, written_out(joint, tables))
 
 
+@pytest.mark.medium(reason="two simulated visits of two exposures")
+def test_a_simulated_dither_does_not_hold_the_limit():
+    """Fails if frames get the most light that could follow the pointing."""
+    exposures, observatory = dithered()[:2], telescope(n=9)
+    names = [e.identity for e in exposures]
+    told, still = (Leftover(names, SHARE, follows=x) for x in (None, ()))
+    key = jax.random.key(1)
+    drawn = [simulate(SKY, observatory, exposures, key, image=x) for x in (told, still)]
+    for one, other in zip(*drawn, strict=True):
+        np.testing.assert_array_equal(one.data, other.data)
+
+
+@pytest.mark.medium(reason="two laws of three exposures, and scores of 40 draws")
+def test_a_limit_is_not_expected_in_a_good_visit():
+    """Fails if a good visit with a dither is expected to hold light up to the limit.
+
+    The frames hold no light that follows the pointing. Their misfit scatters by one
+    about zero, so the mean over 40 is within 0.5. Where the limit counts it is about
+    -5 for these steps of 0.3 lambda/D, and a fault has to be that much larger to be
+    told.
+    """
+    observatory, exposures = telescope(n=9), []
+    for one in dithered()[:3]:
+        far = replace(one.pointing, offset_mas=3 * one.pointing.offset_mas)
+        exposures.append(replace(one, pointing=far))
+    names = [e.identity for e in exposures]
+    told, still = (Leftover(names, SHARE, follows=x) for x in (None, ()))
+    joint, plain = (law(SKY, observatory, exposures, image=x) for x in (told, still))
+
+    def misfit(key):
+        return joint.given(plain.sample(key)[0])[0].misfit
+
+    seen = jax.lax.map(misfit, jax.random.split(jax.random.key(0), 40))
+    assert abs(float(seen.mean())) < 0.5 and 0.6 < float(seen.std()) < 1.5
+
+
 @pytest.mark.medium(reason="laws of two exposures, and two that are compiled")
 def test_a_step_of_next_to_nothing_takes_nothing_from_a_planet():
     """Two rolls 1e-3 mas apart know a planet as well as two at one place.
@@ -336,18 +373,48 @@ def test_a_reference_that_shows_part_of_the_pattern_is_no_second_view():
     np.testing.assert_allclose(turned(None, (exposures[0], rolled)), 1.0)
 
 
+@pytest.mark.medium(reason="a law of two exposures")
+def test_a_roll_without_data_is_no_second_view():
+    """Fails if an exposure that was thrown away takes the mark off one roll."""
+    exposures = dithered()[:2]
+    exposures = exposures[0], replace(exposures[1], pointing=Pointing(130.0))
+    joint = law(SKY, telescope(n=5), exposures, image=Leftover(["e0", "e1"], SHARE))
+    frames, _ = joint.sample(jax.random.key(0))
+    assert not joint.given(frames)[0].one_view
+    lost = replace(frames[1], status=jnp.full((5, 5), REJECTED))
+    score = joint.given((frames[0], lost))[0]
+    assert score.one_view and score.status & MISFIT_LEFT_OUT
+
+
+def followed(numbers, live_time_s, stars, width):
+    """Return the loads on what follows a number of each exposure, pixels aside."""
+    values = {f"e{i}": number for i, number in enumerate(numbers)}
+    follows = Follows(values, width=width)
+    image = Leftover(tuple(values), SHARE, common=0.0, follows=follows)
+    u = jnp.ones((len(numbers), 1, 1))
+    where, time_s = jnp.ones((len(numbers), 2)), jnp.array(live_time_s)
+    light = LeftoverLight(
+        image, u, u.ravel(), u, u, where, time_s, tuple(values), stars
+    )
+    return light.patterns().loads[:, -1]
+
+
 def test_roundoff_is_local_to_the_star():
     """Fails if one large value erases the other star's measured variation."""
-    values = {"a": 1e6, "b": 1e-11, "c": 0.0}
-    follows = Follows(values, width=1e12)
-    image = Leftover(tuple(values), SHARE, common=0.0, follows=follows)
-    u = jnp.ones((3, 1, 1))
-    light = LeftoverLight(
-        image, u, u.ravel(), u, u, jnp.ones((3, 2)), tuple(values), (0, 1, 1)
-    )
-    np.testing.assert_allclose(
-        light.patterns().loads[:, -1], [0.0, 5.0, -5.0], rtol=1e-13
-    )
+    loads = followed([1e6, 1e-11, 0.0], [9.0, 2.0, 2.0], (0, 1, 1), 1e12)
+    np.testing.assert_allclose(loads, [0.0, 5.0, -5.0], rtol=1e-13)
+
+
+def test_an_exposure_follows_a_number_as_its_parts_do():
+    """Fails if one long exposure and the short ones that make it up differ.
+
+    With a plain mean over the exposures the error of a planet beside a dither of 0.3
+    lambda/D was 2.7 times larger if one of two exposures was written as eight.
+    """
+    whole = followed([1.0, 3.0], [30.0, 10.0], (0, 0), 1.0)
+    parts = followed([1.0, 1.0, 1.0, 3.0], [5.0, 15.0, 10.0, 10.0], (0,) * 4, 1.0)
+    np.testing.assert_allclose(whole, [-0.5, 1.5], rtol=1e-13)
+    np.testing.assert_allclose(parts, [-0.5, -0.5, -0.5, 1.5], rtol=1e-13)
 
 
 def made(share=0.1, count=4, n=24):

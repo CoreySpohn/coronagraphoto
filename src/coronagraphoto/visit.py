@@ -97,7 +97,7 @@ from coronagraphoto.exposure import (
     prepare,
     prepare_all,
 )
-from coronagraphoto.leftover import Leftover, LeftoverLight, light_of
+from coronagraphoto.leftover import Leftover, LeftoverLight, light_of, limit_moments
 from coronagraphoto.observation import COMPONENTS, collect, detector_places, read
 from coronagraphoto.observatory import Observatory
 
@@ -115,7 +115,7 @@ __all__ = [
 MISFIT_LIMIT = 5.0  # tol: statistical, standard deviations
 """``FrameScore.misfit`` above which the quoted errors do not hold.
 
-By noise alone that comes about once in a million visits. What passes below it is not
+By noise alone that comes once in 3.5 million visits. What passes below it is not
 small. A source that the law lacks reads 5 where its own S/N is 15 for 1,000 pixels, 27
 for 10,000 and 47 for 100,000, and a map for one more source shows it at an S/N of 5.
 """
@@ -309,7 +309,8 @@ class FrameScore(eqx.Module):
             with all its unknowns.
         chi_square_mean: What it is expected to be. It counts the photon noise of the
             light that was found and not of the light that was expected, so a visit that
-            is brighter because of its drift is no misfit.
+            is brighter because of its drift is no misfit. It counts no light for the
+            limit on what follows the pointing, but where neighbors are coupled.
         chi_square_variance: Its variance, the skew of photon counts included.
         shift: How far each value that goes on from these exposures would move if the
             light was expanded where the drift was found, in its quoted errors: the
@@ -320,9 +321,10 @@ class FrameScore(eqx.Module):
         left_out: What the line leaves out: the mean record at the drift that was found,
             averaged over what is not known of it, less the line there. Zero where there
             is no data. As ``FrameLaw.pixels`` takes data.
-        one_view: Whether one roll alone sees leftover light without a grain. That an
-            unknown error has only a few shapes spoils an error as much, with any rolls,
-            and nothing here sees it: see :class:`~coronagraphoto.leftover.Leftover`.
+        one_view: Whether one roll alone sees leftover light without a grain, and an
+            exposure without a good pixel sees nothing. An unknown error of only a few
+            shapes spoils an error as much, with any rolls, and nothing here sees it:
+            see :class:`~coronagraphoto.leftover.Leftover`.
         squares: Whether the law held the squares of the drift.
     """
 
@@ -423,11 +425,11 @@ class FrameLaw(eqx.Module):
         before: The state that came in.
         after: The state at the end if nothing is learned from the records: the clock
             and the slews have gone on.
-        turned: How far a place on the detector moves between two exposures of one
-            leftover, over its distance from the star. It is that of the two farthest
-            rolls of one star, and the least of all. Infinite without a leftover, where
-            it has a grain, and where a reference star shows the whole pattern
-            (``common=1``) without the target.
+        apart: How far a place on the detector moves between two exposures, over its
+            distance from the star, shape ``(leftovers, E, E)``. Infinite between two
+            stars that show the whole pattern (``common=1``), zero between others, and
+            minus infinity for an exposure that a leftover does not have. A leftover
+            with a grain is not here.
         leftover: For each group what its leftover is made of, or None.
         camera: What draws the exposures again at another drift.
     """
@@ -439,7 +441,7 @@ class FrameLaw(eqx.Module):
     names: tuple[str, ...] = eqx.field(static=True)
     before: State
     after: State
-    turned: Array = eqx.field(converter=as_float_leaf)
+    apart: Array = eqx.field(converter=as_float_leaf)
     leftover: tuple[LeftoverLight | None, ...]
     camera: "_Camera"
 
@@ -447,6 +449,23 @@ class FrameLaw(eqx.Module):
         """Return the state at the end for a belief about the unknowns of ``pixels``."""
         belief = belief.select(self.after.belief.names)
         return replace(self.after, belief=belief, learned=jnp.array(True))
+
+    @property
+    def turned(self) -> Array:
+        """How far a place on the detector moves between two exposures of one leftover.
+
+        Over its distance from the star. It is that of the two farthest rolls of one
+        star, and the least of all leftovers. Infinite where none is without a grain,
+        and where a reference star shows the whole pattern without the target.
+        """
+        return self._turned(np.ones(len(self.exposures), bool))
+
+    def _turned(self, seen) -> Array:
+        """Return :attr:`turned` between the exposures that were seen, ``(E,)``."""
+        pairs = jnp.where(seen[:, None] & seen, self.apart, -jnp.inf)
+        farthest = jnp.max(pairs, axis=(1, 2))
+        farthest = jnp.where(farthest == -jnp.inf, jnp.inf, farthest)
+        return jnp.min(farthest, initial=jnp.inf)
 
     @property
     def belief(self) -> Gaussian:
@@ -564,7 +583,10 @@ class FrameLaw(eqx.Module):
 
         state = unless_refused(self.before, self._state(scored.belief))
         again = self._look_again(unless_refused(self.pixels.belief, scored.belief))
-        camera, one_view = self.camera, self.turned < _ONE_VIEW
+        words = map(self.by_exposure, (status, self.pixels.status))
+        good = [~is_unknown(own | known) for own, known in zip(*words, strict=True)]
+        one_view = self._turned(jnp.stack([jnp.any(x) for x in good])) < _ONE_VIEW
+        camera = self.camera
         chi_square, shift, left_out = _judge(
             self.pixels, scored, data, status, again, camera.point, camera.gain
         )
@@ -683,6 +705,11 @@ def _judge(pixels, scored, data, status, again, point, gain) -> tuple:
         count += kept * jnp.sum(share)
         # A photon count has a fourth moment above that of a normal law.
         spread += kept * jnp.sum(2 * share**2 + each_e**2 * light / variance**2)
+        # A limit on light is no light that is there: what the law leaves to it is not
+        # expected, as with a pattern of unknown size.
+        held, squares = limit_moments(each, known[k])
+        count -= held
+        spread += 2 * squares - 4 * held
         along = jnp.einsum("eyxk,eyx->ek", response, own[..., 1])
         moved = moved.at[reads].add(along)
     width = jnp.sqrt(jnp.sum(scored.belief.root**2, axis=1))
@@ -1328,7 +1355,7 @@ def law(
         (*kept, *means),
         before,
         after,
-        _least_turn(images, exposures, prepared),
+        _apart(images, exposures, prepared),
         tuple(lights),
         _Camera(
             tuple(cases),
@@ -1341,22 +1368,21 @@ def law(
     )
 
 
-def _least_turn(images, exposures, prepared) -> Array:
-    """Return ``FrameLaw.turned`` of a call."""
-    least = jnp.inf
+def _apart(images, exposures, prepared) -> Array:
+    """Return ``FrameLaw.apart`` of a call."""
+    targets = np.array([e.target for e in exposures])
+    alike = targets[:, None] == targets
+    rolls = jnp.stack([one.pointing.at(0.5).roll_deg for one in prepared])
+    moved = 2 * jnp.abs(jnp.sin(jnp.radians(rolls[:, None] - rolls) / 2))
+    apart = []
     for one in images:
-        if one.grain is not None:
-            continue
-        mine = [i for i, e in enumerate(exposures) if e.identity in one.exposures]
-        targets = np.array([exposures[i].target for i in mine])
-        alike = targets[:, None] == targets
-        if not alike.all() and one.common == 1:
-            continue
-        # A reference star with a pattern of its own is no other view of the target.
-        rolls = jnp.stack([prepared[i].pointing.at(0.5).roll_deg for i in mine])
-        half = jnp.radians(rolls[:, None] - rolls) / 2
-        least = jnp.minimum(least, 2 * jnp.max(alike * jnp.abs(jnp.sin(half))))
-    return least
+        if one.grain is None:
+            mine = np.array([e.identity in one.exposures for e in exposures])
+            # A reference star with a pattern of its own is no other view of the target.
+            other = jnp.inf if one.common == 1 else 0.0
+            both = jnp.where(alike, moved, other)
+            apart.append(jnp.where(mine[:, None] & mine, both, -jnp.inf))
+    return jnp.stack(apart) if apart else jnp.zeros((0, *alike.shape))
 
 
 def _images_of(image, exposures) -> tuple[Leftover, ...]:

@@ -26,7 +26,7 @@ from hwoutils.numerics import roundoff, safe_hypot
 from hwoutils.status import PIXEL_UNKNOWN, is_unknown
 from hwoutils.transforms import correlate_separable
 from jax import Array
-from priorities import Grain, Patterns
+from priorities import Grain, GridNoise, Patterns, pixel_root
 from skyscapes.light import sources
 
 __all__ = ["Follows", "Leftover", "Share", "learn_leftover"]
@@ -105,8 +105,12 @@ class Follows(eqx.Module):
     """Leftover light that grows with a known number of each exposure.
 
     It is one pattern times that number, for each star. The mean of the number over the
-    exposures of the star is taken out, since what does not change is in the leftover
+    time on the star is taken out, since what does not change is in the leftover
     already.
+
+    **Leave out an exposure that is thrown away.** One of which every pixel is rejected
+    still counts in that mean. Behind a toy mask, one that stood 3 lambda/D beside two
+    others took their planet from an error of 6 percent to one of 29 percent.
 
     Attributes:
         what: ``"pointing"`` for the place of the star behind the mask, or the numbers
@@ -132,8 +136,9 @@ class Follows(eqx.Module):
     of the light in the mean of the exposures is as far from normal as before: quoted
     errors were 2.0 times too small at 3 lambda/D and 2.1 times at 4, over 48 pairs of
     stars with learned shares. For two rolls and a step far below that the error goes
-    over to the one of no step. Draws of frames hold the whole limit, which is more than
-    a telescope does: state a width to draw some.
+    over to the one of no step. A draw of the law holds the whole limit, which is more
+    than a telescope does. :func:`~coronagraphoto.frames.simulate` draws none of it:
+    state a width to draw some.
 
     **A width that you give** is taken as it is, with the grain. One matrix then links
     all pixels of all patterns, and a score of five exposures of 40 by 40 pixels takes
@@ -284,6 +289,7 @@ class LeftoverLight(eqx.Module):
         adds: What an electron adds to the record, ``(E, 1, 1)`` or for each pixel.
         distance_arcsec: Distance of each pixel from the star, on the sky.
         place_arcsec: Where the star is on the detector ``(E, 2)``, on the sky.
+        live_time_s: Time in which each exposure collects light, ``(E,)``.
         stars: For each exposure the number of its star, or -1 for one that the leftover
             does not name.
         lod_arcsec: The wavelength over the diameter of the mirror, on the sky.
@@ -297,6 +303,7 @@ class LeftoverLight(eqx.Module):
     adds: Array
     distance_arcsec: Array
     place_arcsec: Array
+    live_time_s: Array
     names: tuple[str, ...] = eqx.field(static=True)
     stars: tuple[int, ...] = eqx.field(static=True)
     lod_arcsec: Array = eqx.field(default=1.0, converter=as_float_leaf)
@@ -372,10 +379,14 @@ class LeftoverLight(eqx.Module):
         return self._from_mean(number), np.ones(some.size)
 
     def _from_mean(self, number: Array) -> Array:
-        """Return numbers ``(E, k)`` from their mean over the exposures of each star."""
+        """Return numbers ``(E, k)`` from their mean over the time on each star.
+
+        So an exposure says the same as its parts.
+        """
         stars = jnp.array(self.stars)
-        of_star = 1.0 * (stars[:, None] == jnp.arange(max(self.stars) + 1))
-        mean = (of_star.T @ number / jnp.sum(of_star, axis=0)[:, None])[stars]
+        of_star = stars[:, None] == jnp.arange(max(self.stars) + 1)
+        time_s = self.live_time_s[:, None] * of_star
+        mean = (time_s.T @ number / jnp.sum(time_s, axis=0)[:, None])[stars]
         # Equal numbers have a rounded mean. A pattern of no known size would take the
         # rest for a change, and with it all that the exposures share.
         size = jnp.maximum(jnp.abs(number), jnp.abs(mean))
@@ -391,6 +402,30 @@ def _most_together(grain: Grain, frame: tuple[int, int]) -> Array:
     """
     spread = grain.on(frame)
     return jnp.max(jnp.abs(spread.transform)) / jnp.linalg.norm(spread.weights)
+
+
+def limit_moments(pixels, good) -> tuple[Array | float, Array | float]:
+    """Return what the limit on light in a law adds to the mean of its chi square.
+
+    Neighbors count as independent, so the sum has one small matrix for each pixel.
+
+    Args:
+        pixels: The ``SetLaw`` of one group of exposures.
+        good: Which pixels are data, ``(E, ny, nx)``.
+
+    Returns:
+        The trace of the matrix that the limit has in units of the whole covariance,
+        and that of its square.
+    """
+    image = pixels.image
+    if image is None or image.ungrained is None:
+        return 0.0, 0.0
+    variance = pixels.noise.variance
+    noise = GridNoise(jnp.zeros_like(variance), variance)
+    root = pixel_root(noise, replace(image, grain=None), good)
+    white = root.whiten(jnp.stack(image.columns()[2], axis=-1))
+    gram = jnp.einsum("eyxm,eyxn->mnyx", white, white)
+    return jnp.einsum("mmyx->", gram), jnp.sum(gram**2)
 
 
 def _lod_arcsec(ready) -> Array | float:
@@ -465,6 +500,7 @@ def light_of(
         adds,
         jnp.stack(distances),
         jnp.stack(places),
+        jnp.stack([one.plan.live_time_s for one in prepared]),
         names,
         tuple(stars),
         _lod_arcsec(prepared[0]),

@@ -4,7 +4,9 @@
 :func:`reduce_to_apertures` tables the planet's own light once per instrument::
 
     table = reduce_to_apertures(ready, Circular(0.7), lattice)
-    left = Subtraction(star_residual=0.02, rolls=2, reference_share=0, basis="halo")
+    left = Subtraction(
+        star_residual=0.02, disk_residual=0.0, rolls=2, reference_share=0, basis="halo"
+    )
     around = collect_background(ready)
     here = jax.vmap(lambda place: around.counts(table, place, left))(places)
 
@@ -91,7 +93,7 @@ class Subtraction(eqx.Module):
 
     ``rolls=1`` and ``reference_share=0`` say that there is no reference, and only
     photon noise and reads are left. Neither has a default, since a visit without its
-    reference is about a third of its true length. An Earth twin behind three zodis
+    reference is about half of its true length. An Earth twin behind three zodis
     of dust (HIP 32439) takes a visit of 4.0e4 s with 2 rolls, and of 4.6e4 s with a
     reference star on half of it.
 
@@ -275,6 +277,7 @@ class Background(eqx.Module):
         light: Electrons in the pixels by ``BACKGROUND``, shape (7, y, x).
         local_sky: Photons/s/m^2/nm/sr of the local sky at the nodes, shape (Q,).
         round_dust: Whether the dust is known to look the same at every roll.
+        detector, pointing, pose, rule, plan: Those of the exposure and its instrument.
         roll_error_deg: ``Telescope.roll_error_deg``, which ``pointing`` holds.
         made_of: Optics, wavefront, pixels and pose of the image, which a table of
             the planet's light has to share. Sums stand for the large arrays in them.

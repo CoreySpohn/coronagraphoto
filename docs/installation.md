@@ -28,28 +28,19 @@ for details.
 ### Google Colab (RTD / Jupyter)
 
 Colab images come with their own (often outdated) JAX. On every Colab
-session, force a matched install **before any other JAX-using import**:
-
-Requires a Colab notebook with a CUDA-capable runtime.
+session, install a matched JAX before anything imports it. This needs a runtime with a GPU:
 
 ```python notest
 %pip install --upgrade --quiet "jax[cuda12]"
 ```
 
-Then **Runtime > Restart session**. After restart, verify x64 actually
-loaded:
+If JAX was imported already, use **Runtime > Restart session**. Then ask what it runs on:
 
 ```python
 import jax
 
-print(jax.default_backend())  # 'gpu'
-print(jax.config.read("jax_enable_x64"))  # True if you enabled it
+print(jax.default_backend())  # 'gpu', or 'cpu' when JAX found none
 ```
-
-If `default_backend()` reports `gpu` but the CUDA plugin warned about
-version mismatch during install, JAX may have silently fallen back to
-a degraded path. The most reliable fix is to restart the kernel after
-the `pip install --upgrade jax[cuda12]` step.
 
 ## Working from source
 
@@ -58,11 +49,8 @@ For development:
 ```bash
 git clone https://github.com/CoreySpohn/coronagraphoto
 cd coronagraphoto
-uv sync --all-packages
+uv sync
 ```
-
-`uv` and `--all-packages` ensure every workspace dependency (skyscapes,
-optixstuff, ...) installs as an editable workspace member.
 
 ## Sibling libraries
 
@@ -78,9 +66,7 @@ forward model:
 | `priorities` | How a wavefront drifts, and probabilities |
 | `hwoutils` | Shared constants, unit conversions and JAX configuration |
 
-`pip install coronagraphoto` pulls all of these as transitive
-dependencies. If you `uv sync` from source, use `--all-packages` to
-get the workspace-editable versions. The quick start and the tests read
+`pip install coronagraphoto` installs all of these. The quick start and the tests read
 Yield Input Packages through `yippy`, which is a separate install
 (`pip install yippy`) and is not a runtime dependency.
 
@@ -101,6 +87,3 @@ from importlib.metadata import version
 
 print(version("coronagraphoto"))
 ```
-
-The first JAX import takes 10-20 s on cold cache as XLA initializes.
-This is normal.

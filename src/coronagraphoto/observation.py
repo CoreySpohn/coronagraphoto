@@ -242,14 +242,13 @@ def _follow(ready, offset_arcsec, moved_arcsec, i=0, time_bins=1):
     return views, [ready.magnified(jnp.stack(place, axis=-1)) for place in places]
 
 
-def _draw(optics, node, offset, diameter, path, rest) -> tuple[Image, Array]:
-    """Draw one source at one wavelength, and count its electrons if it has no place."""
-    nm, value = node
-    image = optics.columns(offset, diameter, nm[None], *rest)
+def _draw(draw, nodes_nm, values, path) -> tuple[Image, Array]:
+    """Draw a source at some nodes, and count its electrons where it has no place."""
+    image = draw(nodes_nm)
     # An image that ends inside the grid has a place, and marks its own end.
-    lost = jnp.all(image.status & SOURCE_LEFT_OUT)
-    image = image.weigh("node", value[None])
-    return _mark_blur(image, jnp.where(lost, 0, path)), jnp.where(lost, value, 0)
+    lost = jnp.all(image.status & SOURCE_LEFT_OUT, axis=(-2, -1))
+    image = _mark_blur(image.weigh("node", values), jnp.where(jnp.all(lost), 0, path))
+    return image, jnp.sum(jnp.where(lost, values, 0))
 
 
 def _lay_points(instrument, grid) -> Lattice:
@@ -474,11 +473,13 @@ def _collect(ready, wavefront, nodes, time_bins, components) -> Collected:
     def draw(nodes_nm, source):
         """Draw one source, and count its electrons if it has no place."""
         present, offset, diameter, values, path = source
-
-        def at_node(node):
-            return _draw(optics, node, offset, diameter, path, rest)
-
-        drawn = _sum(at_node, (nodes_nm, values))
+        at, size = optics.drawing(offset, diameter, *rest)
+        nodes, size = (nodes_nm, values), min(size, len(values))
+        full = len(values) - len(values) % size
+        parts = [x[:full].reshape(-1, size) for x in nodes]
+        drawn = _sum(lambda part: _draw(at, *part, path), parts)
+        if full < len(values):
+            drawn = tuple(map(add, drawn, _draw(at, *(x[full:] for x in nodes), path)))
         return jax.tree.map(lambda x: jnp.where(present, x, 0), drawn)
 
     def in_bin(i):
@@ -907,7 +908,8 @@ def _response(ready, offset, moved_arcsec, wavefront, components, among_light):
         nm, value = node[0], node[1] / len(places)
 
         def at(place):
-            return _draw(instrument.optics, (nm, value), place, None, path, rest)
+            draw, _ = instrument.optics.drawing(place, None, *rest)
+            return _draw(draw, nm[None], value[None], path)
 
         image, _ = _sum(at, jnp.stack(places))
         if camera is not None:

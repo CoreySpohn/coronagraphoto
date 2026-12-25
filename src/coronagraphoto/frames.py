@@ -60,7 +60,8 @@ def simulate(
             one with one key. Two slews that end in one second are drawn alike.
         image: Starlight that the optics do not predict and that exposures share, or
             several such, each drawn once, or None. What follows a number with an
-            infinite width is not drawn, since nothing says how large it is.
+            infinite width is not drawn, since nothing says how large it is, and what
+            follows the pointing without a width neither: that is only a limit.
         windows: Parts of an exposure in which the wavefront holds still. The scatter of
             the drift inside one of them is missing from the light. That of the history
             is there.
@@ -97,7 +98,9 @@ def simulate(
         light = [jnp.stack([seen[i][k] for i in at]) for k in (2, 3)]
         some = [exposures[i] for i in at], [prepared[i] for i in at]
         electrons = jnp.ones((len(at), 1, 1))  # as the detector gathers them
-        drawn = light_of(one, *some, *light, electrons).patterns().sample(mine)
+        patterns = light_of(one, *some, *light, electrons).patterns()
+        # A limit on light is no light that is there.
+        drawn = replace(patterns, ungrained=None).sample(mine)
         for i, more in zip(at, drawn, strict=True):
             seen[i][0] = seen[i][0] + more
     return _read_each(read_key, exposures, prepared, seen)

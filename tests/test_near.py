@@ -1,6 +1,7 @@
 """The law of the pixels around a planet, against whole frames and drawn errors."""
 
 import dataclasses
+from functools import partial
 
 import equinox as eqx
 import jax
@@ -345,7 +346,10 @@ def test_the_time_of_a_visit_gives_the_error_that_was_asked_for():
 
 @pytest.mark.slow(reason="derivatives of a law near a planet")
 def test_an_error_can_be_differentiated_in_what_is_stated():
-    """Fails if a program needs the numbers of a spectrum, a memory or a stop."""
+    """Fails if a program needs the numbers of a spectrum, a memory or a stop.
+
+    Fails also if the law has no compiled form.
+    """
     sky, observatory = hole()
     parts = {
         "spectrum": lambda o: o.telescope.unknown["changes"].path_nm2,
@@ -354,6 +358,7 @@ def test_an_error_can_be_differentiated_in_what_is_stated():
     }
     rim = jnp.asarray(round_stop(0.38) * (1 - round_stop(0.3)))
 
+    @jax.jit
     def quoted(sizes):
         changed = observatory
         for size, (name, where) in zip(sizes, parts.items(), strict=True):
@@ -669,13 +674,15 @@ def test_another_size_of_mirror_is_a_telescope_built_for_it():
 
     The errors have their spectrum in cycles per meter, so a mirror of 8 m holds more
     ripples than its drawing of 6.5 m. The law, the drawn frames and the field of the
-    star have to be those of a telescope built for 8 m.
+    star have to be those of a telescope built for 8 m. The frames are drawn in a
+    compiled function, where their number has to stay a number.
     """
     size_m, out = 8.0, []
     for built in (True, False):
         sky, observatory = of_size(size_m, built)
         near = near_planet(sky, observatory)
-        frames = simulate_disturbed(sky, observatory, ROLLS, jax.random.key(1))
+        draw = jax.jit(partial(simulate_disturbed, sky, observatory, ROLLS))
+        frames = draw(jax.random.key(1))
         ready = prepare(sky, observatory, ROLLS[0])
         field = star_field(ready, ("a",))(jnp.array([2.0]))
         out.append((near.mean, near.covariance(), frames[0].data, field))
