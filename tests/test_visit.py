@@ -17,7 +17,7 @@ from optixstuff import FramePlan, Pointing
 from optixstuff.light import BandRule, Wavefront
 from optixstuff.spectral import Band, Transmission
 from optixstuff.toy_optics import ToyCoronagraph
-from priorities import Gaussian, GridNoise, Process, window_correlation
+from priorities import Gaussian, GridNoise, Process
 from priorities.testing import check_scores
 from scipy.stats import multivariate_normal
 from skyscapes.physical_model import GridPhysicalModel
@@ -505,11 +505,11 @@ def test_the_point_of_expansion_and_the_noise_are_the_callers():
 
 
 @pytest.mark.medium(reason="one law of the pixels of four exposures")
-def test_the_windows_of_a_smooth_drift_are_those_of_its_correlation():
+def test_the_windows_of_a_smooth_drift_are_those_of_its_law():
     """Fails if the lead of a drive is lost or misplaced between two exposures.
 
     Without a slew, the means of a settled history over the windows have the
-    covariance that the correlation of the process gives, gaps and all.
+    covariance that the process states, gaps and all.
     """
     plain = telescope(MODES, n=3)
     drift = Process(MODES, [2.0, 3.0], [1500.0, 3000.0], [700.0, 90.0])
@@ -518,12 +518,11 @@ def test_the_windows_of_a_smooth_drift_are_those_of_its_correlation():
     belief = law(SKY, observatory, exposures).belief
     start = jnp.array([float(one.start_s) for one in exposures])
     stop = start + jnp.array([float(one.plan.live_time_s) for one in exposures])
-    alike = window_correlation(drift.correlation, start, stop)
+    covariance = drift.covariance(start, stop)
     for m, mode in enumerate(MODES):
         means = belief.select(tuple(f"{one.identity}:{mode}" for one in exposures))
-        expected = drift.sigma[m] ** 2 * alike[m]
         np.testing.assert_allclose(
-            means.root @ means.root.T, expected, rtol=1e-9, atol=0
+            means.root @ means.root.T, covariance[:, m, :, m], rtol=1e-9, atol=0
         )
         np.testing.assert_allclose(means.mean, 0, atol=0)
 

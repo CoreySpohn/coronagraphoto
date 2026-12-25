@@ -29,12 +29,13 @@ does not hold.
 
 **With** ``squares=True`` it does not fail there. The mean of each product of two modes
 over a window, less what is expected of it, is then one more unknown, with the images
-that go with it. Its covariance between windows follows from the drift, and it has none
-with the modes themselves. So the mean and the covariance of the records are exact for
-light that is quadratic in the drift. The products are not normal, and so an error has
-the right size while large ones are more common than a normal law says. Light behind a
-live optic has terms of higher order too. They count once the light of the drift is some
-hundred times the noise of a pixel, and the same two numbers say so.
+that go with it. Its covariance between windows follows from the drift, also where modes
+share a piece or a noise, and it has none with the modes themselves. So the mean and the
+covariance of the records are exact for light that is quadratic in the drift. The
+products are not normal, and so an error has the right size while large ones are more
+common than a normal law says. Light behind a live optic has terms of higher order too.
+They count once the light of the drift is some hundred times the noise of a pixel, and
+the same two numbers say so.
 
 **Several cameras and several stars.** Exposures of any instruments may be scored in
 one call. Those on one detector follow each other, and those on two may run at the same
@@ -79,7 +80,7 @@ from priorities import (
     Process,
     Scored,
     SetLaw,
-    window_correlation,
+    chi_square_sd,
 )
 from skyscapes.scene import Scene
 
@@ -111,8 +112,13 @@ __all__ = [
     "settled",
 ]
 
-MISFIT_LIMIT = 5.0  # tol: statistical, scatters of a chi square
-"""``FrameScore.misfit`` above which the quoted errors do not hold."""
+MISFIT_LIMIT = 5.0  # tol: statistical, standard deviations
+"""``FrameScore.misfit`` above which the quoted errors do not hold.
+
+By noise alone that comes about once in a million visits. What passes below it is not
+small. A source that the law lacks reads 5 where its own S/N is 15 for 1,000 pixels, 27
+for 10,000 and 47 for 100,000, and a map for one more source shows it at an S/N of 5.
+"""
 
 SHIFT_LIMIT = 1.0  # tol: statistical, quoted errors
 """``FrameScore.shift`` above which the quoted error of a value does not hold."""
@@ -299,11 +305,12 @@ class FrameScore(eqx.Module):
         belief: The unknowns after the frames. The mean of a mode in a window is called
             ``"identity:mode"``.
         error: As in ``priorities.Scored``.
-        misfit: Chi square of the frames less its mean, over ``scatter``. It is that of
-            the law before the frames, with all its unknowns. Its mean counts the photon
-            noise of the light that was found and not of the light that was expected, so
-            a visit that is brighter because of its drift is no misfit.
-        scatter: Scatter of that chi square, the skew of photon counts included.
+        chi_square: Chi square of the frames. It is that of the law before the frames,
+            with all its unknowns.
+        chi_square_mean: What it is expected to be. It counts the photon noise of the
+            light that was found and not of the light that was expected, so a visit that
+            is brighter because of its drift is no misfit.
+        chi_square_variance: Its variance, the skew of photon counts included.
         shift: How far each value that goes on from these exposures would move if the
             light was expanded where the drift was found, in its quoted errors: the
             shared ones and the modes at the end, by name. With ``squares`` in the law
@@ -323,8 +330,9 @@ class FrameScore(eqx.Module):
     status: Array
     belief: Gaussian
     error: Array
-    misfit: Array
-    scatter: Array
+    chi_square: Array
+    chi_square_mean: Array
+    chi_square_variance: Array
     shift: dict[str, Array]
     left_out: Array | tuple[Array, ...]
     one_view: Array
@@ -334,6 +342,17 @@ class FrameScore(eqx.Module):
     def solve(self, x):
         """Apply the inverse covariance of the data, as ``priorities.Scored.solve``."""
         return self._scored.solve(x)
+
+    @property
+    def misfit(self) -> Array:
+        """How rare the chi square of the frames is, in standard deviations.
+
+        A 5 means the same for a few pixels as for a million, and frames as the law has
+        them scatter by one about zero: see ``priorities.chi_square_sd``.
+        """
+        return chi_square_sd(
+            self.chi_square, self.chi_square_mean, self.chi_square_variance
+        )
 
     @property
     def reason(self) -> str:
@@ -359,9 +378,9 @@ class FrameScore(eqx.Module):
         if not self.misfit <= MISFIT_LIMIT:
             why.append(
                 "the chi square of the frames is too large, by "
-                f"{float(self.misfit):.2g} of its scatters: they hold light that the "
-                "law does not know, such as that of a source that the sky lacks, or of "
-                "a drift that is not small in a law without squares=True"
+                f"{float(self.misfit):.2g} standard deviations: they hold light that "
+                "the law does not know, such as that of a source that the sky lacks, "
+                "or of a drift that is not small in a law without squares=True"
             )
         if self.one_view:
             why.append(
@@ -548,11 +567,11 @@ class FrameLaw(eqx.Module):
         state = unless_refused(self.before, self._state(scored.belief))
         again = self._look_again(unless_refused(self.pixels.belief, scored.belief))
         camera, one_view = self.camera, self.turned < _ONE_VIEW
-        misfit, scatter, shift, left_out = _judge(
+        chi_square, shift, left_out = _judge(
             self.pixels, scored, data, status, again, camera.point, camera.gain
         )
         shift = dict(zip(state.belief.names, shift, strict=False))
-        holds = misfit <= MISFIT_LIMIT
+        holds = chi_square_sd(*chi_square) <= MISFIT_LIMIT
         for each in shift.values():
             holds = holds & _is_small(each)
         mark = jnp.where(refused | (holds & ~one_view), 0, MISFIT_LEFT_OUT)
@@ -561,8 +580,9 @@ class FrameLaw(eqx.Module):
             status=scored.status | mark,
             belief=replace(scored.belief, names=self.names),
             error=scored.error,
-            misfit=misfit,
-            scatter=scatter,
+            chi_square=chi_square[0],
+            chi_square_mean=chi_square[1],
+            chi_square_variance=chi_square[2],
             shift=shift,
             left_out=left_out,
             one_view=one_view,
@@ -621,8 +641,8 @@ def _judge(pixels, scored, data, status, again, point, gain) -> tuple:
         gain: What an electron adds to the record of each exposure.
 
     Returns:
-        The misfit, its scatter, the shift of each unknown and what the line leaves out,
-        as in :class:`FrameScore`.
+        The chi square with its mean and variance, the shift of each unknown and what
+        the line leaves out, as in :class:`FrameScore`.
     """
     several = isinstance(pixels, GroupedLaw)
     laws = pixels.groups if several else (pixels,)
@@ -670,14 +690,11 @@ def _judge(pixels, scored, data, status, again, point, gain) -> tuple:
         spread += kept * jnp.sum(2 * share**2 + each_e**2 * light / variance**2)
         along = jnp.einsum("eyxk,eyx->ek", response, own[..., 1])
         moved = moved.at[reads].add(along)
-    some = spread > 0
-    scatter = jnp.sqrt(jnp.where(some, spread, 1.0))
-    misfit = (chi - count) / scatter
     width = jnp.sqrt(jnp.sum(scored.belief.root**2, axis=1))
     away = -(belief.root @ (belief.root.T @ moved)) / jnp.where(width > 0, width, 1.0)
     if lost:
         away = jnp.where(jnp.any(jnp.concatenate(lost)), jnp.inf, away)
-    return misfit, scatter, away, tuple(missed) if several else missed[0]
+    return (chi, count, spread), away, tuple(missed) if several else missed[0]
 
 
 @eqx.filter_jit
@@ -981,33 +998,16 @@ def _expand(case: _Case, width: int, slopes: bool, squares: bool, options: dict)
 
 
 @eqx.filter_jit
-def _believe_products(drift: Process, starts_s, stops_s) -> Array:
-    """Return a root of the covariance of the products of two modes in some windows.
+def _believe_products(names, drift: Process, starts_s, stops_s) -> Gaussian:
+    """Return the belief about the products of two modes in some windows.
 
     A product is the mean of ``x * y`` over a window, less what is expected of it, for
-    two modes of a drift that has settled. Two products share nothing unless they are of
-    the same two modes.
-
-    Returns:
-        Shape ``(E * P, E * P)``, with the ``P`` products of an exposure together.
+    two modes of a drift that has settled. ``names`` has those of each exposure
+    together.
     """
-    i, j = _pairs(len(drift.names))
-
-    def both(lag_s):
-        alike = drift.correlation(lag_s)
-        return alike[i] * alike[j]
-
-    size = drift.sigma[i] * drift.sigma[j] * np.where(i == j, 2**0.5, 1.0)
-    alike = window_correlation(both, starts_s, stops_s)
-    # Two cameras that look at the same time have one window, and no triangle.
-    values, vectors = eigh(alike)
-    root = vectors * jnp.sqrt(jnp.clip(values, 0.0))[:, None]
-    count, exposures = len(i), len(starts_s)
-    out = jnp.zeros((exposures, count, count, exposures))
-    out = out.at[:, np.arange(count), np.arange(count)].set(
-        jnp.swapaxes(size[:, None, None] * root, 0, 1)
-    )
-    return out.reshape(exposures * count, count * exposures)
+    covariance = drift.product_covariance(starts_s, stops_s)
+    covariance = covariance.reshape(len(names), len(names))
+    return Gaussian.from_covariance(names, jnp.zeros(len(names)), covariance)
 
 
 def _require_settled(state: State, drift: Process) -> None:
@@ -1282,13 +1282,15 @@ def law(
         pairs = [
             f"{modes[i]}*{modes[j]}" for i, j in zip(*_pairs(len(modes)), strict=True)
         ]
-        places = [f"{i}:{pair}" for i in range(len(exposures)) for pair in pairs]
+        places = tuple(f"{i}:{pair}" for i in range(len(exposures)) for pair in pairs)
         means += [f"{name}:{pair}" for name in names for pair in pairs]
-        starts_s, stops_s = (jnp.stack(x) for x in zip(*windows, strict=True))
+        products = _believe_products(
+            places, drift, *(jnp.stack(x) for x in zip(*windows, strict=True))
+        )
         belief = Gaussian(
             (*belief.names, *places),
-            jnp.concatenate((belief.mean, jnp.zeros(len(places)))),
-            block_diag(belief.root, _believe_products(drift, starts_s, stops_s)),
+            jnp.concatenate((belief.mean, products.mean)),
+            block_diag(belief.root, products.root),
         )
     charges = [lines[name][3][k] for name, k in zip(detectors, row, strict=True)]
     held = charges if noise_charge is None else noise_charge
