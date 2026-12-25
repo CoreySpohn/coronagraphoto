@@ -276,7 +276,7 @@ class Even(AbstractOptics):
     def lattice(self, grid):
         """Few points, a lambda/D apart."""
         points = PixelGrid.regular((21, 21), LOD, "arcsec")
-        return Lattice(points, 1 / LOD, half=None)
+        return Lattice(points, 1 / LOD, points=None)
 
     def columns(
         self, offset_arcsec, diameter_arcsec, nodes_nm, grid, wavefront=None, pose=None

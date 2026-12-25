@@ -49,7 +49,7 @@ class Spot(AbstractOptics):
 
     def lattice(self, grid):
         """Take extended light on the samples themselves."""
-        return Lattice(grid, 0.45 / grid.step, half=None)
+        return Lattice(grid, 0.45 / grid.step, points=None)
 
     def columns(
         self, offset_arcsec, diameter_arcsec, nodes_nm, grid, wavefront=None, pose=None
