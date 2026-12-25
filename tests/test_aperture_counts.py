@@ -104,7 +104,7 @@ class Spot(AbstractOptics):
         They end past the samples of the largest detector here by the core of an image.
         """
         points = PixelGrid.regular((25, 25), 0.8 * LOD, "arcsec")
-        return Lattice(points, 0.5 / LOD, half=None)
+        return Lattice(points, 0.5 / LOD, points=None)
 
     def columns(
         self, offset_arcsec, diameter_arcsec, nodes_nm, grid, wavefront=None, pose=None
@@ -913,7 +913,7 @@ def test_an_earth_twin_by_hand():
 
         def lattice(self, grid):
             points = PixelGrid.regular((75, 75), 0.004, "arcsec")
-            return Lattice(points, 100.0, half=None)
+            return Lattice(points, 100.0, points=None)
 
         def columns(self, offset, diameter, nodes, grid, wavefront=None, pose=None):
             x, y = grid.coordinates()

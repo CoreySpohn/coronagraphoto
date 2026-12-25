@@ -67,7 +67,7 @@ class Relay(AbstractOptics):
     def lattice(self, grid):
         """A square of 0.2 arcsec for extended light, centered on the mask."""
         points = PixelGrid.regular((3, 3), 0.1, "arcsec")
-        return Lattice(points, 1.0, half=None)
+        return Lattice(points, 1.0, points=None)
 
     def columns(
         self, offset_arcsec, diameter_arcsec, nodes_nm, grid, wavefront=None, pose=None
