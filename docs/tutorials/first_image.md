@@ -427,4 +427,5 @@ of light, draw a noisy frame, and find a planet in it by hand.
 One hour was a guess. The next page asks
 [how long the telescope has to look](count_rates_and_exposure_time.md). To look on another
 day, at another roll or in another band, see
-[change the observation](../how-to/change_the_observation.md).
+[change the observation](../how-to/change_the_observation.md). To put masks and mirrors of your own in
+place of the package, [draw a coronagraph](../how-to/draw_your_own_coronagraph.md).
