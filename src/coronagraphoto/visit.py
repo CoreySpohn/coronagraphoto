@@ -115,7 +115,7 @@ __all__ = [
 MISFIT_LIMIT = 5.0  # tol: statistical, standard deviations
 """``FrameScore.misfit`` above which the quoted errors do not hold.
 
-By noise alone that comes about once in a million visits. What passes below it is not
+By noise alone that comes once in 3.5 million visits. What passes below it is not
 small. A source that the law lacks reads 5 where its own S/N is 15 for 1,000 pixels, 27
 for 10,000 and 47 for 100,000, and a map for one more source shows it at an S/N of 5.
 """

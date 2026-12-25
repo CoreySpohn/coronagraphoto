@@ -76,7 +76,8 @@ color = {name: styles[name]["color"] for name in ("planet", "star leakage", "loc
 
 A scene is built from a star, a planet, the orbit that connects them, and dust. The star is
 a black body with the temperature and the radius of the Sun. The planet has the radius of
-the Earth and reflects 0.3 of the light that falls on it (its Lambert albedo). Its orbit is
+the Earth and a geometric albedo of 0.3: seen from the side of the star it is 0.3 times as
+bright as a flat white disk of its size. Its orbit is
 nearly round, 1 AU wide, and tilted by 60 degrees from face-on. There is dust twice: around
 the star, three times as much as around the Sun (3 zodis, the *exozodiacal* light), and in
 our own solar system, through which every telescope looks (the *local zodiacal* light).
