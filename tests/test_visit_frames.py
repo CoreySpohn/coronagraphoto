@@ -242,8 +242,8 @@ def test_a_turning_exposure_is_the_sum_of_its_windows(monkeypatch):
     np.testing.assert_allclose(got, want, rtol=1e-9)
     np.testing.assert_allclose(star, sum(one.charge.data[0] for one in parts))
 
-    def late(part, wavefront, time_bins):
-        light = collect(part, wavefront, time_bins=time_bins)
+    def late(part, wavefront, **options):
+        light = collect(part, wavefront, **options)
         word = jnp.where(part.start_s > 400.0, PIXEL_UNKNOWN, 0).astype(jnp.int32)
         return eqx.tree_at(lambda x: x.charge.status, light, light.charge.status | word)
 
