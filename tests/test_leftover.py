@@ -566,6 +566,7 @@ def test_what_makes_no_sense_is_refused():
 
     refused("say how large the leftover light is")
     refused("floor of a leftover is a standard deviation", 0.1, -1.0)
+    refused("floor of a leftover is a standard deviation", 0.1, np.nan)
     refused("Say how far their patterns go together", 0.1)
     refused("common is a correlation of 2 patterns", 0.1, common=1.1)
     # Three patterns cannot all be opposite to each other.
@@ -578,6 +579,8 @@ def test_what_makes_no_sense_is_refused():
         Follows("pointing", width=0.0)
     with pytest.raises(ValueError, match="rising distances"):
         Share([0.3, 0.1], [0.1, 0.1])
+    with pytest.raises(ValueError, match="no value below 0"):
+        Share([0.1, 0.3], [0.1, np.nan])
     joint = law(SKY, telescope(n=5), exposures[:2], image=Leftover(names[:2], floor=1))
     with pytest.raises(ValueError, match="leftover with a share"):
         learn_leftover(joint, [])

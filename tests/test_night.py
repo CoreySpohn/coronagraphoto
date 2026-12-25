@@ -34,11 +34,14 @@ def test_frames_taken_one_by_one_are_those_of_simulate():
     """Fails if a night that a loop commands cannot be drawn from its exposures.
 
     The second exposure follows a slew. Up to it the frames agree bit for bit, and from
-    it on to rounding, with and without the keys of the reads formed ahead.
+    it on to rounding, with and without the keys of the reads formed ahead. Fails also
+    if an exposure in no window at all is a frame of NaN.
     """
     observatory = telescope()
     drift = observatory.telescope.drift
     key = jax.random.key(3)
+    with pytest.raises(ValueError, match="windows"):
+        simulate(SKY, observatory, FOUR, key, windows=0)
     whole = simulate(SKY, observatory, FOUR, key, windows=2)
     keys = read_keys(key, [e.identity for e in FOUR])
     left, stop_s = None, 0.0

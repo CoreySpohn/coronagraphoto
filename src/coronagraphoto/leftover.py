@@ -72,7 +72,8 @@ class Share(eqx.Module):
                 f"{self.values.shape} for {self.at_arcsec.shape}"
             )
         if is_concrete((self.at_arcsec, self.values)):
-            if np.any(np.diff(self.at_arcsec) <= 0) or np.any(np.less(self.values, 0)):
+            rising = np.all(np.diff(self.at_arcsec) > 0)  # false where one is NaN
+            if not rising or not np.all(np.greater_equal(self.values, 0)):
                 raise ValueError("a share needs rising distances, and no value below 0")
 
     def of(self, starlight: Array, distance_arcsec: Array) -> Array:
@@ -269,7 +270,7 @@ class Leftover(eqx.Module):
 
     def __check_init__(self):
         """Refuse light without a size."""
-        if is_concrete(self.floor) and np.any(np.less(self.floor, 0)):
+        if is_concrete(self.floor) and not np.all(np.greater_equal(self.floor, 0)):
             raise ValueError("the floor of a leftover is a standard deviation")
         if self.share is None and is_concrete(self.floor) and not np.any(self.floor):
             raise ValueError(
