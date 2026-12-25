@@ -22,7 +22,6 @@ from skyscapes.scene import Scene
 
 from coronagraphoto.exposure import Exposure, Frame, _detectors_of, prepare_all
 from coronagraphoto.frames import (
-    _in_windows,
     _named_key,
     _read_each,
     _seen_by_each,
@@ -47,34 +46,37 @@ def simulate_disturbed(
 
     Each error has one history for the whole visit, and all exposures see it, in any
     camera. Planets, dust and sky are imaged without the errors, which take almost no
-    light from them.
+    light from them. What a slew adds is not drawn, and an exposure with a slew is
+    refused.
 
     Args:
         sky: The scene of each target, by name.
         observatory: The observatory. Its optics have to take errors on their entrance.
         exposures: Exposures in any order. Two cameras may expose at one time.
         key: PRNG key.
-        windows: Parts of an exposure in which the errors hold still, or None for four
-            in the shortest memory, and two at least.
+        windows: Parts of an exposure in which the errors and the drift hold still, as
+            they are in the middle of it, or None for four in the shortest memory, and
+            two at least.
     """
     exposures = tuple(exposures)
     ready = prepare_all(sky, observatory, exposures)
+    if any(one.slew_kick_nm is not None for one in ready):
+        raise ValueError(
+            "these frames hold no light that a slew adds: take frames.simulate, or "
+            "leave the slews out"
+        )
     drift = _drift_of(observatory.telescope)
     path_key, error_key, read_key = jax.random.split(key, 3)
     if windows is None:
-        windows = _count_windows(ready)
+        windows = _count_windows(ready, drift)
     history = drift.path(path_key)
     edges_s = jnp.stack(
         [jnp.linspace(one.start_s, one.stop_s, windows + 1) for one in ready]
     )
-    calm_nm = jnp.zeros(len(drift.states))
-    moved_nm = [
-        _in_windows(
-            drift, history, calm_nm, one.start_s, (one.start_s, one.stop_s), windows
-        )
-        for one in ready
-    ]
-    errors = _draw_errors(ready, error_key, (edges_s[:, :-1] + edges_s[:, 1:]) / 2)
+    middle_s = (edges_s[:, :-1] + edges_s[:, 1:]) / 2
+    # The mean over a window would lose the light of what moves inside it.
+    moved_nm = [_read_at(history, times_s) for times_s in middle_s]
+    errors = _draw_errors(ready, error_key, middle_s)
     plain = [replace(one, noise=None) for one in ready]
     items = list(zip(plain, moved_nm, errors, strict=True))
     detectors = _detectors_of(observatory, exposures)
@@ -86,17 +88,23 @@ def _names_of(one) -> tuple[str, ...]:
     return one.instrument.unknown or ()
 
 
-def _count_windows(ready) -> int:
-    """Return how many parts of each exposure follow the errors that change fastest.
+@eqx.filter_jit
+def _read_at(history, times_s) -> Array:
+    """Return the modes of a history at some instants, ``(W, M)``."""
+    return jax.vmap(history.window)(times_s, times_s)
+
+
+def _count_windows(ready, drift) -> int:
+    """Return how many parts of each exposure follow what changes fastest.
 
     A settling time only smooths an error, so the memory sets the number.
     """
     memories = [one.telescope.unknown[n].tau_s for one in ready for n in _names_of(one)]
     windows = [(one.start_s, one.stop_s) for one in ready]
-    if not is_concrete((memories, windows)):
+    if not is_concrete((memories, drift.tau_s, windows)):
         raise ValueError("give a number of windows if times or memories are traced")
     longest = max(float(stop) - float(start) for start, stop in windows)
-    shortest = min(map(float, memories), default=np.inf)
+    shortest = min(map(float, (*memories, *np.asarray(drift.tau_s))), default=np.inf)
     return max(2, int(np.ceil(4 * longest / shortest)))
 
 

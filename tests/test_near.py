@@ -15,7 +15,7 @@ from hwoutils.conversions import lambda_d_to_arcsec
 from hwoutils.status import PIXEL_UNKNOWN
 from optixstuff import FramePlan
 from optixstuff.grids import PixelGrid
-from optixstuff.light import BandRule
+from optixstuff.light import BandRule, Wavefront
 from optixstuff.spectral import Band, Transmission
 from optixstuff.wavefront_error import WavefrontError
 from physicaloptix.core import Field, PlaneKind
@@ -28,6 +28,7 @@ from coronagraphoto.disturbed import simulate_disturbed
 from coronagraphoto.exposure import Frame, prepare
 from coronagraphoto.near import NearLaw, law_near
 from coronagraphoto.night import star_field
+from coronagraphoto.observation import collect
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
 from coronagraphoto.visit import Shared, law, settled
 from tests.test_visit import ReadApart, system, visit
@@ -226,6 +227,35 @@ def test_visits_with_errors_on_the_pupil_scatter_as_quoted():
     ratio, slack, offset = judge(near, sky, observatory, ROLLS, 400)
     assert abs(ratio - 1) < 4 * slack
     assert abs(offset) < 4 / 400**0.5
+
+
+@pytest.mark.medium(reason="ten visits of forty windows through a live optic")
+def test_a_drift_that_forgets_inside_an_exposure_keeps_its_light():
+    """Fails if the drawn camera averages a fast drift away, or drops a slew.
+
+    The drift forgets in 50 s and an exposure takes 500 s, so its mean over half of an
+    exposure has 0.32 of its light. Twenty exposures know the light to 8 percent.
+    """
+    faint = {"slow": WavefrontError(1e-6, 1e-12, 1e6)}
+    sky, observatory = hole(unknown=faint, star=2e6, planet=0.0)
+    drift = Process(("a", "b"), jnp.full(2, 10.0), [50.0, 50.0])
+    observatory = eqx.tree_at(lambda o: o.telescope.drift, observatory, drift)
+    whole = collect(prepare(sky, observatory, ROLLS[0])).charge.data.sum()
+    calm = Wavefront(("a", "b"), jnp.zeros(2))
+    still = collect(prepare(sky, observatory, ROLLS[0]), calm).charge.data.sum()
+
+    @eqx.filter_jit
+    def light(key):
+        frames = simulate_disturbed(sky, observatory, ROLLS, key)
+        return jnp.stack([frame.data.sum() for frame in frames])
+
+    seen = np.array([light(key) for key in jax.random.split(jax.random.key(0), 10)])
+    kept = (seen.mean() - still) / (whole - still)
+    assert abs(kept - 1) < 0.3, kept
+    kick = Gaussian(("a",), [6.0], [[0.0]])
+    slewed = dataclasses.replace(ROLLS[1], slew_kick_nm=kick)
+    with pytest.raises(ValueError, match="slew"):
+        simulate_disturbed(sky, observatory, (ROLLS[0], slewed), jax.random.key(0))
 
 
 def two_cameras():
