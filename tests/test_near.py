@@ -15,7 +15,7 @@ from hwoutils.conversions import lambda_d_to_arcsec
 from hwoutils.status import PIXEL_UNKNOWN
 from optixstuff import FramePlan
 from optixstuff.grids import PixelGrid
-from optixstuff.light import BandRule, Wavefront
+from optixstuff.light import BandRule, Pose, Wavefront
 from optixstuff.spectral import Band, Transmission
 from optixstuff.wavefront_error import WavefrontError
 from physicaloptix.core import Field, PlaneKind
@@ -23,10 +23,15 @@ from physicaloptix.elements import ModeBasis, MultiScaleVortex, SampledOptic
 from physicaloptix.live import LiveOptics
 from physicaloptix.path import OpticalPath, Stage
 from priorities import Gaussian, Process
+from scipy.stats import multivariate_normal
 
-from coronagraphoto.disturbed import simulate_disturbed
+from coronagraphoto.disturbed import (
+    _count_windows,
+    _draw_errors,
+    simulate_disturbed,
+)
 from coronagraphoto.exposure import Frame, prepare
-from coronagraphoto.near import NearLaw, law_near
+from coronagraphoto.near import NearLaw, _couple, law_near
 from coronagraphoto.night import star_field
 from coronagraphoto.observation import collect
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
@@ -87,6 +92,11 @@ def optic_with(stop, diameter_m=D):
         ModeBasis(maps, jnp.zeros(2), names=("a", "b")),
         batch_size=8,
     )
+
+
+def stop(observatory):
+    """Return what the stop of the first camera passes."""
+    return observatory.instruments["band"].optics.path.stages[1].op.transmission
 
 
 def camera(n=13, **parts):
@@ -240,7 +250,9 @@ def test_a_drift_that_forgets_inside_an_exposure_keeps_its_light():
     sky, observatory = hole(unknown=faint, star=2e6, planet=0.0)
     drift = Process(("a", "b"), jnp.full(2, 10.0), [50.0, 50.0])
     observatory = eqx.tree_at(lambda o: o.telescope.drift, observatory, drift)
-    whole = collect(prepare(sky, observatory, ROLLS[0])).charge.data.sum()
+    ready = prepare(sky, observatory, ROLLS[0])
+    assert _count_windows([ready], drift) == 40  # four in a memory
+    whole = collect(ready).charge.data.sum()
     calm = Wavefront(("a", "b"), jnp.zeros(2))
     still = collect(prepare(sky, observatory, ROLLS[0]), calm).charge.data.sum()
 
@@ -256,6 +268,20 @@ def test_a_drift_that_forgets_inside_an_exposure_keeps_its_light():
     slewed = dataclasses.replace(ROLLS[1], slew_kick_nm=kick)
     with pytest.raises(ValueError, match="slew"):
         simulate_disturbed(sky, observatory, (ROLLS[0], slewed), jax.random.key(0))
+
+
+def test_errors_of_two_names_are_two_patterns():
+    """Fails if two errors with one spectrum are drawn alike, and add up as one."""
+    sky, observatory = hole(unknown=dict.fromkeys(("one", "two"), HOLE["stays"]))
+    ready = prepare(sky, observatory, ROLLS[0])
+    each = [
+        dataclasses.replace(
+            ready, instrument=dataclasses.replace(ready.instrument, unknown=(name,))
+        )
+        for name in ("one", "two")
+    ]
+    one, two = _draw_errors(each, jax.random.key(0), jnp.zeros((2, 1)))
+    assert abs(np.corrcoef(np.ravel(one), np.ravel(two))[0, 1]) < 0.3
 
 
 def two_cameras():
@@ -338,7 +364,7 @@ def test_an_error_can_be_differentiated_in_what_is_stated():
     parts = {
         "spectrum": lambda o: o.telescope.unknown["changes"].path_nm2,
         "memory": lambda o: o.telescope.unknown["changes"].tau_s,
-        "stop": lambda o: o.instruments["band"].optics.path.stages[1].op.transmission,
+        "stop": stop,
     }
     rim = jnp.asarray(round_stop(0.38) * (1 - round_stop(0.3)))
 
@@ -391,7 +417,10 @@ def test_light_that_changes_averages_the_product_of_two_histories():
 
 @pytest.mark.medium(reason="one law near a planet")
 def test_a_bad_pixel_and_frames_of_another_visit():
-    """Fails if a pixel without a value spoils a slope, or a wrong frame is scored."""
+    """Fails if a pixel without a value spoils a slope or counts in the density.
+
+    Or if a wrong frame is scored.
+    """
     sky, observatory = hole(unknown={})
     near = near_planet(sky, observatory, reach_lod=0.7)
     data = near.mean.at[2].set(jnp.nan)
@@ -399,6 +428,11 @@ def test_a_bad_pixel_and_frames_of_another_visit():
     slopes = jax.grad(lambda y: near.score(y, status)[1])(data)
     assert jnp.all(jnp.isfinite(slopes))
     assert slopes[2] == 0
+    known = np.arange(data.size) != 2
+    planet = near.response @ near.belief.root
+    whole = (near.covariance() + planet @ planet.T)[known][:, known]
+    expected = multivariate_normal(cov=whole).logpdf(np.zeros(known.sum()))
+    np.testing.assert_allclose(near.score(data, status)[1], expected, rtol=1e-9)
     images = [jnp.zeros((13, 13)), jnp.zeros((13, 13))]
     frames = [
         Frame(name, image, jnp.zeros((13, 13), int))
@@ -413,20 +447,31 @@ def test_a_bad_pixel_and_frames_of_another_visit():
 
 @pytest.mark.medium(reason="two laws near a planet")
 def test_a_window_that_ends_beside_the_planet_sees_what_the_array_sees():
-    """Fails if charge from beside a window is taken from another place.
+    """Fails if charge from beside a window, or a flat, is taken from another place.
 
     The pixels are coupled, so those at the edge hold charge of pixels that the window
-    leaves out. How far the points reach moves the starlight by 5e-3.
+    leaves out. How far the points reach moves the starlight by 5e-3. The second
+    exposure looks through a narrower stop, so it has a view of the star of its own.
     """
     coupled = InterpixelCapacitance([[0, 0.02, 0], [0.03, 0, 0.005], [0, 0, 0.01]])
-    sky, observatory = hole(unknown={}, ipc=coupled)
-    whole = near_planet(sky, observatory)
+    flat = np.random.default_rng(0).uniform(0.5, 1.5, (13, 13))
+    sky, observatory = hole(unknown={}, ipc=coupled, flat=flat / flat.mean())
     chip = dataclasses.replace(
         observatory.detectors["array"], origin_yx=(2, 2), shape=(9, 9)
     )
-    window = near_planet(
-        sky, dataclasses.replace(observatory, detectors={"array": chip})
+    rolls = ROLLS[0], dataclasses.replace(ROLLS[1], settings=("narrow",))
+    whole, window = (
+        near_planet(sky, made.with_setting("narrow", stop, round_stop(0.3)), rolls)
+        for made in (
+            observatory,
+            dataclasses.replace(observatory, detectors={"array": chip}),
+        )
     )
+    assert whole.view == window.view == (0, 1)
+    # The first pixel of the window gets charge from all sides, that of the array not.
+    for detector, share in ((chip, 1.0), (observatory.detectors["array"], 0.985)):
+        *_, shares = _couple(coupled.kernel, *np.zeros((2, 1), int), detector)
+        np.testing.assert_allclose(shares.sum(), share)
     records = {
         (k, int(row), int(column)): i
         for i, (k, row, column) in enumerate(
@@ -446,6 +491,67 @@ def test_a_window_that_ends_beside_the_planet_sees_what_the_array_sees():
     np.testing.assert_allclose(window.starlight(), light, atol=1e-2 * light.max())
 
 
+def by_hand(**parts):
+    """A law of a few records without starlight that changes, and two shared values."""
+    count = len(parts["n_frames"])
+    given = dict(
+        mean=jnp.zeros(len(parts["response"])),
+        status=jnp.zeros(len(parts["response"]), int),
+        point=jnp.zeros(2),
+        belief=Gaussian(("x", "y"), jnp.zeros(2), jnp.eye(2)),
+        memories_s=jnp.ones((1, 2)),
+        settle_s=jnp.zeros((1, 2)),
+        parts={},
+        view=(0,) * count,
+        start_s=jnp.zeros(count),
+        stop_s=jnp.ones(count),
+        live_s=jnp.ones(count),
+        pixels=(),
+        exposures=("one", "two")[:count],
+    )
+    return NearLaw(**(given | parts))
+
+
+def test_a_visit_is_as_long_as_its_exposures_say():
+    """Fails if an exposure gets less than a frame, or if a list sets the time.
+
+    The later exposure is given first. A quarter of the visit of 1,000 s leaves one
+    frame of the shorter one, and no less does.
+    """
+    near = by_hand(
+        response=jnp.eye(2),
+        noise=(jnp.eye(1), jnp.eye(1)),
+        start_s=jnp.array([900.0, 0.0]),
+        stop_s=jnp.array([1000.0, 100.0]),
+        n_frames=jnp.array([10.0, 4.0]),
+    )
+    np.testing.assert_allclose(near.visit_time_s("x", 10.0), 250.0)
+    with pytest.raises(Exception, match="shorter than one of its frames"):
+        near.width("x", 0.2)
+
+
+@pytest.mark.medium(reason="two laws near a planet")
+def test_a_moved_detector_sees_the_planet_in_the_next_pixel():
+    """Fails if the pixels or the star's field stay where they were without the pose.
+
+    The points of the field lie otherwise about these pixels, which moves its light by
+    2e-4.
+    """
+    sky, observatory = hole(unknown={})
+    moved = eqx.tree_at(
+        lambda o: o.instruments["band"].pose,
+        observatory,
+        Pose([0.45 * LOD, 0.0]),
+        is_leaf=lambda x: x is None,
+    )
+    still, beside = (near_planet(sky, o, reach_lod=0.7) for o in (observatory, moved))
+    for (rows, columns), (up, along) in zip(still.pixels, beside.pixels, strict=True):
+        np.testing.assert_array_equal((rows, columns + 1), (up, along))
+    np.testing.assert_allclose(beside.mean, still.mean, rtol=1e-3)
+    light = still.starlight()
+    np.testing.assert_allclose(beside.starlight(), light, atol=1e-2 * light.max())
+
+
 def test_a_value_that_others_nearly_hide_keeps_its_error():
     """Fails if a small difference of two large responses is lost to roundoff.
 
@@ -454,23 +560,10 @@ def test_a_value_that_others_nearly_hide_keeps_its_error():
     information ``2 a^2 / (1 + 2 a^2)`` about it, and the third record adds one.
     """
     size = 1e9
-    near = NearLaw(
-        mean=jnp.zeros(3),
-        status=jnp.zeros(3, int),
+    near = by_hand(
         response=jnp.array([[size, size], [size, size], [1.0, 0.0]]),
-        point=jnp.zeros(2),
-        belief=Gaussian(("x", "y"), jnp.zeros(2), jnp.eye(2)),
         noise=(jnp.eye(3),),
-        memories_s=jnp.ones((1, 2)),
-        settle_s=jnp.zeros((1, 2)),
-        parts={},
-        view=(0,),
-        start_s=jnp.zeros(1),
-        stop_s=jnp.ones(1),
-        live_s=jnp.ones(1),
         n_frames=jnp.ones(1),
-        pixels=(),
-        exposures=("one",),
     )
     np.testing.assert_allclose(near.width("x"), 0.5**0.5, rtol=1e-9)
 

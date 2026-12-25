@@ -28,7 +28,13 @@ from skyscapes.light import sources
 from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import FlatStar, Planet, Scene
 
-from coronagraphoto.exposure import Exposure, Frame, check_exposures, prepare
+from coronagraphoto.exposure import (
+    Exposure,
+    Frame,
+    check_exposures,
+    for_each,
+    prepare,
+)
 from coronagraphoto.observation import collect
 from coronagraphoto.observatory import Instrument, Observatory, Telescope, ZeroPoint
 
@@ -306,6 +312,12 @@ def test_the_whole_of_filter_and_detector_is_in_the_response():
     for gain in (RIPPLES, np.roll(RIPPLES, 3), 0.5 * RIPPLES):
         due = through(RIPPLES_NM, gain)
         np.testing.assert_allclose(electrons(gain), due, rtol=1e-12)
+    # One node holds the light too, where filter and yield both change within a step.
+    alone = one(rule=BandRule.from_band(BAND, order=1)).instruments["blue"]
+    light = alone.rule.weights_nm @ alone.response(
+        here.telescope, here.detectors["chip"]
+    )
+    np.testing.assert_allclose(light, through(RIPPLES_NM, RIPPLES), rtol=1e-12)
     other = np.where(RIPPLES_NM > 512, 0.5, 0.0) * (RIPPLES_NM < 519)
     for gain, same in ((0.5 * RIPPLES, True), (other, False)):
         rule = one(gain=Transmission(RIPPLES_NM, gain)).instruments["blue"].rule
@@ -519,6 +531,7 @@ def test_parts_that_do_not_fit_are_refused():
     """Fails if a gain in percent, or a wrong part, passes silently."""
     for changes, error, words in (
         ({"gain": Transmission([500.0, 520.0], [50, 50])}, ValueError, "throughput"),
+        ({"cosmic_ray_survival": 90.0}, ValueError, "cosmic_ray_survival"),
         ({"detector": 3}, TypeError, "detector must be of type str"),
     ):
         with pytest.raises(error, match=words):
@@ -767,6 +780,13 @@ def test_a_saved_record_comes_back_the_same(observatory):
         np.testing.assert_array_equal(old, new)
 
 
+def test_items_of_two_kinds_come_back_in_their_places():
+    """Fails if a loop over exposures of two shapes mixes up their results."""
+    sizes = 2, 3, 3, 2
+    items = [jnp.full(size, i + 1.0) for i, size in enumerate(sizes)]
+    np.testing.assert_array_equal(for_each(jnp.sum, items), [2.0, 6.0, 9.0, 8.0])
+
+
 def test_modes_that_drift_together_are_predicted_together(observatory):
     """Fails if an exposure without a slew loses how two modes go with each other."""
     push = [[4.0, 1.0], [1.0, 1.0]]
@@ -862,11 +882,15 @@ def test_cosmic_rays_are_lost_beside_a_measured_rate_too():
 
 @pytest.mark.parametrize(("order", "marked"), [(None, False), (2, True)])
 def test_the_rule_reaches_the_pixels_or_they_are_marked(order, marked):
-    """Fails if pixels beyond what the nodes hold carry no mark, or get no nodes."""
-    wide = Band(480.0, 620.0)
+    """Fails if pixels beyond what the nodes hold carry no mark, or get no nodes.
+
+    The detector has been moved, so its far corner lies farther from the star.
+    """
+    wide, shift = Band(480.0, 620.0), (0.5, -0.2)
     rule = BandRule.from_band(wide, order=order)
     gain = Transmission([480.0, 620.0], [0.5, 0.5])
-    part = camera(optics=Sized(jnp.asarray(0.6)), rule=rule, gain=gain)
+    spot = Sized(jnp.asarray(0.6))
+    part = camera(optics=spot, rule=rule, gain=gain, pose=Pose(shift))
     made = Observatory(Telescope(20.0), {"chip": sensor()}, {"blue": part})
     rule = made.instruments["blue"].rule
     model = GridPhysicalModel(
@@ -889,7 +913,7 @@ def test_the_rule_reaches_the_pixels_or_they_are_marked(order, marked):
     ready = prepare({"star": scene}, made, exposure(start_s=0.0))
     x, y = ready.detector.charge_grid.coordinates()
     lod = made.instruments["blue"].optics.lod_arcsec(wide.center_nm)
-    far = np.hypot(x, y) > rule.held_lod() * lod
+    far = np.hypot(x - shift[0], y - shift[1]) > rule.held_lod() * lod
     words = np.asarray(collect(ready).charge.status)
     unknown = np.any((words & PIXEL_UNKNOWN) != 0, axis=0)
     np.testing.assert_array_equal(unknown, far)

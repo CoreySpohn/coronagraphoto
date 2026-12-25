@@ -12,7 +12,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from hwoutils.status import MISFIT_LEFT_OUT
+from hwoutils.status import MISFIT_LEFT_OUT, PIXEL_UNKNOWN
 from optixstuff.light import Wavefront
 from priorities import Gaussian, Process
 from scipy.stats import chi2, norm
@@ -22,7 +22,7 @@ from coronagraphoto.frames import simulate
 from coronagraphoto.leftover import Leftover
 from coronagraphoto.observation import collect, read
 from coronagraphoto.observatory import Observatory, Telescope
-from coronagraphoto.visit import Shared, law, settled
+from coronagraphoto.visit import Shared, _judge, law, settled
 from tests.test_visit import MODES, SKY, frames_of, telescope, visit
 
 pytestmark = pytest.mark.float64_only(reason="starlight of thousands of electrons")
@@ -239,19 +239,31 @@ def test_light_beyond_the_squares_is_seen():
 @vv.case("joint-likelihood", "code-verification")
 @pytest.mark.medium(reason="three laws of one to three exposures")
 def test_a_star_image_that_one_roll_sees_is_marked():
-    """Fails if one roll passes for two, or a reference star does not count."""
+    """Fails if one roll passes for two, or a reference star does not count.
+
+    Of two images one that saw a single roll is enough.
+    """
     observatory = telescope(MODES[1:], n=3, sigma_nm=1e-3)
     exposures = (
         visit("one", 0.0, 70),
         visit("again", 1100.0, 70 + 360),
         visit("turned", 2200.0, 110),
         visit("other", 3300.0, 70, "reference"),
+        visit("last", 4400.0, 150),
     )
-    for chosen, marked in (((0, 1), True), ((0, 2), False), ((0, 3), False)):
-        some = [exposures[i] for i in chosen]
-        image = Leftover([e.identity for e in some], floor=1e-9, common=1)
+    for chosen, marked in (
+        ([(0, 1), (2, 4)], True),
+        ([(0, 2)], False),
+        ([(0, 3)], False),
+    ):
+        some = [exposures[i] for i in sum(chosen, ())]
+        image = [
+            Leftover([exposures[i].identity for i in one], floor=1e-9, common=1)
+            for one in chosen
+        ]
         joint = law_of(observatory, some, image=image)
-        score, _ = joint.given(frames_of(joint.pixels.center, some))
+        center = jnp.stack(joint.by_exposure(joint.pixels.center))
+        score, _ = joint.given(frames_of(center, some))
         assert bool(score.status == MISFIT_LEFT_OUT) is marked
         assert ("one roll alone" in score.reason) is marked
 
@@ -316,6 +328,12 @@ def test_the_reason_says_what_to_do():
     )
     broken, _ = joint.given((called_good, frames[1]))
     assert broken.reason == "the score is refused: NONFINITE"
+    # A camera without light in one exposure, at the drift that was found.
+    data, words, there = joint._look_again(good._scored.belief)
+    dark = data, words.at[1].set(PIXEL_UNKNOWN), there
+    camera = joint.camera.point, joint.camera.gain
+    shift = _judge(joint.pixels, good._scored, *joint.ordered(frames), dark, *camera)[1]
+    assert np.all(np.isinf(shift))
 
 
 @pytest.mark.medium(reason="two laws that are refused")

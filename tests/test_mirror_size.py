@@ -6,6 +6,8 @@ for the size, with its mask, pixels and pose scaled by 1/s in angle and no
 ``diameter_m``, records the same as one drawing at that size.
 """
 
+import dataclasses
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -45,7 +47,7 @@ from coronagraphoto.aperture_counts import (
 )
 from coronagraphoto.exposure import Exposure, prepare
 from coronagraphoto.observation import COMPONENTS, collect, source_response
-from coronagraphoto.observatory import Instrument, Observatory, Telescope
+from coronagraphoto.observatory import Instrument, Observatory, Telescope, ZeroPoint
 
 D0 = 6.5
 SIZES = (5.0, 8.0, 15.0)
@@ -414,20 +416,29 @@ class Undrawn(Even):
 
 
 def test_optics_without_a_share_take_the_area_of_the_mirror_as_drawn():
-    """Fails if the typed area of the drawing is not scaled by the square of s."""
+    """Fails if an area or a rate of the drawing is not scaled by the square of s."""
     with pytest.raises(ValueError, match="open share"):
         observatory(Silent(), chip(shape=9), Telescope(diameter_m=8.0))
     made = observatory(Silent(), chip(shape=9), Telescope(25.0, diameter_m=8.0))
-    got = made.instruments["cam"].collecting_area_m2(made.telescope)
-    np.testing.assert_allclose(got, 25.0 * (8.0 / D0) ** 2)
+    part, detector = made.instruments["cam"], made.detectors["chip"]
+    np.testing.assert_allclose(
+        part.collecting_area_m2(made.telescope), 25.0 * (8.0 / D0) ** 2
+    )
+    measured = ZeroPoint(1e8, Transmission([500.0, 520.0], [1.0, 1.0]), None)
+    part = dataclasses.replace(part, gain=measured)
+    drawn, wide = (part.response(t, detector) for t in (Telescope(25), made.telescope))
+    np.testing.assert_allclose(wide, (8.0 / D0) ** 2 * drawn)
 
 
 def test_optics_of_two_sizes_need_the_size_of_the_mirror():
-    """Fails if drawings for two mirrors stand behind one without saying its size."""
+    """Fails if drawings for two mirrors stand behind one without saying its size.
+
+    Mirrors of 6.5 and 6.2 m are two, also if somebody meant one.
+    """
     gain = Transmission([495.0, 525.0], [PASSED, PASSED])
     instruments = {
         "large": Instrument(toy(), "chip", RULE, gain),
-        "small": Instrument(toy(3.0), "chip", RULE, gain),
+        "small": Instrument(toy(6.2), "chip", RULE, gain),
     }
     chips = {"chip": chip(shape=9)}
     with pytest.raises(ValueError, match="different sizes"):
@@ -455,5 +466,8 @@ def test_a_planet_is_refused_within_reach_of_a_source_on_the_sky():
         if refused:
             with pytest.raises(ValueError, match="of this place"):
                 source_response(sky, made, visit, offset_arcsec=offset)
+            # A planet that the scene marks as absent is in nobody's way.
+            gone = eqx.tree_at(lambda s: s.valid, sky["a"], jnp.array([False]))
+            source_response({"a": gone}, made, visit, offset_arcsec=offset)
         else:
             source_response(sky, made, visit, offset_arcsec=offset)

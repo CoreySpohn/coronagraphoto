@@ -17,7 +17,13 @@ from scipy.ndimage import gaussian_filter
 
 from coronagraphoto.exposure import prepare
 from coronagraphoto.frames import simulate
-from coronagraphoto.leftover import Follows, Leftover, Share, learn_leftover
+from coronagraphoto.leftover import (
+    Follows,
+    Leftover,
+    Share,
+    learn_leftover,
+    light_of,
+)
 from coronagraphoto.observation import collect
 from coronagraphoto.visit import law
 from tests.test_visit import SKY, system, telescope, visit
@@ -52,37 +58,42 @@ def test_the_size_and_the_table_are_those_by_hand():
     """Fails if a share, a correlation or a followed number goes to the wrong place.
 
     Two stars share a pattern to 0.6. What follows the pointing is unknown in size, and
-    what follows a warmth is as large as the leftover itself for each degree. The
+    what follows a warmth is half as large as the leftover itself for each degree. The
     detector sits beside the axis, so the star and the planet lie elsewhere on it, and
-    the pixels near the planet hold its brightest one.
+    the pixels near the planet hold its brightest one. The mirror is wider than its
+    drawing, and all distances are angles on the sky.
     """
     exposures = dithered("aarra")
     names = [e.identity for e in exposures]
     warm = dict(zip(names, (1.0, 2.0, -1.0, 4.0, 6.0), strict=True))
-    follows = "pointing", Follows(warm, width=1.0)
-    shift = np.array([-0.06, -0.04])
+    follows = "pointing", Follows(warm, width=0.5)
+    shift, wider = np.array([-0.06, -0.04]), 1.25
+    observatory = telescope(n=9)
     observatory = eqx.tree_at(
-        lambda o: o.instruments["band"].pose,
-        telescope(n=9),
-        Pose(shift),
+        lambda o: (o.instruments["band"].pose, o.telescope),
+        replace(observatory, settings={}),
+        (
+            Pose(shift),
+            replace(observatory.telescope, area_m2=None, diameter_m=wider * 6.5),
+        ),
         is_leaf=lambda x: x is None,
     )
-    light = Leftover(names, SHARE, 1e-7, NEAR, common=0.6, follows=follows)
+    light = Leftover(names, SHARE, 1e-9, NEAR, common=0.6, follows=follows)
     joint = law(SKY, observatory, exposures, image=light)
     seen, close = joint.pixels.image, joint.near([(0.0, 0.22, 0.06)])
 
     x, y = observatory.detectors["array"].grid.coordinates()
-    x, y = x - shift[0], y - shift[1]
+    x, y = (x - shift[0]) / wider, (y - shift[1]) / wider
     for i, exposure in enumerate(exposures):
         ready = prepare(SKY, observatory, exposure)
         light = collect(ready)
         star = np.asarray(light.charge.data[0])
-        right, up = PLACES_MAS[i]  # and the telescope is off by (3, 1)
-        far = np.hypot(x - 1e-3 * (right + 3), y - 1e-3 * (up + 1))
+        right, up = PLACES_MAS[i]
+        far = np.hypot(x - 1e-3 * right, y - 1e-3 * up)
         share = np.interp(far, [0.05, 0.3], [0.1, 0.02])
         size = share * gaussian_filter(star, 2, mode="nearest")
-        wanted = size + 1e-7 * light.starlight_e
-        np.testing.assert_allclose(seen.size[i], wanted, rtol=1e-3)
+        wanted = size + 1e-9 * light.starlight_e
+        np.testing.assert_allclose(seen.size[i], wanted, rtol=1e-9)
         planet = np.asarray(light.charge.data[1])
         assert exposure.target != "a" or close[i].ravel()[planet.argmax()]
 
@@ -92,7 +103,7 @@ def test_the_size_and_the_table_are_those_by_hand():
     np.testing.assert_allclose(both, np.where(star[:, None] == star, 1, 0.6))
     degrees = np.array([1.0, 2, -1, 4, 6])
     mean = np.array([3.0, 1.5])[star]
-    each = np.eye(2)[star] * (degrees - mean)[:, None]
+    each = 0.5 * np.eye(2)[star] * (degrees - mean)[:, None]
     np.testing.assert_allclose(seen.loads[:, 2:], each, atol=1e-12)
     places = np.array(PLACES_MAS) * 1e-3
     middle = np.stack([places[star == k].mean(axis=0) for k in (0, 1)])[star]
@@ -183,43 +194,49 @@ def test_learning_finds_the_light_that_was_drawn():
     Learning starts from white noise of one share, 1,000 below the truth in log density,
     and has to end about as high as the truth. The stamp of the star shows some 10
     independent values of the light, so the shares and the correlations are known to a
-    quarter. Fails if a share or a scale stays where it started, if pixels that are not
-    known count, or if the learned numbers may judge the planet whose light is in them.
+    quarter. A share at 3 arcsec has no pixel, so it stays, and ends nothing. A planet
+    that is far brighter than the star is left out by its place. Fails if a share or a
+    scale stays where it started, if pixels that are not known or are left out count, or
+    if the learned numbers may judge a planet whose light is in them.
     """
     exposures = dithered(seconds=3e5)  # so that the light is above the noise all over
     observatory = telescope(n=33)
     names = [e.identity for e in exposures]
     fine = Grain(np.exp(-0.5 * np.hypot(*np.mgrid[-4:5, -4:5]) ** 2 / 0.8**2))
     truth = Leftover(names, Share([0.1, 0.5], [0.1, 0.4]), 0, fine, None, "pointing")
-    start = replace(truth, share=Share([0.1, 0.5], [0.05, 0.05]), grain=None)
+    share = Share([0.1, 0.5, 1.5, 3.0], [0.05, 0.05, 0.05, 0.07])
+    start = replace(truth, share=share, grain=None)
 
     def of(leftover):
         return law(SKY, observatory, exposures, image=leftover)
 
     real = of(truth)
     frames, _ = real.sample(jax.random.key(1))
-    told = learn_leftover(of(start), frames)
-    ratio = told.share.values / truth.share.values
+    place = 0.0, 0.22, 0.12  # the planet of this star is 0.22 arcsec north
+    places, near = [(0.3, 0.0, 0.05), place], real.near([place])
+    bright = [
+        replace(f, data=f.data + 10 * f.data.max() * at)
+        for f, at in zip(frames, near, strict=True)
+    ]
+    told = learn_leftover(of(start), bright, places)
+    ratio = told.share.values[:2] / truth.share.values
     found, wanted = (
         [one.on((33, 33)).alike(step)[16, 16] for step in ((0, 1), (2, 0))]
         for one in (told.grain, fine)
     )
 
-    # The planet of this star is 0.22 arcsec north, and its light was in the frames.
-    place = 0.0, 0.22, 0.12
-    apart = replace(told, share=replace(told.share, left_out=[place]))
-    joint = of(apart)
-    better, right = (one.given(frames)[0].log_prob for one in (joint, real))
+    better, right = (one.given(frames)[0].log_prob for one in (of(told), real))
     assert better > right - 25
-    assert np.all((ratio > 0.5) & (ratio < 2))
+    assert np.all((ratio > 0.5) & (ratio < 2)) and told.share.values[3] == 0.07
     np.testing.assert_allclose(found, wanted, atol=0.25)
-    assert told.share.learned_from == tuple(names) and told.share.left_out == ()
+    assert told.share.learned_from == tuple(names)
+    assert told.share.left_out == tuple(places)
+    # Without its place the light of this planet was in the numbers.
     with pytest.raises(ValueError, match=r"'e0'.*planet 0 of 'a'"):
-        of(told)
-    seen = joint.near([place])
+        of(replace(told, share=replace(told.share, left_out=())))
     planet = collect(prepare(SKY, observatory, exposures[1])).charge.data[1]
-    assert seen[1].ravel()[jnp.argmax(planet)]
-    np.testing.assert_allclose(seen.sum(axis=(1, 2)), np.pi * 2.4**2, atol=5)
+    assert near[1].ravel()[jnp.argmax(planet)]
+    np.testing.assert_allclose(near.sum(axis=(1, 2)), np.pi * 2.4**2, atol=5)
 
 
 @pytest.mark.medium(reason="a few turns of learning on four exposures")
@@ -256,6 +273,10 @@ def test_what_makes_no_sense_is_refused():
     refused("floor of a leftover is a standard deviation", 0.1, -1.0)
     refused("Say how far their patterns go together", 0.1)
     refused("common is a correlation of 2 patterns", 0.1, common=1.1)
+    # Three patterns cannot all be opposite to each other.
+    three = [replace(e, target=t) for e, t in zip(exposures, "abcab", strict=True)]
+    with pytest.raises(ValueError, match=r"of 3 patterns, above -0\.5"):
+        light_of(Leftover(names, 0.1, common=-0.6), three, None, None, None, None)
     refused("follows 'pointing' or numbers", 0.1, common=1, follows="warmth")
     refused(r"\['e1', 'e2'", 0.1, common=1, follows=Follows({"e0": 1.0}))
     with pytest.raises(ValueError, match="needs a width above 0"):

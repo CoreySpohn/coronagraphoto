@@ -575,8 +575,8 @@ def test_a_path_above_the_resolution_is_marked():
     """Fails if a long path has no mark, a short one has, or what holds still has one.
 
     A circular orbit of 0.1 arcsec moves by lambda/D (0.105 arcsec) in 64 days, and a
-    turn by 20 degrees moves a planet at 0.3 arcsec as far. In the disk each pixel has
-    an arc of its own: the test optic resolves 1 arcsec, which a turn of two radians
+    turn back by 20 degrees moves a planet at 0.3 arcsec as far. In the disk each pixel
+    has an arc of its own: the test optic resolves 1 arcsec, which a turn of two radians
     draws at 0.5 arcsec.
     """
     toy = ToyCoronagraph(BAND, 6.5, 1.4, stop=0.55, order=24)
@@ -590,7 +590,7 @@ def test_a_path_above_the_resolution_is_marked():
 
     for axis_AU, short, long in (
         (1.0, (60, 0), (68, 0)),
-        (3.0, (0.01, 19), (0.01, 21)),
+        (3.0, (0.01, -19), (0.01, -21)),
     ):
         np.testing.assert_array_equal(words(axis_AU, *short), 0)
         marked = words(axis_AU, *long)

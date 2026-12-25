@@ -593,7 +593,8 @@ def test_a_place_that_cannot_be_counted_is_marked(table):
 def test_a_planet_that_moves_is_marked():
     """Fails if a planet that crosses the circle is read as one that holds still.
 
-    In 4e4 s it moves by less than a tenth of lambda/D, in 7e5 s by 1.3.
+    In 4e4 s it moves by less than a tenth of lambda/D, in 7e5 s by 1.3. A mirror that
+    is twice as wide as its drawing sees each way twice as long against the circle.
     """
     sky = scene(axes_AU=(0.36,))
     for frames, word in ((400, 0), (7000, BLUR_LEFT_OUT)):
@@ -604,6 +605,10 @@ def test_a_planet_that_moves_is_marked():
         table = reduce_to_apertures(ready, CIRCLE, near)
         got = around.counts(table, around.offset_arcsec, PERFECT)
         assert got.status == word and np.isfinite(got.visit_time_s(around.flux, 7.0))
+    for radii, word in ((0.2, 0), (0.3, BLUR_LEFT_OUT)):
+        moved = jnp.float64(radii * CIRCLE.radius_lod * LOD)
+        wide = replace(around, magnification=jnp.float64(2.0), moved_arcsec=moved)
+        assert wide.counts(table, around.offset_arcsec / 2, PERFECT).status == word
 
 
 @vv.case("aperture-sums", "code-verification")
@@ -1141,8 +1146,9 @@ def test_a_table_and_its_observatory_say_the_same(differs):
         return Observatory(Telescope(area, drift), {"chip": detector}, {"cam": part})
 
     if differs == "area":
-        with pytest.raises(ValueError, match="entrance pupil"):
-            made(area=2 * area)
+        for wrong in (0.5, 2.0):
+            with pytest.raises(ValueError, match="entrance pupil"):
+                made(area=wrong * area)
         return
     if differs == "lattice":
         points = lattice()
