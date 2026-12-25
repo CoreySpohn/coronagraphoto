@@ -269,6 +269,18 @@ def test_a_dither_that_nobody_spoke_of_has_a_limit(pixels):
     is_the_dense_law(joint, written_out(joint, tables))
 
 
+@pytest.mark.medium(reason="two simulated visits of five exposures")
+def test_a_simulated_dither_does_not_hold_the_limit():
+    """Fails if frames get the most light that could follow the pointing."""
+    exposures, observatory = dithered(), telescope(n=9)
+    names = [e.identity for e in exposures]
+    told, still = (Leftover(names, SHARE, follows=x) for x in (None, ()))
+    key = jax.random.key(1)
+    drawn = [simulate(SKY, observatory, exposures, key, image=x) for x in (told, still)]
+    for one, other in zip(*drawn, strict=True):
+        np.testing.assert_array_equal(one.data, other.data)
+
+
 @pytest.mark.medium(reason="laws of two exposures, and two that are compiled")
 def test_a_step_of_next_to_nothing_takes_nothing_from_a_planet():
     """Two rolls 1e-3 mas apart know a planet as well as two at one place.

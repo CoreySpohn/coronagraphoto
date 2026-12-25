@@ -132,8 +132,9 @@ class Follows(eqx.Module):
     of the light in the mean of the exposures is as far from normal as before: quoted
     errors were 2.0 times too small at 3 lambda/D and 2.1 times at 4, over 48 pairs of
     stars with learned shares. For two rolls and a step far below that the error goes
-    over to the one of no step. Draws of frames hold the whole limit, which is more than
-    a telescope does: state a width to draw some.
+    over to the one of no step. A draw of the law holds the whole limit, which is more
+    than a telescope does. :func:`~coronagraphoto.frames.simulate` draws none of it:
+    state a width to draw some.
 
     **A width that you give** is taken as it is, with the grain. One matrix then links
     all pixels of all patterns, and a score of five exposures of 40 by 40 pixels takes
