@@ -759,6 +759,18 @@ def test_a_saved_record_comes_back_the_same(observatory):
         np.testing.assert_array_equal(old, new)
 
 
+def test_modes_that_drift_together_are_predicted_together(observatory):
+    """Fails if an exposure without a slew loses how two modes go with each other."""
+    push = [[4.0, 1.0], [1.0, 1.0]]
+    drift = Process.from_covariance(("tip", "focus"), push, [900.0, 5e3])
+    telescope = replace(observatory.telescope, drift=drift)
+    ready = prepare(SKY, replace(observatory, telescope=telescope), exposure())
+    root = ready.predicted_wavefront().spread_nm
+    now = drift.covariance([0.0])[0, :, 0]
+    assert abs(now[0, 1]) > 0.5
+    np.testing.assert_allclose(root @ root.T, now, rtol=1e-12)
+
+
 def test_new_names_and_values_do_not_compile_again(observatory):
     """Fails if a name, a time, a roll, a plan or a value of the hardware is static."""
     traces = []

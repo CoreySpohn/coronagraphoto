@@ -17,6 +17,7 @@ from physicaloptix.elements import ModeBasis
 from physicaloptix.linearize import linearize
 from physicaloptix.path import OpticalPath, Stage
 from physicaloptix.transforms import Fraunhofer
+from priorities import product_correlation
 
 from coronagraphoto.exposure import prepare
 from coronagraphoto.observation import collect
@@ -82,7 +83,7 @@ def images(process, exposure, times_s, count):
 
     @jax.jit
     def change(key):
-        return charge(process.draw(key, times_s, renormalize=False).nm) - still
+        return charge(process.draw(key, times_s).nm) - still
 
     keys = jax.random.split(jax.random.PRNGKey(0), count)
     return np.asarray(jax.lax.map(change, keys))
@@ -100,8 +101,8 @@ def test_exposures_have_the_moments_that_the_process_states(process, memories):
     instant and 0.7 for the long exposure, and so is the variance of a pixel, 4.9 and
     2.4 percent. The interference with the still light is 36 percent of the variance at
     an instant. In the long exposure the variance is 8 times smaller: the interference
-    by ``exposure_neff``, and the halo by the same integral over the square of the
-    autocorrelation.
+    falls as the variance of the mean of a mode does, and the halo by the same average
+    of the square of the correlation.
     """
     seconds, draws = memories * MEMORY_S, 800
     exposure = visit("one", 500.0, seconds=seconds)
@@ -118,13 +119,10 @@ def test_exposures_have_the_moments_that_the_process_states(process, memories):
     # The interference is linear in the modes, and the halo is their square.
     halo = moments.gamma_pixel_map**2 + jnp.abs(moments.p_pixel_map) ** 2
     halo = halo / process.response.input_energy[0] ** 2
-    lag_s = np.linspace(0.0, seconds, 2001)
-    rho = np.asarray(process.autocorrelation(lag_s))[0]
-    left = [
-        2 * np.trapezoid((seconds - lag_s) * rho**power, lag_s) / seconds**2
-        for power in (1, 2)
-    ]
-    var = left[0] * (moments.var_map - halo) + left[1] * halo
+    over, memory_s = ([0.0], [seconds]), process.drift.tau_s[0]
+    beat = process.drift.covariance(*over)[0, 0, 0, 0] / process.drift.sigma[0] ** 2
+    square = product_correlation(jnp.array([memory_s, memory_s]), None, *over)[0, 0]
+    var = beat * (moments.var_map - halo) + square * halo
     var = scale**2 * np.asarray(var)[middle, middle]
     off = (seen - seen.mean(axis=0)) ** 2
     for each, stated, limit in ((seen, mean, 0.025), (off, var, 0.07)):

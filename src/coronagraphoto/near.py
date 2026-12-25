@@ -38,7 +38,7 @@ from jax.scipy.linalg import block_diag, solve_triangular
 from jax.typing import ArrayLike
 from optixstuff.light import Lattice, Wavefront
 from optixstuff.starlight import Ripples, Starlight, spread_power, wave_axis
-from priorities import Factor, Gaussian, correlation, window_correlation
+from priorities import Factor, Gaussian, product_correlation
 from skyscapes.light import sources
 from skyscapes.scene import Scene
 
@@ -80,9 +80,10 @@ class NearLaw(eqx.Module):
         belief: What is believed about them before the frames.
         noise: Covariance of the noise between the pixels of each exposure.
         memories_s: Memories of the one or two histories that each part of the starlight
-            varies with, shape ``(T, 2)``, infinite where there is no second one.
+            varies with, shape ``(T, 2)``, infinite where there is no second one. They
+            are those of the pieces of the drift and of the unknown errors.
         settle_s: Their settling times, in the same way, zero for a history that
-            follows at once.
+            follows at once. None where all of them do.
         parts: The parts between the pixels of two views of the star, in squared records
             per second, ``(T, P, P')`` for each pair of views ``i <= j``.
         view: For each exposure, which view of the star it has.
@@ -100,7 +101,7 @@ class NearLaw(eqx.Module):
     belief: Gaussian
     noise: tuple[Array, ...]
     memories_s: Array
-    settle_s: Array
+    settle_s: Array | None
     parts: dict[tuple[int, int], Array]
     view: tuple[int, ...] = eqx.field(static=True)
     start_s: Array
@@ -210,18 +211,11 @@ class NearLaw(eqx.Module):
 def _starlight(near: NearLaw, stretch) -> Array:
     ends = np.cumsum([0, *(len(noise) for noise in near.noise)])
 
-    def average(times):
-        memories_s, settle_s = times
-
-        def both(lag_s):
-            one, other = map(_alike, (lag_s, lag_s), memories_s, settle_s)
-            return one * other
-
-        return window_correlation(both, near.start_s, near.stop_s)
-
     # A longer visit is a shorter memory and settling time.
-    times = near.memories_s / stretch, near.settle_s / stretch
-    alike = jax.lax.map(average, times)
+    settle_s = None if near.settle_s is None else near.settle_s / stretch
+    alike = product_correlation(
+        near.memories_s / stretch, settle_s, near.start_s, near.stop_s
+    )
     alike = alike * stretch**2 * jnp.outer(near.live_s, near.live_s)
     total = jnp.zeros((ends[-1], ends[-1]))
     for (i, j), parts in near.parts.items():
@@ -233,13 +227,6 @@ def _starlight(near: NearLaw, stretch) -> Array:
         across = jnp.transpose(block, (2, 3, 0, 1))
         total = total.at[columns[:, :, None, None], rows].set(across)
     return total
-
-
-def _alike(lag_s, memory_s, settle_s):
-    """Return how alike a history is after a time. It follows at once where zero."""
-    at_once = settle_s == 0
-    settled = correlation(lag_s, memory_s, jnp.where(at_once, 1.0, settle_s))
-    return jnp.where(at_once, jnp.exp(-lag_s / memory_s), settled)
 
 
 @eqx.filter_jit
@@ -437,14 +424,14 @@ def _look(optics, nodes_nm, wavefronts, pose, star, drift, errors, axis, patch, 
         pose: Where the detector sits, or None.
         star: Its place and diameter, and the electrons per second at each node that one
             of the four places in a pixel stands for, for a field of one per arcsecond.
-        drift: Standard deviation, memory and settling time of each mode, the last
-            None for modes that follow at once.
+        drift: The pieces of the drift: how far each moves each mode, its memory and its
+            settling time, the last None for pieces that follow at once.
         errors: The unknown errors of the visit, each with whether it reaches here.
         axis: Cycles per meter of the ripples along each axis, or None without errors.
         patch: The pixels.
         size: Magnification of the pupil, or None.
     """
-    (names, command), (place, diameter, electrons), (sigma, tau_s, settle_s) = (
+    (names, command), (place, diameter, electrons), (gain_nm, tau_s, settle_s) = (
         wavefronts,
         star,
         drift,
@@ -493,7 +480,7 @@ def _look(optics, nodes_nm, wavefronts, pose, star, drift, errors, axis, patch, 
         settle = jnp.concatenate((modes_s, *map(jnp.atleast_1d, errors_s)))
     return Starlight(
         root * known,
-        root * sigma[:, None, None] * jnp.moveaxis(slopes, -1, 0),
+        root * jnp.moveaxis(slopes @ gain_nm, -1, 0),
         replace(ripples, answer=root[..., None, None] * ripples.answer),
         *powers,
         jnp.repeat(nodes_nm, copies),
@@ -602,7 +589,7 @@ def _view_stars(exposures, ready, patches, drift):
                 (drift.names, one.command),
                 instrument.pose,
                 star,
-                (drift.sigma, drift.tau_s, drift.settle_s),
+                (drift.gain, drift.tau_s, drift.settle_s),
                 errors,
                 axis,
                 patch,
@@ -635,6 +622,11 @@ def _check(exposures, ready, state, drift) -> None:
             raise ValueError("this law holds images, and not spectra")
         if not one.detector.gaussian_reads:
             raise ValueError("the record of this detector is not linear in the light")
+    if drift.stir is not None:
+        raise ValueError(
+            "this law takes a drift whose pieces are pushed apart from each other, and "
+            "the drift of this telescope has noise that they share (Process.stir)"
+        )
     _require_settled(state, drift)
 
 
@@ -761,7 +753,7 @@ def law_near(
         belief=joint.belief.select(joint.belief.names[: point.size]),
         noise=noise,
         memories_s=pairs[0, 0][0],
-        settle_s=pairs[0, 0][1],
+        settle_s=None if views[0].settle_s is None else pairs[0, 0][1],
         parts={pair: parts for pair, (*_, parts) in pairs.items()},
         view=tuple(view),
         start_s=jnp.stack([one.start_s for one in ready]),
