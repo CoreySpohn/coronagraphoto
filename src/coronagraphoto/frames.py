@@ -95,7 +95,8 @@ def simulate(
         mine = _named_key(image_key, *sorted(one.exposures))
         light = [jnp.stack([seen[i][k] for i in at]) for k in (2, 3)]
         some = [exposures[i] for i in at], [prepared[i] for i in at]
-        drawn = light_of(one, *some, *light).patterns().sample(mine)
+        electrons = jnp.ones((len(at), 1, 1))  # as the detector gathers them
+        drawn = light_of(one, *some, *light, electrons).patterns().sample(mine)
         for i, more in zip(at, drawn, strict=True):
             seen[i][0] = seen[i][0] + more
     return _read_each(read_key, exposures, prepared, seen)

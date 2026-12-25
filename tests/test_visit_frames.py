@@ -15,6 +15,7 @@ from hwoutils.status import NONFINITE, REJECTED
 from optixstuff import FramePlan, Pointing
 from optixstuff.light import Wavefront
 from priorities import Gaussian, GridNoise
+from scipy.ndimage import gaussian_filter
 
 import coronagraphoto.visit as visit_module
 from coronagraphoto.exposure import Frame, check_exposures, prepare
@@ -375,14 +376,29 @@ def counted(frame_s, frames):
 
 @vv.case("joint-likelihood", "code-verification")
 def test_a_law_of_counted_frames_has_the_moments_of_the_detector():
-    """Fails if a law of counts takes another variance than that of the counts."""
+    """Fails if a law of counts takes another variance than that of the counts.
+
+    Leftover light adds what the detector counts of it in the light that a pixel holds,
+    which is here a half less in the fullest pixel than in the emptiest.
+    """
     observatory, exposures, state = counted(20.0, 100)
-    joint = law(SKY, observatory, exposures, state)
+    names = [one.identity for one in exposures]
+    leftover = Leftover(names, share=0.1, floor=1e-9)
+    joint = law(SKY, observatory, exposures, state, image=leftover)
     chip, plan = observatory.detectors["array"], exposures[0].plan
     for noise, charge in zip(joint.pixels.noise.after, joint.charge, strict=True):
         np.testing.assert_allclose(noise, chip.variance(charge, plan), rtol=1e-12)
     np.testing.assert_array_equal(joint.pixels.noise.before, 0.0)
     assert np.all(joint.pixels.center < 100)
+    for size, charge, one in zip(
+        joint.pixels.image.size, joint.charge, exposures, strict=True
+    ):
+        star = collect(prepare(SKY, observatory, one))
+        light = 0.1 * gaussian_filter(star.charge.data[0], 2, mode="nearest")
+        light = light + 1e-9 * star.starlight_e
+        more, less = (chip.read_out(charge + x * light, plan) for x in (0.01, -0.01))
+        np.testing.assert_allclose(size, (more - less) / 0.02, rtol=1e-3)
+        assert size.min() < 0.8 * size.max()
 
 
 @vv.case("joint-likelihood", "uncertainty-quantification")

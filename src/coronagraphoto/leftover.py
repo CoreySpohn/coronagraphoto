@@ -244,9 +244,10 @@ class LeftoverLight(eqx.Module):
 
     Attributes:
         leftover: The leftover, as it stands in the law.
-        starlight: Modeled light of the star in the units of the record before pixels
-            are coupled, ``(E, ny, nx)`` on ``detector.charge_grid``.
-        starlight_e: Electrons that the star gives at the pupil, in the same units.
+        starlight: Modeled electrons of the star before pixels are coupled,
+            ``(E, ny, nx)`` on ``detector.charge_grid``.
+        starlight_e: Electrons that the star gives at the pupil, ``(E,)``.
+        adds: What an electron adds to the record, ``(E, 1, 1)`` or for each pixel.
         distance_arcsec: Distance of each pixel from the star, on the sky.
         place_arcsec: Where the star is on the detector ``(E, 2)``, on the sky.
         stars: For each exposure the number of its star, or -1 for one that the leftover
@@ -256,6 +257,7 @@ class LeftoverLight(eqx.Module):
     leftover: Leftover
     starlight: Array
     starlight_e: Array
+    adds: Array
     distance_arcsec: Array
     place_arcsec: Array
     names: tuple[str, ...] = eqx.field(static=True)
@@ -269,7 +271,7 @@ class LeftoverLight(eqx.Module):
         if one.share is not None:
             size = size + jax.vmap(one.share.of)(self.starlight, self.distance_arcsec)
         sees = jnp.array(self.stars)[:, None, None] >= 0
-        size = jnp.where(sees, size, 0.0)
+        size = jnp.where(sees, size, 0.0) * self.adds
         return Patterns(size, *self._tables(), one.grain)
 
     def _tables(self) -> tuple[Array | None, Array | None]:
@@ -322,7 +324,9 @@ class LeftoverLight(eqx.Module):
         )
 
 
-def light_of(leftover, exposures, prepared, starlight, starlight_e) -> LeftoverLight:
+def light_of(
+    leftover, exposures, prepared, starlight, starlight_e, adds
+) -> LeftoverLight:
     """Return what one group of exposures says about its leftover.
 
     Args:
@@ -331,6 +335,7 @@ def light_of(leftover, exposures, prepared, starlight, starlight_e) -> LeftoverL
         prepared: The same as numbers.
         starlight: As :class:`LeftoverLight` has it.
         starlight_e: As there.
+        adds: As there.
     """
     targets, stars = [], []
     for each in exposures:
@@ -372,6 +377,7 @@ def light_of(leftover, exposures, prepared, starlight, starlight_e) -> LeftoverL
         leftover,
         starlight,
         starlight_e,
+        adds,
         jnp.stack(distances),
         jnp.stack(places),
         names,

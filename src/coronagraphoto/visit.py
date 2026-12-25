@@ -949,8 +949,10 @@ def _expand(case: _Case, width: int, slopes: bool, squares: bool, options: dict)
         even = jnp.ones(charge.data.shape)
         each = ready.detector.push_forward(even, charge.data, ready.plan)
         gain = jnp.max(each)
-        starlight = light.charge.data[COMPONENTS.index("star")] * gain
-        rest = record.status, charge.data, starlight, light.starlight_e * gain, gain
+        # A pixel that counts, and couples to no other, adds less the fuller it is.
+        adds = gain[None, None] if ready.detector.gaussian_reads else each
+        starlight = light.charge.data[COMPONENTS.index("star")], light.starlight_e, adds
+        rest = record.status, charge.data, starlight, gain
         return record.data, rest
 
     def line(function, point):
@@ -1301,7 +1303,7 @@ def law(
         if len(places) < len(line[0]):  # the detector has other groups too
             at = np.array([row[i] for i in places])
             line = jax.tree.map(lambda x, at=at: x[at], line)
-        mean, response, words, _, starlight, starlight_e, gain = line
+        mean, response, words, _, starlight, gain = line
         gains.append(gain)
         noise = _join_noise([prepared[i] for i in places], [held[i] for i in places])
         # Starlight that changes between exposures and is smooth in space belongs here,
@@ -1310,7 +1312,7 @@ def law(
         if one is not None:
             noise = prepared[places[0]].detector.on_charge(noise)
             some = [exposures[i] for i in places], [prepared[i] for i in places]
-            light = light_of(one, *some, starlight, starlight_e)
+            light = light_of(one, *some, *starlight)
         lights.append(light)
         unknown = None if light is None else light.patterns()
         mine = [reads[i] for i in places]
