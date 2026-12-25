@@ -26,7 +26,7 @@ from hwoutils.numerics import roundoff, safe_hypot
 from hwoutils.status import PIXEL_UNKNOWN, is_unknown
 from hwoutils.transforms import correlate_separable
 from jax import Array
-from priorities import Grain, Patterns
+from priorities import Grain, GridNoise, Patterns, pixel_root
 from skyscapes.light import sources
 
 __all__ = ["Follows", "Leftover", "Share", "learn_leftover"]
@@ -392,6 +392,30 @@ def _most_together(grain: Grain, frame: tuple[int, int]) -> Array:
     """
     spread = grain.on(frame)
     return jnp.max(jnp.abs(spread.transform)) / jnp.linalg.norm(spread.weights)
+
+
+def limit_moments(pixels, good) -> tuple[Array | float, Array | float]:
+    """Return what the limit on light in a law adds to the mean of its chi square.
+
+    Neighbors count as independent, so the sum has one small matrix for each pixel.
+
+    Args:
+        pixels: The ``SetLaw`` of one group of exposures.
+        good: Which pixels are data, ``(E, ny, nx)``.
+
+    Returns:
+        The trace of the matrix that the limit has in units of the whole covariance,
+        and that of its square.
+    """
+    image = pixels.image
+    if image is None or image.ungrained is None:
+        return 0.0, 0.0
+    variance = pixels.noise.variance
+    noise = GridNoise(jnp.zeros_like(variance), variance)
+    root = pixel_root(noise, replace(image, grain=None), good)
+    white = root.whiten(jnp.stack(image.columns()[2], axis=-1))
+    gram = jnp.einsum("eyxm,eyxn->mnyx", white, white)
+    return jnp.einsum("mmyx->", gram), jnp.sum(gram**2)
 
 
 def _lod_arcsec(ready) -> Array | float:

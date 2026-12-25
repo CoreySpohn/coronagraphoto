@@ -281,6 +281,26 @@ def test_a_simulated_dither_does_not_hold_the_limit():
         np.testing.assert_array_equal(one.data, other.data)
 
 
+@pytest.mark.medium(reason="two laws of five exposures, and scores of 40 draws")
+def test_a_limit_is_not_expected_in_a_good_visit():
+    """Fails if a good visit with a dither is expected to hold light up to the limit.
+
+    The frames hold no light that follows the pointing. Their misfit scatters by one
+    about zero, so the mean over 40 is within 0.5. Where the limit counts it is far
+    below, and no fault can be told.
+    """
+    exposures, observatory = dithered(), telescope(n=9)
+    names = [e.identity for e in exposures]
+    told, still = (Leftover(names, SHARE, follows=x) for x in (None, ()))
+    joint, plain = (law(SKY, observatory, exposures, image=x) for x in (told, still))
+
+    def misfit(key):
+        return joint.given(plain.sample(key)[0])[0].misfit
+
+    seen = jax.lax.map(misfit, jax.random.split(jax.random.key(0), 40))
+    assert abs(float(seen.mean())) < 0.5 and 0.6 < float(seen.std()) < 1.5
+
+
 @pytest.mark.medium(reason="laws of two exposures, and two that are compiled")
 def test_a_step_of_next_to_nothing_takes_nothing_from_a_planet():
     """Two rolls 1e-3 mas apart know a planet as well as two at one place.

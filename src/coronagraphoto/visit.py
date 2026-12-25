@@ -97,7 +97,7 @@ from coronagraphoto.exposure import (
     prepare,
     prepare_all,
 )
-from coronagraphoto.leftover import Leftover, LeftoverLight, light_of
+from coronagraphoto.leftover import Leftover, LeftoverLight, light_of, limit_moments
 from coronagraphoto.observation import COMPONENTS, collect, detector_places, read
 from coronagraphoto.observatory import Observatory
 
@@ -309,7 +309,8 @@ class FrameScore(eqx.Module):
             with all its unknowns.
         chi_square_mean: What it is expected to be. It counts the photon noise of the
             light that was found and not of the light that was expected, so a visit that
-            is brighter because of its drift is no misfit.
+            is brighter because of its drift is no misfit. It counts no light for the
+            limit on what follows the pointing, but where neighbors are coupled.
         chi_square_variance: Its variance, the skew of photon counts included.
         shift: How far each value that goes on from these exposures would move if the
             light was expanded where the drift was found, in its quoted errors: the
@@ -683,6 +684,11 @@ def _judge(pixels, scored, data, status, again, point, gain) -> tuple:
         count += kept * jnp.sum(share)
         # A photon count has a fourth moment above that of a normal law.
         spread += kept * jnp.sum(2 * share**2 + each_e**2 * light / variance**2)
+        # A limit on light is no light that is there: what the law leaves to it is not
+        # expected, as with a pattern of unknown size.
+        held, squares = limit_moments(each, known[k])
+        count -= held
+        spread += 2 * squares - 4 * held
         along = jnp.einsum("eyxk,eyx->ek", response, own[..., 1])
         moved = moved.at[reads].add(along)
     width = jnp.sqrt(jnp.sum(scored.belief.root**2, axis=1))
