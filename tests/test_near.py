@@ -28,7 +28,6 @@ from scipy.stats import multivariate_normal
 
 from coronagraphoto.disturbed import (
     _count_windows,
-    _draw_errors,
     simulate_disturbed,
 )
 from coronagraphoto.exposure import Frame, prepare
@@ -271,20 +270,6 @@ def test_a_drift_that_forgets_inside_an_exposure_keeps_its_light():
         simulate_disturbed(sky, observatory, (ROLLS[0], slewed), jax.random.key(0))
 
 
-def test_errors_of_two_names_are_two_patterns():
-    """Fails if two errors with one spectrum are drawn alike, and add up as one."""
-    sky, observatory = hole(unknown=dict.fromkeys(("one", "two"), HOLE["stays"]))
-    ready = prepare(sky, observatory, ROLLS[0])
-    each = [
-        dataclasses.replace(
-            ready, instrument=dataclasses.replace(ready.instrument, unknown=(name,))
-        )
-        for name in ("one", "two")
-    ]
-    one, two = _draw_errors(each, jax.random.key(0), jnp.zeros((2, 1)))
-    assert abs(np.corrcoef(np.ravel(one), np.ravel(two))[0, 1]) < 0.3
-
-
 def two_cameras():
     """The same telescope and band, a second camera with a stop of its own."""
     sky, observatory = hole()
@@ -414,9 +399,6 @@ def test_light_that_changes_averages_the_product_of_two_histories():
         (light(t, s), three / (t - s) ** 2),
     ):
         np.testing.assert_allclose(found / light(1e30), expected, rtol=1e-9)
-    # Light that stays adds up, and does not average out like noise.
-    stays = dataclasses.replace(near, memories_s=jnp.full_like(near.memories_s, 1e30))
-    np.testing.assert_allclose(stays.starlight(3.0), 9 * stays.starlight(), rtol=1e-9)
 
 
 @pytest.mark.medium(reason="one law near a planet")

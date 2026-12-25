@@ -466,8 +466,9 @@ def test_a_planet_is_refused_within_reach_of_a_source_on_the_sky():
         if refused:
             with pytest.raises(ValueError, match="of this place"):
                 source_response(sky, made, visit, offset_arcsec=offset)
-            # A planet that the scene marks as absent is in nobody's way.
-            gone = eqx.tree_at(lambda s: s.valid, sky["a"], jnp.array([False]))
-            source_response({"a": gone}, made, visit, offset_arcsec=offset)
         else:
             source_response(sky, made, visit, offset_arcsec=offset)
+    # A planet that the scene marks as absent has the place of the star in its arrays,
+    # and is in nobody's way.
+    gone = eqx.tree_at(lambda s: s.valid, sky["a"], jnp.array([False]))
+    source_response({"a": gone}, made, visit, offset_arcsec=[0.3 * LOD, 0.0])
