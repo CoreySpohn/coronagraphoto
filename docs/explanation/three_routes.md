@@ -33,6 +33,7 @@ The planet is 0.1 arcsec east of the star, on a 6.5 m mirror at 550 nm.
 import math
 
 import hwostyle
+import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
@@ -67,6 +68,7 @@ from coronagraphoto import (
 )
 
 hwostyle.use("light")
+jax.config.update("jax_enable_x64", True)
 
 band = Band(525.0, 575.0)
 drawn_m, radius_lod = 6.5, 0.7
