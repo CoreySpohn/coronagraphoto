@@ -784,7 +784,8 @@ def test_items_of_two_kinds_come_back_in_their_places():
     """Fails if a loop over exposures of two shapes mixes up their results."""
     sizes = 2, 3, 3, 2
     items = [jnp.full(size, i + 1.0) for i, size in enumerate(sizes)]
-    np.testing.assert_array_equal(for_each(jnp.sum, items), [2.0, 6.0, 9.0, 8.0])
+    for call in (for_each, eqx.filter_jit(for_each)):
+        np.testing.assert_array_equal(call(jnp.sum, items), [2.0, 6.0, 9.0, 8.0])
 
 
 def test_modes_that_drift_together_are_predicted_together(observatory):
