@@ -490,6 +490,8 @@ def _learn(pixels, light, data, status, key, draws, turns) -> tuple[Array, Grain
     # White noise has light at every scale, if nothing else is given.
     grain = Grain([[1.0]]) if one.grain is None else one.grain
     one = replace(one, grain=replace(grain, kernel=grain.on(frame).weights))
+    # A pattern for each star. Those after them only follow a number.
+    stars = 1 if one.common == 1 else max(light.stars) + 1
     best, highest = one, -math.inf
     for turn in range(turns):
         log_prob, factor, kernel = _turn(
@@ -500,6 +502,7 @@ def _learn(pixels, light, data, status, key, draws, turns) -> tuple[Array, Grain
             status,
             jax.random.fold_in(key, turn),
             draws,
+            stars,
         )
         if log_prob > highest:
             best, highest = one, log_prob
@@ -514,7 +517,7 @@ def _learn(pixels, light, data, status, key, draws, turns) -> tuple[Array, Grain
 
 
 @eqx.filter_jit
-def _turn(pixels, distance_arcsec, share, data, status, key, draws):
+def _turn(pixels, distance_arcsec, share, data, status, key, draws, stars: int):
     """Return the log density, how much each share is off, and a better kernel.
 
     The mean square of the draws is the variance that is wanted, over the one that is
@@ -523,8 +526,12 @@ def _turn(pixels, distance_arcsec, share, data, status, key, draws):
     """
     scored, unknowns = pixels.imagine(data, status, key, draws)
     # A pixel that no exposure knows, by its record or by the law, has nothing to say.
+    # Neither has the rim around the recorded ones, from which little charge leaks in.
     seen = jnp.any(~is_unknown(status | pixels.status), axis=0)
-    drawn = jnp.where(seen, pixels.image.unfold(unknowns)[:, 0], 0.0)
+    rim = (distance_arcsec.shape[1] - seen.shape[0]) // 2
+    seen = jnp.pad(seen, rim)
+    drawn = jnp.where(seen, pixels.image.unfold(unknowns)[:, :stars], 0.0)
+    drawn = drawn.reshape(-1, *seen.shape)
     far = jnp.mean(distance_arcsec, axis=0)
     each = jax.vmap(lambda one: jnp.interp(far, share.at_arcsec, one))
     parts = each(jnp.diag(share.values))
@@ -532,7 +539,7 @@ def _turn(pixels, distance_arcsec, share, data, status, key, draws):
     size = jnp.sum(jnp.where(seen, parts, 0.0), axis=(1, 2))
     power = jnp.sum(parts * jnp.mean(drawn**2, axis=0), axis=(1, 2))
     factor = jnp.where(size > 0, jnp.sqrt(power / jnp.where(size > 0, size, 1)), 1.0)
-    white = unknowns[: seen.size].T.reshape(draws, *seen.shape)
+    white = unknowns[: stars * seen.size].T.reshape(-1, *seen.shape)
     white = jnp.where(seen, white / jnp.einsum("k,kyx->yx", factor, parts), 0.0)
     return scored.log_prob, factor, _sharpened(pixels.image.grain.kernel, white)
 

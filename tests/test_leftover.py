@@ -16,10 +16,11 @@ from priorities import Gaussian, Grain, GridNoise, Patterns, SetLaw
 from scipy.ndimage import gaussian_filter
 
 from coronagraphoto.exposure import prepare
+from coronagraphoto.frames import simulate
 from coronagraphoto.leftover import Follows, Leftover, Share, learn_leftover
 from coronagraphoto.observation import collect
 from coronagraphoto.visit import law
-from tests.test_visit import SKY, telescope, visit
+from tests.test_visit import SKY, system, telescope, visit
 
 pytestmark = pytest.mark.float64_only(reason="log densities of thousands of electrons")
 
@@ -203,6 +204,26 @@ def test_learning_finds_the_light_that_was_drawn():
     planet = collect(prepare(SKY, observatory, exposures[1])).charge.data[1]
     assert seen[1].ravel()[jnp.argmax(planet)]
     np.testing.assert_allclose(seen.sum(axis=(1, 2)), np.pi * 2.4**2, atol=5)
+
+
+@pytest.mark.medium(reason="a few turns of learning on four exposures")
+@pytest.mark.parametrize("coupled", [False, True])
+def test_learning_hears_every_star(coupled):
+    """Fails if the light of one star alone is learned, or coupled pixels break it.
+
+    Two stars leave 0.02 and 0.08 of their light. One share for both is most likely
+    near the root of the mean square, 0.058, wherever learning starts.
+    """
+    sky = {"a": system(3e8, 0.0), "b": system(3e8, 0.0)}
+    exposures = [visit(f"{t}{i}", 4e3 * i, 40 * i, t) for i, t in enumerate("aabb")]
+    names = [e.identity for e in exposures]
+    observatory = telescope(n=13, sigma_nm=0.01, coupled=coupled)
+    truth = Leftover(names[:2], share=0.02), Leftover(names[2:], share=0.08)
+    key = jax.random.key(0)
+    frames = simulate(sky, observatory, exposures, key, image=truth, windows=2)
+    start = Leftover(names, share=0.02, common=0)
+    told = learn_leftover(law(sky, observatory, exposures, image=start), frames)
+    np.testing.assert_allclose(told.share.values, 0.058, rtol=0.2)
 
 
 @pytest.mark.medium(reason="a law of two exposures beside the refusals")
