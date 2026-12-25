@@ -4,7 +4,9 @@
 :func:`reduce_to_apertures` tables the planet's own light once per instrument::
 
     table = reduce_to_apertures(ready, Circular(0.7), lattice)
-    left = Subtraction(star_residual=0.02, rolls=2, reference_share=0, basis="halo")
+    left = Subtraction(
+        star_residual=0.02, disk_residual=0.0, rolls=2, reference_share=0, basis="halo"
+    )
     around = collect_background(ready)
     here = jax.vmap(lambda place: around.counts(table, place, left))(places)
 
