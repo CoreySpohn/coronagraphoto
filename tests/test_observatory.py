@@ -610,6 +610,7 @@ def test_an_exposure_says_when_where_and_how_long():
         ({"plan": 30.0}, "plan of the exposure 'a'"),
         ({"pointing": 5.0}, "pointing of the exposure 'a'"),
         ({"target": None}, "target of the exposure 'a'"),
+        ({"settings": "wheel"}, r"a list of names: \['wheel'\]"),
     ):
         with pytest.raises(TypeError, match=words):
             exposure(**changes)

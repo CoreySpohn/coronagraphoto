@@ -55,6 +55,13 @@ __all__ = [
 ]
 
 
+def _as_names(names) -> tuple[str, ...]:
+    """Return the names, and refuse one text, whose letters would each be a name."""
+    if isinstance(names, str):
+        raise TypeError(f"settings is a list of names: [{names!r}], not {names!r}")
+    return tuple(names)
+
+
 class Exposure(eqx.Module):
     """One coadd on one target with one instrument, as it was commanded.
 
@@ -103,7 +110,7 @@ class Exposure(eqx.Module):
     start_rounded_to_s: float = eqx.field(default=0.0, static=True, converter=float)
     pointing: Pointing
     plan: FramePlan
-    settings: tuple[str, ...] = eqx.field(default=(), static=True, converter=tuple)
+    settings: tuple[str, ...] = eqx.field(default=(), static=True, converter=_as_names)
     command: Wavefront | None = None
     slew_kick_nm: Gaussian | None = None
     noise: Callable | None = None
