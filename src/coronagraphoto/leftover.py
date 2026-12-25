@@ -21,7 +21,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.leaves import as_float_leaf, is_concrete, optional, refuse_if
-from hwoutils.numerics import roundoff
+from hwoutils.numerics import roundoff, safe_hypot
 from hwoutils.status import PIXEL_UNKNOWN, is_unknown
 from hwoutils.transforms import correlate_separable
 from jax import Array
@@ -369,7 +369,8 @@ def light_of(
         drawn = one.magnified(here)
         if one.instrument.pose is not None:
             drawn = drawn + one.instrument.pose.shift_arcsec
-        far = jnp.hypot(x - drawn[0], y - drawn[1]) / one.magnified(1.0)
+        # The star may stand on the middle of a pixel, where a root has no slope.
+        far = safe_hypot(x - drawn[0], y - drawn[1]) / one.magnified(1.0)
         places.append(here)
         distances.append(far)
     names = tuple(each.identity for each in exposures)

@@ -107,6 +107,14 @@ def test_the_size_and_the_table_are_those_by_hand():
         still = Leftover(names[:3], 0.1, follows="pointing")
         assert not np.any(image_of(still, at).free)
 
+    def whole(mas):
+        place = replace(three[0].pointing, offset_mas=mas)
+        one = replace(three[0], pointing=place)
+        return image_of(Leftover(names[:1], SHARE), [one]).size.sum()
+
+    # A distance of zero, from a star on the middle of a pixel, has a slope too.
+    assert np.all(np.isfinite(jax.grad(whole)(jnp.zeros(2))))
+
 
 def made(share=0.1, count=4, n=24):
     """Return a law of bright exposures with a leftover, and planets to ask it about.
