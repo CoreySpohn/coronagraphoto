@@ -24,7 +24,7 @@ import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
-from example_system import band, chip, cmap, imager, look, sky
+from example_system import band, chip, cmap, imager, look, scene, sky
 from optixstuff import SegmentedPupil
 from optixstuff.grids import PixelGrid
 from physicaloptix.design import Prescription, SamplingPlan, VortexMask, circular_outline
@@ -185,20 +185,34 @@ shows.
 ## In the camera
 
 An {class}`~coronagraphoto.Instrument` takes any optic. So the camera of the first tutorial becomes yours if you
-change two things, the optic of the instrument and the diameter of the telescope:
+change two things, the optic of the instrument and the diameter of the telescope. We look at the star and the planet
+alone, without the dust. A drawn coronagraph finds the image of a point in one go. For light from all over the sky it starts again
+for every pixel and every wavelength, and that is slow: this image takes seconds, and with the dust it took twelve minutes.
 
 ```{code-cell} ipython3
 from chargedup.integration import IntegratingDetector
 
-mine = Observatory(
-    Telescope(diameter_m=diameter_m),
-    detectors={"visible": IntegratingDetector(chip)},
-    instruments={"imager": replace(imager, optics=optic)},
-)
-record, collected = expected(sky, mine, look)
-electrons = dict(zip(COMPONENTS, np.asarray(collected.charge.data)))
-for name in ("star", "planets", "disk", "local_sky"):
-    print(f"{name:10s} {electrons[name].sum():10.0f} electrons, {electrons[name].max():8.1f} in the brightest pixel")
+
+def observatory_with(optics):
+    """The telescope and the camera of this page around a coronagraph."""
+    return Observatory(
+        Telescope(diameter_m=diameter_m),
+        detectors={"visible": IntegratingDetector(chip)},
+        instruments={"imager": replace(imager, optics=optics)},
+    )
+
+
+def electrons_of(sky, optics):
+    """What each kind of light gives in the hour of the first tutorial."""
+    _, collected = expected(sky, observatory_with(optics), look)
+    light = dict(zip(COMPONENTS, np.asarray(collected.charge.data)))
+    for name in ("star", "planets", "disk", "local_sky"):
+        print(f"{name:10s} {light[name].sum():12.0f} electrons, {light[name].max():11.1f} in the brightest pixel")
+    return light
+
+
+no_dust = {"Sun twin": replace(scene, disk=None, local_zodi=None, dust_free=True)}
+electrons = electrons_of(no_dust, optic)
 ```
 
 ```{code-cell} ipython3
@@ -213,12 +227,12 @@ plt.show()
 ```
 
 The planet is there, under starlight that is many times brighter. A mirror with segments needs more than a vortex and a
-round stop. {func}`physicaloptix.design.solve` finds a gray mask for such a mirror, and
+round stop. [A gray mask](https://physicaloptix.readthedocs.io/en/latest/how-to/find_a_gray_mask.html) helps such a mirror, and
 [tiptilt](https://tiptilt.readthedocs.io/en/latest/) takes starlight away with deformable mirrors.
 
 ## As a package for others
 
-{func}`yippy.write_optics` writes the design as a *yield input package*, the folder of images that the first tutorial reads.
+`yippy.write_optics` writes the design as a *yield input package*, the folder of images that the first tutorial reads.
 It wants the band, how far out a planet may stand, and the largest star:
 
 ```{code-cell} ipython3
@@ -230,7 +244,7 @@ from yippy.table import TableOptics
 
 coarse = optic_with(64)  # few samples, so that this page is built quickly
 folder = Path(tempfile.mkdtemp()) / "nineteen_segments"
-write_optics(folder, coarse, band, reach_lod=8.0, star_arcsec=1e-3)
+write_optics(folder, coarse, band, reach_lod=6.0, star_arcsec=1e-3, error=0.05)
 print(*sorted(file.name for file in folder.iterdir()), sep="\n")
 
 table = TableOptics(open_yip(folder).prepare())
@@ -248,5 +262,13 @@ print(f"light of a planet that arrives: drawing {drawn_image.sum() * grid.pixel_
 print(f"largest difference: {abs(table_image - drawn_image).max() / drawn_image.max():.1%} of the peak")
 ```
 
-`write_optics` promises an error below 2 percent of the peak, and `error=` asks for less. A table is fast, and every yield code
-reads it. It knows its own band alone, and no wavefront: a mirror that drifts needs the drawing.
+`write_optics` keeps the error below `error`, a share of the peak of the brightest image. It is 2 percent if you do not say. It draws many images, one source
+after the other, so a finer design with a wider reach takes ten minutes and more.
+
+The images of the dust are in the package too, so now the whole sky is quick:
+
+```{code-cell} ipython3
+full = electrons_of(sky, table)
+```
+
+A table knows its own band alone, and no wavefront. A mirror that drifts or bends needs the drawing.
