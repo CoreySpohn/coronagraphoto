@@ -327,9 +327,6 @@ def _lay_patch(ready, kernel, place_arcsec, reach_lod) -> _Patch:
         raise ValueError("no pixel of the detector lies near this place")
     from_y, from_x, coupling = _couple(kernel, rows, columns, detector)
     flat = jnp.ones(len(from_y))
-    if detector.hardware.flat is not None:
-        row, column = detector.origin_yx
-        flat = detector.hardware.flat[from_y + row, from_x + column]
     # Light at the four places of Gauss integrates over a pixel. With pixels of 0.45
     # lambda/D it is right to 2e-4 of the peak.
     side = 1 / 12**0.5
@@ -685,7 +682,14 @@ def law_near(
         kernel = members[0].detector.on_charge(pixels.noise).kernel
         patch = _lay_patch(members, kernel, place_arcsec, reach_lod)
         for i in group:
-            patches[i] = patch
+            detector = ready[i].detector
+            flat = detector.hardware.flat
+            if flat is None:
+                patches[i] = patch
+            else:
+                row, column = detector.origin_yx
+                gains = flat[patch.from_y + row, patch.from_x + column]
+                patches[i] = replace(patch, flat=gains)
     views, view = _view_stars(exposures, ready, patches, drift)
     shine = [_shine(one) for one in views]
 

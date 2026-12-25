@@ -482,8 +482,15 @@ def test_a_flat_dims_the_starlight_and_a_charge_that_is_held_makes_the_noise():
     near = near_planet(sky, observatory, reach_lod=0.7)
     flat = np.random.default_rng(0).uniform(0.5, 1.5, (13, 13))
     flat = flat / flat.mean()
-    dim = near_planet(*hole(flat=jnp.asarray(flat)), reach_lod=0.7)
-    share = np.asarray(near.cut([flat, flat]))
+    # Only the second exposure uses the new flat. Fails if both use the first.
+    ones = np.ones_like(flat)
+    _, changed = hole(flat=ones)
+    changed = changed.with_setting(
+        "new flat", lambda o: o.detectors["array"].hardware.flat, flat
+    )
+    rolls = ROLLS[0], dataclasses.replace(ROLLS[1], settings=("new flat",))
+    dim = near_planet(sky, changed, rolls, reach_lod=0.7)
+    share = np.asarray(near.cut([ones, flat]))
     expected = np.outer(share, share) * near.starlight()
     np.testing.assert_allclose(dim.starlight(), expected, rtol=1e-9)
     held = near_planet(
