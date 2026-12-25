@@ -18,6 +18,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+from chargedup import IntegratingDetector as Hardware
 from chargedup.integration import AbstractDetector
 from hwoutils.conversions import arcsec_to_mas, jy_to_photons_per_nm_per_m2
 from hwoutils.leaves import (
@@ -51,6 +52,7 @@ _AREA_ROOM = 0.1  # tol: physical, spiders, gaps and a soft edge between two are
 _SIZE_ROOM = 0.01  # tol: physical, one diameter written with two or three digits
 _OUTSIDE_BAND = 0.01  # tol: physical, share of a filter that a rule may leave out
 _BARE_ERROR = 1e-3  # tol: physical, light of a flat star that bare nodes may miss
+_MANY_SAMPLES = 20  # a pixel ten lambda/D wide holds no image: more likely a wrong unit
 
 
 def _require_type(name, value, kinds) -> None:
@@ -60,6 +62,16 @@ def _require_type(name, value, kinds) -> None:
         wanted = " or ".join(k.__name__ for k in kinds if k is not type(None))
         got = f"{type(value).__module__}.{type(value).__name__}"
         raise TypeError(f"{name} must be of type {wanted}, got {got}")
+
+
+def _by_name(parts) -> dict:
+    """Return the parts of an observatory by name, and refuse one without a name."""
+    if isinstance(parts, eqx.Module):
+        raise TypeError(
+            "an observatory holds its detectors and instruments by name, as in "
+            f"{{'visible': detector}}, got one {type(parts).__name__}"
+        )
+    return dict(parts)
 
 
 class Telescope(eqx.Module):
@@ -585,13 +597,14 @@ def _require_samples(name, instrument, detector) -> None:
         return
     taken = getattr(detector, "oversample", 1)
     needed = math.floor(2 * apart * taken * cutoff) + 1
+    unit = "" if needed < _MANY_SAMPLES else ". A pixel scale is in arcsec, not in mas"
     raise ValueError(
         f"the detector of {name!r} samples the image every "
         f"{arcsec_to_mas(apart):.4g} mas, and lambda/D is "
         f"{arcsec_to_mas(1 / cutoff):.4g} mas at the shortest wavelength: the samples "
         "have to be closer than half of that. Its pixels may stay as they are. Take "
         f"{needed} samples along each side of a pixel: "
-        f"{type(detector).__name__}(hardware, oversample={needed})"
+        f"{type(detector).__name__}(hardware, oversample={needed}){unit}"
     )
 
 
@@ -688,10 +701,10 @@ class Observatory(eqx.Module):
 
     def __post_init__(self):
         """Choose where images are drawn, and how many where a rule leaves it open."""
-        detectors = dict(self.detectors)
+        detectors = _by_name(self.detectors)
         self.instruments = {
             name: _follow(_reach(part, detector), detector)
-            for name, part in dict(self.instruments).items()
+            for name, part in _by_name(self.instruments).items()
             for detector in [detectors.get(getattr(part, "detector", None))]
         }
 
@@ -699,6 +712,11 @@ class Observatory(eqx.Module):
         """Refuse parts of another kind, and names or settings that lead nowhere."""
         _require_type("telescope", self.telescope, Telescope)
         for name, detector in self.detectors.items():
+            if isinstance(detector, Hardware):
+                raise TypeError(
+                    f"detectors[{name!r}] is the data sheet of a chip. Put it into its "
+                    "reader, chargedup.integration.IntegratingDetector(hardware)"
+                )
             _require_type(f"detectors[{name!r}]", detector, AbstractDetector)
         for name, instrument in self.instruments.items():
             _require_type(f"instruments[{name!r}]", instrument, Instrument)

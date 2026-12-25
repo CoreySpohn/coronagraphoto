@@ -37,7 +37,12 @@ from skyscapes.light import (
 )
 from skyscapes.scene import Scene
 
-from coronagraphoto.exposure import Exposure, PreparedExposure, prepare
+from coronagraphoto.exposure import (
+    Exposure,
+    PreparedExposure,
+    prepare,
+    require_prepared,
+)
 from coronagraphoto.observatory import Observatory
 
 __all__ = [
@@ -413,6 +418,7 @@ def collect(
     Returns:
         The charge, and the light of sources that the optics could not place.
     """
+    require_prepared(ready)
     if not set(components) <= set(COMPONENTS):
         raise ValueError(f"components must be among {COMPONENTS}, got {components}")
     components = tuple(name for name in COMPONENTS if name in components)
@@ -826,6 +832,7 @@ def detector_places(ready: PreparedExposure, offset_arcsec) -> Array:
         the drawing of the optics, shape (K, ..., 2). K is 1, or 2 under a turning
         roll, where each holds half of the light.
     """
+    require_prepared(ready)
     offset = jnp.asarray(offset_arcsec)
     _, places = _follow(ready, offset, jnp.zeros_like(offset))
     if ready.pointing.roll_stop_deg is None:
