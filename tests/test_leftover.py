@@ -11,6 +11,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.status import MISFIT_LEFT_OUT, REJECTED
 from optixstuff import Pointing
 from optixstuff.light import Pose
 from priorities import Gaussian, Grain, GridNoise, Patterns, SetLaw
@@ -366,6 +367,19 @@ def test_a_reference_that_shows_part_of_the_pattern_is_no_second_view():
     assert turned(1.0) == np.inf
     rolled = replace(exposures[1], target="a", pointing=Pointing(130.0))
     np.testing.assert_allclose(turned(None, (exposures[0], rolled)), 1.0)
+
+
+@pytest.mark.medium(reason="a law of two exposures")
+def test_a_roll_without_data_is_no_second_view():
+    """Fails if an exposure that was thrown away takes the mark off one roll."""
+    exposures = dithered()[:2]
+    exposures = exposures[0], replace(exposures[1], pointing=Pointing(130.0))
+    joint = law(SKY, telescope(n=5), exposures, image=Leftover(["e0", "e1"], SHARE))
+    frames, _ = joint.sample(jax.random.key(0))
+    assert not joint.given(frames)[0].one_view
+    lost = replace(frames[1], status=jnp.full((5, 5), REJECTED))
+    score = joint.given((frames[0], lost))[0]
+    assert score.one_view and score.status & MISFIT_LEFT_OUT
 
 
 def test_roundoff_is_local_to_the_star():
