@@ -1127,14 +1127,14 @@ def moving_optics(stop=0.4):
     )
 
 
-@pytest.mark.parametrize("differs", ["stop", "drift", "lattice", "area"])
+@pytest.mark.parametrize("differs", ["stop", "drift", "lattice", "area", "flat"])
 def test_a_table_and_its_observatory_say_the_same(differs):
     """Fails if a fact that another part states differently is taken."""
     optics = moving_optics()
     area = optics.open_area_m2()
     detector = chip(13)
 
-    def made(optics=optics, area=area, drift=None):
+    def made(optics=optics, area=area, drift=None, detector=detector):
         part = Instrument(
             optics, "chip", RULE, Transmission([500.0, 550.0], [0.4, 0.6])
         )
@@ -1157,6 +1157,7 @@ def test_a_table_and_its_observatory_say_the_same(differs):
         return
     table = reduce_to_apertures(ready_for(made()), CIRCLE, lattice())
     other = {
+        "flat": lambda: made(detector=chip(13, flat=uneven(13, 0))),
         "stop": lambda: made(optics=moving_optics(0.3)),
         "drift": lambda: made(drift=Process(("tip",), [5.0], [100.0])),
     }[differs]()

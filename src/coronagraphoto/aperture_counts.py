@@ -636,9 +636,21 @@ def _made_of(ready, wavefront) -> tuple:
         added = added.names, added.mean_nm, covariance
     else:
         added = None
-    grid = detector.charge_grid
-    center = tuple(n // 2 for n in grid.shape)
-    pixels = grid, detector.charge_weights(jnp.ones((1, 1)), center)
+    # The table includes the flat and diffusion from gather and the full
+    # coupling kernel, even when two kernels have the same central tap.
+    hardware = detector.hardware
+    pixels = (
+        detector.charge_grid,
+        detector.cells(),
+        jnp.asarray(detector.origin_yx, jnp.int32),
+        jnp.asarray(hardware.shape, jnp.int32),
+        hardware.flat,
+        hardware.response,
+        None
+        if hardware.pixel_pitch_um is None
+        else as_float_leaf(hardware.pixel_pitch_um),
+        hardware.ipc,
+    )
     return instrument.optics, added, pixels, instrument.pose
 
 
