@@ -76,7 +76,7 @@ def test_the_size_and_the_table_are_those_by_hand():
     )
     light = Leftover(names, SHARE, 1e-7, NEAR, common=0.6, follows=follows)
     joint = law(SKY, observatory, exposures, image=light)
-    seen, close = joint.pixels.image, joint.near([(0.0, 0.22, 0.06)])
+    seen, close = joint.pixels.image, joint.near(iter([(0.0, 0.22, 0.06)]))
 
     x, y = observatory.detectors["array"].grid.coordinates()
     x, y = x - shift[0], y - shift[1]

@@ -502,6 +502,7 @@ class FrameLaw(eqx.Module):
         Returns:
             Booleans, arranged as the data.
         """
+        places = tuple(places)
         masks = []
         for case in self.camera.cases:
             ready = case.ready(case.here())
