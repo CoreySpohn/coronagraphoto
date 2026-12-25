@@ -18,7 +18,13 @@ from scipy.ndimage import gaussian_filter
 
 from coronagraphoto.exposure import prepare
 from coronagraphoto.frames import simulate
-from coronagraphoto.leftover import Follows, Leftover, Share, learn_leftover
+from coronagraphoto.leftover import (
+    Follows,
+    Leftover,
+    LeftoverLight,
+    Share,
+    learn_leftover,
+)
 from coronagraphoto.observation import collect
 from coronagraphoto.visit import law
 from tests.test_visit import SKY, system, telescope, visit
@@ -131,6 +137,20 @@ def test_a_reference_that_shows_part_of_the_pattern_is_no_second_view():
     assert turned(1.0) == np.inf
     rolled = replace(exposures[1], target="a", pointing=Pointing(130.0))
     np.testing.assert_allclose(turned(None, (exposures[0], rolled)), 1.0)
+
+
+def test_roundoff_is_local_to_the_star():
+    """Fails if one large value erases the other star's measured variation."""
+    values = {"a": 1e6, "b": 1e-11, "c": 0.0}
+    follows = Follows(values, width=1e12)
+    image = Leftover(tuple(values), SHARE, common=0.0, follows=follows)
+    u = jnp.ones((3, 1, 1))
+    light = LeftoverLight(
+        image, u, u.ravel(), u, u, jnp.ones((3, 2)), tuple(values), (0, 1, 1)
+    )
+    np.testing.assert_allclose(
+        light.patterns().loads[:, -1], [0.0, 5.0, -5.0], rtol=1e-13
+    )
 
 
 def made(share=0.1, count=4, n=24):
