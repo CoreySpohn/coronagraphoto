@@ -512,6 +512,31 @@ class FrameLaw(eqx.Module):
             for field in ("data", "status")
         )
 
+    def for_status(self, status) -> "FrameLaw":
+        """Return this law as it is for records with these status words.
+
+        An exposure of which no pixel is good says nothing. So its number is left out of
+        the mean from which leftover light follows the pointing, or whatever it follows.
+        :meth:`given` does so by itself. Do it before ``pixels.given``.
+
+        Args:
+            status: Status words of the records, as :meth:`ordered` returns them.
+        """
+        several = isinstance(self.pixels, GroupedLaw)
+        laws = list(self.pixels.groups if several else (self.pixels,))
+        lights = list(self.leftover)
+        for k, words in enumerate(status if several else (status,)):
+            if lights[k] is None or not lights[k].leftover.follows:
+                continue
+            seen = jnp.any(~is_unknown(laws[k].status | words), axis=(1, 2))
+            if is_concrete(seen) and np.all(seen):
+                continue
+            lights[k] = lights[k].recorded(seen)
+            image = lights[k].counted_from_mean(laws[k].image)
+            laws[k] = replace(laws[k], image=image)
+        pixels = GroupedLaw(laws, self.pixels.belief) if several else laws[0]
+        return replace(self, pixels=pixels, leftover=tuple(lights))
+
     def near(self, places: Iterable[tuple[float, float, float]]):
         """Say which recorded pixels lie near some places on the sky.
 
@@ -559,7 +584,8 @@ class FrameLaw(eqx.Module):
         in words. With a drift that takes one more image of every exposure, about a
         third of the time that a law without ``squares`` takes. A study that draws many
         visits from one law gets the bare algebra from
-        ``pixels.given(arrange(data), status)``.
+        ``pixels.given(arrange(data), status)``, after :meth:`for_status` where an
+        exposure can have no good pixel.
 
         **A refused score** is minus infinity, or NaN, and changes nothing: the state is
         the one that came in, and ``status`` says why. A fit adds it to its sum
@@ -575,6 +601,9 @@ class FrameLaw(eqx.Module):
             The score, and the state after these data.
         """
         data, status = self.ordered(frames)
+        return self.for_status(status)._given(data, status)
+
+    def _given(self, data, status) -> tuple[FrameScore, State]:
         scored = _score(self.pixels, data, status)
         refused = is_unknown(scored.status)
 

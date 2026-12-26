@@ -107,11 +107,7 @@ class Follows(eqx.Module):
 
     It is one pattern times that number, for each star. The mean of the number over the
     time on the star is taken out, since what does not change is in the leftover
-    already.
-
-    **Leave out an exposure that is thrown away.** One of which every pixel is rejected
-    still counts in that mean. Behind a toy mask, one that stood 3 lambda/D beside two
-    others took their planet from an error of 6 percent to one of 29 percent.
+    already. An exposure of which every pixel is rejected does not count in that mean.
 
     Attributes:
         what: ``"pointing"`` for the place of the star behind the mask, or the numbers
@@ -290,7 +286,8 @@ class LeftoverLight(eqx.Module):
         adds: What an electron adds to the record, ``(E, 1, 1)`` or for each pixel.
         distance_arcsec: Distance of each pixel from the star, on the sky.
         place_arcsec: Where the star is on the detector ``(E, 2)``, on the sky.
-        live_time_s: Time in which each exposure collects light, ``(E,)``.
+        live_time_s: Time in which each exposure collects light, ``(E,)``. Zero for one
+            of which nothing was recorded.
         stars: For each exposure the number of its star, or -1 for one that the leftover
             does not name.
         lod_arcsec: The wavelength over the diameter of the mirror, on the sky.
@@ -322,6 +319,19 @@ class LeftoverLight(eqx.Module):
         size = jnp.where(sees, size, 0.0) * self.adds
         loads, free, ungrained = self._tables()
         return Patterns(size, loads, free, one.grain, ungrained)
+
+    def recorded(self, seen) -> "LeftoverLight":
+        """Return the light where some exposures show nothing.
+
+        Args:
+            seen: Whether a pixel of each exposure is good, ``(E,)``.
+        """
+        return replace(self, live_time_s=jnp.where(seen, self.live_time_s, 0.0))
+
+    def counted_from_mean(self, patterns: Patterns) -> Patterns:
+        """Return patterns with what follows a number as it stands here."""
+        loads, free, ungrained = self._tables()
+        return replace(patterns, loads=loads, free=free, ungrained=ungrained)
 
     def _tables(self) -> tuple[Array | None, Array | None, Array | None]:
         """Return the exposures by patterns: with a size, without, and ungrained."""
@@ -387,7 +397,8 @@ class LeftoverLight(eqx.Module):
         stars = jnp.array(self.stars)
         of_star = stars[:, None] == jnp.arange(max(self.stars) + 1)
         time_s = self.live_time_s[:, None] * of_star
-        mean = (time_s.T @ number / jnp.sum(time_s, axis=0)[:, None])[stars]
+        all_s = jnp.sum(time_s, axis=0)[:, None]
+        mean = (time_s.T @ number / jnp.where(all_s > 0, all_s, 1.0))[stars]
         # Equal numbers have a rounded mean. A pattern of no known size would take the
         # rest for a change, and with it all that the exposures share.
         size = jnp.maximum(jnp.abs(number), jnp.abs(mean))
@@ -613,6 +624,8 @@ def learn_leftover(
     places = tuple(map(_as_place, without))
     if places:
         status = status | joint.near(places) * PIXEL_UNKNOWN
+    joint = joint.for_status(status)
+    (light,) = joint.leftover
     key = jax.random.key(0) if key is None else key
     share, grain = _learn(joint.pixels, light, data, status, key, draws, turns)
     learned = replace(

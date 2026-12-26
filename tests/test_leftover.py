@@ -17,7 +17,7 @@ from optixstuff.light import Pose
 from priorities import Gaussian, Grain, GridNoise, Patterns, SetLaw
 from scipy.ndimage import gaussian_filter
 
-from coronagraphoto.exposure import prepare
+from coronagraphoto.exposure import Frame, prepare
 from coronagraphoto.frames import simulate
 from coronagraphoto.leftover import (
     Follows,
@@ -384,6 +384,36 @@ def test_a_roll_without_data_is_no_second_view():
     lost = replace(frames[1], status=jnp.full((5, 5), REJECTED))
     score = joint.given((frames[0], lost))[0]
     assert score.one_view and score.status & MISFIT_LEFT_OUT
+
+
+@pytest.mark.medium(reason="laws of two and of three exposures")
+@pytest.mark.parametrize("width", [None, np.inf], ids=["limit", "unknown"])
+def test_an_exposure_without_data_moves_nothing(width):
+    """Fails if the place of the star in a rejected exposure counts in its mean place.
+
+    Two exposures stand 0.08 lambda/D apart, and one of which every pixel is rejected 3
+    lambda/D away. The score has to be that of the two alone: it was off by 1e2 to 1e6.
+    Tolerance basis: floating point, a sum over 50 pixels.
+    """
+    first, second, third = dithered()[:3]
+    away = replace(third.pointing, offset_mas=jnp.array([300.0, 0.0]))
+    exposures = first, second, replace(third, pointing=away)
+
+    def joint(some):
+        names = [one.identity for one in some]
+        follows = Follows("pointing", width=width)
+        image = Leftover(names, SHARE, follows=follows)
+        return law(SKY, telescope(n=5), some, image=image)
+
+    two, three = joint(exposures[:2]), joint(exposures)
+    frames, _ = two.sample(jax.random.key(0))
+    due = two.given(frames)[0]
+    lost = Frame("e2", jnp.zeros((5, 5)), REJECTED)
+    for given in (lambda *x: three.given(x), eqx.filter_jit(lambda *x: three.given(x))):
+        found = given(*frames, lost)[0]
+        for each in ("log_prob", "chi_square", "misfit"):
+            value = getattr(due, each)
+            np.testing.assert_allclose(getattr(found, each), value, rtol=1e-9)
 
 
 def followed(numbers, live_time_s, stars, width):
