@@ -5,6 +5,7 @@ import pickle
 import runpy
 from dataclasses import replace
 from pathlib import Path
+from typing import ClassVar
 
 import equinox as eqx
 import jax
@@ -68,6 +69,20 @@ class Spot(AbstractOptics):
         data = self.passed * jnp.exp(-square / (2 * width**2)) / (2 * np.pi * width**2)
         # A Gaussian has no edge in frequency; at this one it is down by 1e-15.
         return Image(data, 0, grid, (), "density", 8.3 / (2 * np.pi * width))
+
+
+class Stepped(Spot):
+    """A spot with one field for how it is computed, and one for what it is."""
+
+    options: ClassVar[tuple[str, ...]] = ("batch",)
+    batch: int = eqx.field(static=True, default=1)
+    side: str = eqx.field(static=True, default="left")
+
+
+class Wrapped(Spot):
+    """An optic that asks another one."""
+
+    rest: Spot = None
 
 
 class Sized(Spot):
@@ -525,6 +540,33 @@ def test_a_setting_changes_values_and_not_hardware(observatory):
     )
     with pytest.raises(ValueError, match="'small' was written for other hardware"):
         moved.configured(exposure(settings=["small"]))
+
+
+def test_a_setting_outlives_how_an_optic_is_computed():
+    """Fails if a batch size cannot change under a setting, or another optic can.
+
+    Also for an optic inside another one, as behind the delivered light of a star.
+    """
+    plain, seen = Stepped(jnp.asarray(0.6)), lambda o: o.instruments["blue"].optics
+    around = lambda o: Wrapped(jnp.ones(()), rest=o)  # noqa: E731
+    for wrap, core in ((lambda o: o, lambda o: o), (around, lambda o: o.rest)):
+        parts = (
+            Telescope(20.0),
+            {"chip": sensor()},
+            {"blue": camera(optics=wrap(plain))},
+        )
+        made = Observatory(*parts)
+        made = made.with_setting("dim", lambda o, c=core: c(seen(o)).passed, 0.3)
+        for swap in (
+            lambda new, m=made: eqx.tree_at(seen, m, new),
+            lambda new, m=made: replace(m, instruments={"blue": camera(optics=new)}),
+        ):
+            after = swap(wrap(replace(plain, batch=4)))
+            after = core(after.configured(exposure(settings=["dim"]))[2].optics)
+            assert after.batch == 4 and after.passed == 0.3
+            with pytest.raises(ValueError, match="'dim' was written for other"):
+                other = swap(wrap(replace(plain, side="right")))
+                other.configured(exposure(settings=["dim"]))
 
 
 def test_parts_that_do_not_fit_are_refused():

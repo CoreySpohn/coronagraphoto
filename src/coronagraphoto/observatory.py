@@ -10,7 +10,7 @@ Every number that a fit may move is an array. Names, grids and bands are static.
 
 import math
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import fields, replace
 from functools import partial
 from typing import Any
 
@@ -694,7 +694,8 @@ class Observatory(eqx.Module):
     :meth:`with_setting`, and read an exposure's hardware with :meth:`configured`.
 
     A setting changes values. It cannot add, remove or resize a part: that makes another
-    instrument. Where the telescope points is not a setting, it is on the exposure.
+    instrument. How an optic computes its light, its ``options``, may change afterwards.
+    Where the telescope points is not a setting, it is on the exposure.
 
     Attributes:
         telescope: What all instruments share.
@@ -764,7 +765,12 @@ class Observatory(eqx.Module):
 
     def _check_setting(self, name, changed) -> None:
         """Refuse a setting written for hardware that is no longer here."""
-        olds, structure = jax.tree.flatten(self._parts(), is_leaf=is_none)
+        instruments = {
+            name: _computed_as(part, changed.instruments.get(name))
+            for name, part in self.instruments.items()
+        }
+        parts = self.telescope, self.detectors, instruments
+        olds, structure = jax.tree.flatten(parts, is_leaf=is_none)
         news, other = jax.tree.flatten(changed._parts(), is_leaf=is_none)
         fits = structure == other and all(
             new is None
@@ -952,6 +958,25 @@ def _warm(part) -> str:
     """Name what is warm on a telescope or an instrument, for a description."""
     names = ", ".join(part.warm_surfaces)
     return f", warm {names}" if names else ""
+
+
+def _computed_as(mine, its):
+    """Return a part with the options of another one's optic, also of one inside it."""
+    if type(mine) is not type(its):
+        return mine
+    options = {
+        name: getattr(its, name)
+        for name in getattr(mine, "options", ())
+        if getattr(mine, name) != getattr(its, name)
+    }
+    mine = replace(mine, **options) if options else mine
+    for name in (field.name for field in fields(mine)):
+        inside = getattr(mine, name)
+        if isinstance(inside, AbstractOptics):
+            same = _computed_as(inside, getattr(its, name))
+            if same is not inside:
+                mine = eqx.tree_at(lambda p, n=name: getattr(p, n), mine, same)
+    return mine
 
 
 def _check_owners(parts, path) -> None:
