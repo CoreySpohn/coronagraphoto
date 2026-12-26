@@ -237,6 +237,8 @@ class Logbook:
         of each reader. List those versions in ``readers`` and settle rivals with
         report names in ``use``. Inconsistent or ambiguous choices raise ValueError.
 
+        Selection uses the start. Check event warnings through the live time
+        stated by the frames. Gaps for detector reads are unknown here.
         Optional ``distance`` compares two reports in units of their part.
         Missing corrections and warnings also produce Python warnings.
         """
@@ -314,7 +316,7 @@ class Logbook:
         take_off, missing = [], []
         for other in report.includes:
             try:
-                at = report._time, timedelta()
+                at = (report._time,)
                 piece, _, notes = self._pick(other, at, history, use, alone=True)
                 warned += notes
                 take_off.append(piece)
@@ -334,7 +336,7 @@ class Logbook:
 
     def _pick(self, part, instant, history, use, *, alone=False):
         """Choose among eligible reports, requiring standalone corrections."""
-        when, doubt = instant
+        when = instant[0]
         still = self._entry(part, Part).still
         every = [r for r in self.reports if r.of == part]
 
@@ -344,7 +346,7 @@ class Logbook:
         every.sort(key=gap)
         why_not, warnings = {}, {}
         for one in every:
-            reason, warnings[one] = self._events(one, when, doubt)
+            reason, warnings[one] = self._events(one, *instant)
             reason = history(one).veto or reason
             if alone and one.includes:
                 reason = f"includes {', '.join(one.includes)}"
@@ -418,7 +420,7 @@ class Logbook:
 
         return {e: tuple(map(time, e.between)) for e in self.events}
 
-    def _events(self, report, when, doubt):
+    def _events(self, report, when, doubt=timedelta(), span=timedelta()):
         notes = []
         for event, (first, last) in self._bounds.items():
             if event.of != report.of:
@@ -427,11 +429,15 @@ class Logbook:
             b = (report._time >= last) - (report._time <= first)
             if a * b < 0:
                 return f"on the other side of {event.name}", []
+            during = span and when - doubt < last and when + doubt + span > first
             if not a * b:
                 notes.append(
                     f"nobody knows whether {event.name} came between "
                     f"{report.name} and its use"
+                    + (" or during the exposure" if during else "")
                 )
+            elif during:
+                notes.append(f"{event.name} falls or may fall during the exposure")
         return "", notes
 
 
@@ -481,7 +487,8 @@ def _instant(exposure):
     with warnings.catch_warnings(record=True) as doubt:
         warnings.filterwarnings("always", message=".*dubious year.*")
         when = as_time(exposure.start).utc.tai.to_datetime()
-    return when, timedelta(days=1 if doubt else 0)
+    slack = timedelta(seconds=exposure.start_rounded_to_s / 2, days=bool(doubt))
+    return when, slack, timedelta(seconds=float(exposure.plan.live_time_s))
 
 
 def _ago(gap):

@@ -147,6 +147,21 @@ def test_one_instant_on_every_clock(logbook):
     assert "other side" in choice.rejected["before"]
 
 
+def test_an_event_during_collection(logbook):
+    """Fails if a hit during a long frame or a later frame is silent."""
+    hit = HIT.replace(
+        '"map 04", "map 06"', "2027-03-02T12:00:10Z, 2027-03-02T12:00:20Z"
+    )
+    log = logbook(hit)
+    short = seen("02T12")
+    assert not log.read([short], ["mirror"])["a", "mirror"].warnings
+    for plan in (FramePlan(120.0, 1), FramePlan(5.0, 3)):
+        with pytest.warns(UserWarning, match=r"a: .*hit.*during"):
+            reading = log.read([replace(short, plan=plan)], ["mirror"])
+        assert reading["a", "mirror"].report.name == "map 02"
+        assert "during" in reading["a", "mirror"].warnings[0]
+
+
 def test_a_moved_sensor_is_named_until_somebody_reports_it(logbook):
     """Fails if what came along with a map is forgotten, or that of another sensor used.
 
