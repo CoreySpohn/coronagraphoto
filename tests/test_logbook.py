@@ -234,8 +234,21 @@ def test_the_odd_map_is_named(logbook):
 
 def test_the_record_tells_two_fits_apart(logbook):
     """Fails if a record is no JSON, or lacks a checksum or a change of a choice."""
-    log = logbook()
+    modes = table(
+        "report", "modes", of="flat", taken="02", known="02", value=[1.25, -0.5]
+    )
+    log = logbook(modes)
     exposures = [seen("03T01", name="a"), seen("03T02", name="b")]
+
+    def record(visit):
+        return log.read([visit], ["flat"], use=["modes"]).record()
+
+    same = record(exposures[0])
+    assert same["used"]["modes"] == [1.25, -0.5]
+    assert what_changed(same, json.loads(json.dumps(same))) == []
+    assert any("target" in x for x in what_changed(same, record(seen("03T01", "HD 3"))))
+    assert any("start" in x for x in what_changed(same, record(seen("03T02"))))
+    assert same["visits"]["a"]["start"]["scale"] == "utc"
     old, new = (
         log.read(exposures, ["mirror"], use=use).record() for use in ([], ["map 02"])
     )

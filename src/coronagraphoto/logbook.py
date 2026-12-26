@@ -14,7 +14,7 @@ before a fit and knows no arrays: to load the files is the caller's work.
 import tomllib
 import warnings
 from collections.abc import Callable, Iterable
-from dataclasses import KW_ONLY, dataclass, replace
+from dataclasses import KW_ONLY, asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from functools import cache, cached_property
 from itertools import combinations
@@ -240,7 +240,11 @@ class Logbook:
         entries = {kind: [] for kind in kinds}
         for kind, rows in tomllib.loads(Path(path).read_text(encoding="utf-8")).items():
             for row in rows:
-                lists = {k: tuple(v) for k, v in row.items() if isinstance(v, list)}
+                lists = {
+                    k: tuple(v)
+                    for k, v in row.items()
+                    if k != "value" and isinstance(v, list)
+                }
                 try:
                     entries[kind].append(kinds[kind](**row | lists))
                 except (KeyError, TypeError, ValueError) as error:
@@ -307,6 +311,10 @@ class Logbook:
             warnings.warn(text, stacklevel=2)
         asked = {
             "logbook": self.sha256,
+            "visits": {
+                e.identity: {"target": e.target, "start": asdict(e.start)}
+                for e in exposures
+            },
             "known_by": self.until and self.until.isoformat(),
             "use": list(use),
             "readers": list(readers),
