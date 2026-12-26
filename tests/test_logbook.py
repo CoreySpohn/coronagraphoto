@@ -1,0 +1,267 @@
+"""Which report an exposure takes, and what a logbook refuses."""
+
+import json
+import re
+import warnings
+
+import pytest
+from hwoutils.epoch import read_date
+from optixstuff import FramePlan, Pointing
+
+from coronagraphoto.exposure import Exposure
+from coronagraphoto.logbook import Logbook, what_changed
+
+
+def table(kind, name, **fields):
+    """Write one entry. Days are those of March 2027, and ``04T08`` has an hour too."""
+    lines = [f"[[{kind}]]", f"name = {json.dumps(name)}"]
+    for key, value in fields.items():
+        if key == "taken":
+            value = f"2027-03-{value}T00:00:00Z"
+        elif key == "known":
+            value = f"2027-03-{value}"
+        else:
+            value = json.dumps(value)
+        lines.append(f"{key} = {value}")
+    text = "\n".join(lines) + "\n"
+    return re.sub(r'"(\d\dT\d\d)"', r"2027-03-\1:00:00Z", text)
+
+
+def report(name, of, taken, known=None, **fields):
+    """Write a report whose file and checksum follow from its name."""
+    known = known or taken
+    files = {"file": f"{name}.fits", "sha256": f"sum of {name}"}
+    return table("report", name, of=of, taken=taken, known=known, **files | fields)
+
+
+FIRST = {"includes": ["sensor 1"]}
+LEARNED = {"taught_by": ["HD 1"], "held": ["map 02", "own 1"], "readers": ["reader 1"]}
+BOOK = "\n".join(
+    [
+        table("part", "mirror", unit="nm", still=False),
+        table("part", "sensor 1", unit="nm", still=True),
+        table("part", "sensor 2", unit="nm", still=True),
+        table("part", "camera", unit="nm", still=True),
+        table("part", "flat", unit="1", still=True),
+        report("map 02", "mirror", "02", **FIRST),
+        report("map 04", "mirror", "04", **FIRST),
+        report("map 06", "mirror", "06", **FIRST),
+        report("map 08", "mirror", "08", **FIRST),
+        report("map 10", "mirror", "10", **FIRST),
+        report("map 20", "mirror", "20", includes=["sensor 2"]),
+        report("own 1", "sensor 1", "01"),
+        report("camera 1", "camera", "02", "03", **LEARNED),
+        report("flat 1", "flat", "01"),
+    ]
+)
+HIT = table("event", "hit", of="mirror", between=["map 04", "map 06"], known="06")
+
+
+@pytest.fixture
+def logbook(tmp_path):
+    """Return a function that reads the made-up logbook with more entries at its end."""
+
+    def read(*more):
+        path = tmp_path / "logbook.toml"
+        path.write_text("\n".join([BOOK, *more]))
+        return Logbook.from_toml(path)
+
+    return read
+
+
+def seen(start, target="HD 2", name="a"):
+    """Return an exposure that starts at a day and an hour of March 2027."""
+    return Exposure(
+        name,
+        target=target,
+        instrument="camera",
+        start=f"2027-03-{start}:00:00Z",
+        pointing=Pointing(0.0),
+        plan=FramePlan(1.0, 1),
+    )
+
+
+def test_the_nearest_map_on_the_same_side_of_an_event(logbook):
+    """Fails if a map is taken from across a hit, or only maps from before are taken.
+
+    Or if nobody is told that a hit may lie between an exposure and its map.
+    """
+    log = logbook(HIT)
+    before, after = seen("03T20", name="before"), seen("06T01", name="after")
+    reading = log.read([before, after], ["mirror"])
+    one = reading["before", "mirror"]
+    assert one.report.name == "map 04"  # it was taken 4 h later
+    assert [r.name for r in one.take_off] == ["own 1"]
+    assert one.rejected["map 06"] == "52.0 h after the start, on the other side of hit"
+    # At 6 March, 1 h, map 04 is only 49 h away and lies across the hit.
+    two = reading["after", "mirror"]
+    assert two.report.name == "map 06"
+    assert list(two.rejected) == ["map 08", "map 04", "map 10", "map 02", "map 20"]
+    assert "hit" in two.rejected["map 04"]
+    assert "hit" not in two.rejected["map 08"]
+    with pytest.warns(UserWarning, match="whether hit came between map 04"):
+        inside = log.read([seen("04T10")], ["mirror"])
+    assert "WARNING: nobody knows whether hit" in str(inside)
+    timed = table("event", "hit", of="mirror", between=["04T08", "04T09"], known="06")
+    reading = logbook(timed).read([seen("04T10")], ["mirror"])
+    assert reading["a", "mirror"].report.name == "map 06"
+
+
+def test_a_moved_sensor_is_named_until_somebody_reports_it(logbook):
+    """Fails if what came along with a map is forgotten, or that of another sensor used.
+
+    Or if a value that was learned with the first sensor is used behind the second.
+    """
+    moved = seen("20T05")
+    with pytest.warns(UserWarning, match="Nobody has reported sensor 2"):
+        reading = logbook().read([moved], ["mirror"])
+    assert str(reading).startswith("MISSING: map 20 includes sensor 2.")
+    assert reading["a", "mirror"].take_off == ()
+    log = logbook(report("own 2", "sensor 2", "25"))
+    choice = log.read([moved], ["mirror"])["a", "mirror"]
+    assert [r.name for r in choice.take_off] == ["own 2"]
+    with pytest.raises(ValueError, match="camera 1 was learned with own 1"):
+        log.read([moved], ["mirror", "camera"], readers=["reader 1"])
+
+
+def test_what_comes_off_is_that_of_the_day_of_the_map(logbook):
+    """Fails if a sensor that was cleaned between map and exposure is mixed up.
+
+    Or if something is taken off that would bring in another part.
+    """
+    cleaned = table(
+        "event", "cleaned", of="sensor 1", between=["02T06", "02T12"], known="02"
+    )
+    later = report("own 1, clean", "sensor 1", "03")
+    both = report("both", "sensor 1", "01", includes=["sensor 2"])
+    log = logbook(cleaned, later, both)
+    old, new = seen("02T20", name="old map"), seen("03T20", name="new map")
+    reading = log.read([old, new], ["mirror"])
+    for exposure, piece in (("old map", "own 1"), ("new map", "own 1, clean")):
+        assert [r.name for r in reading[exposure, "mirror"].take_off] == [piece]
+
+
+def test_a_star_does_not_judge_what_it_taught(logbook):
+    """Fails if a taught value comes back under another spelling, or in a joint fit.
+
+    Or through a value that was learned while it was held, or if two reports that hold
+    each other are followed for ever.
+    """
+    second = {"taught_by": ["HD 3"], "held": ["camera 1"]}
+    log = logbook(report("flat 2", "flat", "05", replaces=["flat 1"], **second))
+    parts, readers = ["mirror", "camera", "flat"], ["reader 1"]
+    reading = log.read([seen("03T01")], parts, readers=readers)
+    assert reading["a", "camera"].report.name == "camera 1"
+    other = seen("09T01", "hd-1", "b")
+    with pytest.raises(ValueError) as refused:
+        log.read([seen("03T01"), other], parts, readers=readers)
+    lines = str(refused.value).splitlines()
+    assert len(lines) == 2  # both parts at once, and not once for each exposure
+    assert "camera 1: taught by HD 1, a star of this fit" in lines[0]
+    assert "flat 2: rests on camera 1, taught by HD 1" in lines[1]
+    pair = [
+        report("x", "sensor 2", "01", held=["y"]),
+        report("y", "sensor 2", "01", held=["x"], taught_by=["HD 1"], replaces=["x"]),
+    ]
+    with pytest.raises(ValueError, match="y: taught by HD 1"):
+        logbook(*pair).read([other], ["sensor 2"])
+
+
+def test_a_learned_value_wants_what_it_was_learned_with(logbook):
+    """Fails if a value is used with another correction, or another reader of maps."""
+    log = logbook(report("own 1b", "sensor 1", "01", "09", replaces=["own 1"]))
+    asked = [seen("03T01")], ["mirror", "camera"]
+    with pytest.raises(ValueError, match="with own 1, and sensor 1 is own 1b here"):
+        log.read(*asked, readers=["reader 1"])
+    earlier = log.known_by("2027-03-08")
+    assert earlier.read(*asked, readers=["reader 1"])["a", "camera"]
+    with pytest.raises(ValueError, match=r"'reader 1', and readers here are \['r 2'\]"):
+        earlier.read(*asked, readers=["r 2"])
+
+
+def test_two_flats_are_not_chosen_by_the_logbook(logbook):
+    """Fails if one of two valid reports is taken in silence, or an old fit is lost.
+
+    Or if a report that somebody named is quietly exchanged for one that is allowed.
+    """
+    log = logbook(report("flat 2", "flat", "01", "09"), HIT)
+    asked = [seen("03T01")], ["flat"]
+    with pytest.raises(ValueError, match="flat has rivals"):
+        log.read(*asked)
+    assert log.read(*asked, use=["flat 2"])["a", "flat"].reason.startswith("named")
+    # A forecast knows no later entry. No clock knows the leap seconds of 2041.
+    far = Exposure(
+        "far",
+        target="HD 2",
+        instrument="camera",
+        start=read_date("2041-03-01T06:00:00", scale="tdb"),
+        pointing=Pointing(0.0),
+        plan=FramePlan(1.0, 1),
+    )
+    reading = log.known_by("2027-03-08").read([far], ["flat", "mirror"])
+    assert reading["far", "flat"].report.name == "flat 1"
+    assert reading["far", "mirror"].report.name == "map 08"
+    with pytest.raises(ValueError, match="map 06: on the other side of hit"):
+        log.read([seen("03T01")], ["mirror"], use=["map 06"])
+    twice = logbook(report("map 04, again", "mirror", "04", "30", **FIRST))
+    with pytest.raises(ValueError, match="mirror has rivals"):
+        twice.read([seen("04T01")], ["mirror"])
+
+
+def test_the_odd_map_is_named(logbook):
+    """Fails if a map far from its neighbors passes, or if a good one is suspected.
+
+    A map through another sensor is no neighbor, since it differs by the two sensors.
+    """
+    nm = {"map 02": 1.0, "map 04": 2.0, "map 06": 9.0, "map 08": 1.5, "map 10": 2.5}
+
+    def distance(one, other):
+        return abs(nm[one.name] - nm[other.name])
+
+    log = logbook()
+    with pytest.warns(UserWarning, match="map 06 may be a bad one: 6.5 nm or more"):
+        log.read([seen("06T01")], ["mirror"], distance=distance)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        fine = log.read([seen("04T01")], ["mirror"], distance=distance)
+    # map 08 differs by 0.5 nm, and map 06 is 8 nm from map 02.
+    assert "0.5 nm or more" in fine["a", "mirror"].reason
+    assert "8 nm or less" in fine["a", "mirror"].reason
+    with pytest.warns(UserWarning, match="Nobody has reported sensor 2"):
+        alone = log.read([seen("19T01")], ["mirror"], distance=distance)
+    assert "neighbors allowed 0 of 3" in alone["a", "mirror"].reason
+
+
+def test_the_record_tells_two_fits_apart(logbook):
+    """Fails if a record is no JSON, or lacks a checksum or a change of a choice."""
+    log = logbook()
+    exposures = [seen("03T01", name="a"), seen("03T02", name="b")]
+    old, new = (
+        log.read(exposures, ["mirror"], use=use).record() for use in ([], ["map 02"])
+    )
+    assert json.loads(json.dumps(old)) == old
+    assert old["used"]["map 04"] == ["map 04.fits", "sum of map 04"]
+    assert what_changed(old, old) == []
+    changes = what_changed(old, new)
+    assert "exposures > a > mirror > report: map 04 -> map 02" in changes
+    assert "use: [] -> ['map 02']" in changes
+    with pytest.raises(ValueError, match="the same identity"):
+        log.read([exposures[0], exposures[0]], ["mirror"])
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        (table("report", "x", of="flat", takn="02"), "report x: .*takn"),
+        (report("x", "flap", "02"), "there is no part 'flap'"),
+        (report("x", "flat", "02", held=["mirror"]), "there is no report 'mirror'"),
+        (report("map 02", "flat", "02"), "the same name"),
+        (report("x", "flat", "02").replace("T00:00:00Z", ""), "time in UTC"),
+        (report("x", "flat", "02", sha256=""), "file with its sha256"),
+        (HIT.replace('"map 04", "map 06"', '"map 06", "map 04"'), "before it begins"),
+    ],
+)
+def test_a_slip_in_the_file_is_refused(logbook, entry, message):
+    """Fails if a slip of the pen would change in silence what a fit takes."""
+    with pytest.raises(ValueError, match=message):
+        logbook(entry)

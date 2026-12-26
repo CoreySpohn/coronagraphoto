@@ -16,6 +16,7 @@ together.
 | How does a pixel gather light, and what does its electronics write? | `chargedup` |
 | How does a wavefront drift? | `priorities` |
 | Which instrument, with which filter, looked where and when? | **coronagraphoto** |
+| Which measurement of mirror, sensor or flat belongs to the date of a frame? | **coronagraphoto**, from a [logbook](../how-to/keep_a_logbook.md) |
 | How many electrons is that, and how probable are these frames? | **coronagraphoto** |
 
 None of the others knows an exposure, and coronagraphoto knows no optics of its own. So a

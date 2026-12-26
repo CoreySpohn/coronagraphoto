@@ -46,6 +46,8 @@ behind a public vortex coronagraph on a telescope 7.2 m wide.
   year](how-to/exposure_times_for_a_scene.md).
 - Starlight that somebody else computed, such as a thermal run of an observatory: [play it
   back](how-to/play_delivered_starlight.md).
+- A telescope whose mirror is measured again and again, hit, and moved: [keep a
+  logbook](how-to/keep_a_logbook.md), and each exposure of a fit gets the map of its date.
 - A whole observation to copy and change: the scripts in
   [`docs/observations`](https://github.com/CoreySpohn/coronagraphoto/tree/main/docs/observations)
   describe a dark hole that drifts for 24 hours, an Earth twin in eight channels on three dates, a
@@ -85,6 +87,7 @@ how-to/change_the_observation
 how-to/draw_your_own_coronagraph
 how-to/exposure_times_for_a_scene
 how-to/play_delivered_starlight
+how-to/keep_a_logbook
 ```
 
 ```{toctree}

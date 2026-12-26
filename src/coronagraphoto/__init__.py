@@ -3,7 +3,8 @@
 A sky (scenes by name), an :class:`Observatory` and an :class:`Exposure` go in.
 :func:`expected` returns the mean record of the exposure, :func:`simulate` draws frames,
 :func:`collect_background` and :func:`reduce_to_apertures` lead to an exposure time, and
-:func:`law` is the probability of the frames of a visit. The modules hold the rest.
+:func:`law` is the probability of the frames of a visit. A :class:`Logbook` finds the
+measured state of an instrument for the dates of a fit. The modules hold the rest.
 """
 
 from coronagraphoto.aperture_counts import (
@@ -15,6 +16,7 @@ from coronagraphoto.aperture_counts import (
 from coronagraphoto.exposure import Exposure, Frame, check_exposures, prepare
 from coronagraphoto.frames import simulate
 from coronagraphoto.leftover import Follows, Leftover, Share, learn_leftover
+from coronagraphoto.logbook import Logbook
 from coronagraphoto.observation import (
     COMPONENTS,
     collect,
@@ -33,6 +35,7 @@ __all__ = [
     "Frame",
     "Instrument",
     "Leftover",
+    "Logbook",
     "Observatory",
     "Share",
     "Shared",
