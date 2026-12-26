@@ -399,7 +399,11 @@ class Logbook:
         """
         still = self._entry(part, Part).still
         every = [r for r in self.reports if r.of == part and not (alone and r.includes)]
-        every.sort(key=lambda one: abs(one.taken - when))
+
+        def gap(one):
+            return abs(one.taken - when)
+
+        every.sort(key=gap)
         why_not = {one: self._why_not(one, when, stars) for one in every}
         wanted = [one for one in every if one.name in use] or every
         good = [one for one in wanted if not why_not[one]]
@@ -407,7 +411,7 @@ class Logbook:
             why = "; ".join(f"{one.name}: {why_not[one]}" for one in wanted[:_SHOWN])
             why = f"No report of {part} is allowed ({why})" if why else ""
             raise _NoneAllowed(why or f"Nobody has reported {part}")
-        equal = [one.name for one in good if still or one.taken == good[0].taken]
+        equal = [one.name for one in good if still or gap(one) == gap(good[0])]
         if len(equal) > 1:
             raise ValueError(f"{part} has rivals, name one of them in use: {equal}")
         return good[0], {one: why_not[one] for one in every if one is not good[0]}

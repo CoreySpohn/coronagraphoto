@@ -213,6 +213,18 @@ def test_two_flats_are_not_chosen_by_the_logbook(logbook):
     twice = logbook(report("map 04, again", "mirror", "04", "30", **FIRST))
     with pytest.raises(ValueError, match="mirror has rivals"):
         twice.read([seen("04T01")], ["mirror"])
+    with pytest.raises(ValueError, match="rivals.*map 02.*map 04"):
+        log.read([seen("03T00")], ["mirror"])
+    drift = logbook(
+        table("part", "bias", unit="nm", still=False),
+        report("left", "bias", "01"),
+        report("right", "bias", "03"),
+        report("mixed", "sensor 2", "02", includes=["bias"]),
+    )
+    with pytest.raises(ValueError, match="rivals.*left.*right"):
+        drift.read([far], ["sensor 2"])
+    chosen = drift.read([far], ["sensor 2"], use=["right"])
+    assert chosen["far", "sensor 2"].take_off[0].name == "right"
 
 
 def test_the_odd_map_is_named(logbook):
