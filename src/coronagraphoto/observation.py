@@ -18,7 +18,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import arcsec2rad
-from hwoutils.leaves import is_concrete
+from hwoutils.leaves import is_concrete, refuse_if
 from hwoutils.status import BLUR_LEFT_OUT, PIXEL_UNKNOWN, SOURCE_LEFT_OUT
 from jax import Array
 from optixstuff import Pointing
@@ -772,9 +772,11 @@ def source_response(
                 f"{radius:.3g} arcsec {why}"
             )
     else:
-        if not 0 <= planet < scene.n_planets or not scene.valid[planet]:
-            raise ValueError(f"the scene has no planet {planet}")
-        offset, held = seen.offset_arcsec[1 + planet], seen.flux[1 + planet]
+        missing = f"the scene has no planet {planet}"
+        if not 0 <= planet < scene.n_planets:
+            raise ValueError(missing)
+        source = seen.offset_arcsec[1 + planet], seen.flux[1 + planet]
+        offset, held = refuse_if(~scene.valid[planet], source, missing)
         moved = seen.ends_arcsec[1 + planet, 1] - seen.ends_arcsec[1 + planet, 0]
     warm = ready.telescope.warm_surfaces or ready.instrument.warm_surfaces
     present = {

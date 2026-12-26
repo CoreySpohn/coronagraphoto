@@ -920,7 +920,7 @@ def test_a_counting_detector_responds_as_it_does_among_all_the_light(through):
     """The slope of the counts in the light of a planet and of the dust, by differences.
 
     Fails if the slope is that of a dark detector: with half an electron per frame in a
-    pixel it is a third too large.
+    pixel it is a third too large. Also if no planet can be named in a compiled call.
     """
     toy = ToyCoronagraph(BAND, 6.5, 1.4, stop=0.6, order=24)
     obs = dispersed(toy) if through else camera(toy, (9, 9), 0.022)
@@ -936,7 +936,7 @@ def test_a_counting_detector_responds_as_it_does_among_all_the_light(through):
         )
         return expected({"a": there}, obs, exposure)[0].data
 
-    found = source_response({"a": scene}, obs, exposure, planet=0)
+    found = eqx.filter_jit(source_response)({"a": scene}, obs, exposure, planet=0)
     step = 1e-3
     for value, ends in (
         (found.image.weigh("node", found.held).data, [(1 + step, 1), (1 - step, 1)]),
