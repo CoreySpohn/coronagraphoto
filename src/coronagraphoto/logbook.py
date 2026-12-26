@@ -430,7 +430,7 @@ class Logbook:
             if a * b < 0:
                 return f"on the other side of {event.name}", []
             during = span and when - doubt < last and when + doubt + span > first
-            if not a * b:
+            if not a * b and (when != report._time or doubt):
                 notes.append(
                     f"nobody knows whether {event.name} came between "
                     f"{report.name} and its use"
@@ -492,6 +492,8 @@ def _instant(exposure):
 
 
 def _ago(gap):
-    hours = gap.total_seconds() / 3600
+    if not gap:
+        return "at the start"
+    hours = gap / timedelta(hours=1)
     size = f"{abs(hours):.1f} h" if abs(hours) < 100 else f"{abs(hours) / 24:.0f} days"
     return f"{size} {'after' if hours > 0 else 'before'} the start"

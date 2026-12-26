@@ -153,6 +153,11 @@ def test_an_event_during_collection(logbook):
         '"map 04", "map 06"', "2027-03-02T12:00:10Z, 2027-03-02T12:00:20Z"
     )
     log = logbook(hit)
+    same = table("event", "hit", of="mirror", between=["01T00", "03T00"], known="03")
+    with pytest.warns(UserWarning, match=r"hit.*during"):
+        coincident = logbook(same).read([seen("02T00")], ["mirror"])["a", "mirror"]
+    assert coincident.reason.endswith("at the start")
+    assert "between" not in coincident.warnings[0]
     short = seen("02T12")
     assert not log.read([short], ["mirror"])["a", "mirror"].warnings
     for plan in (FramePlan(120.0, 1), FramePlan(5.0, 3)):
