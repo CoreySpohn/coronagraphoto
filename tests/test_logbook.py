@@ -3,6 +3,7 @@
 import json
 import re
 import warnings
+from dataclasses import replace
 
 import pytest
 from hwoutils.epoch import read_date
@@ -136,6 +137,15 @@ def test_a_moved_sensor_is_named_until_somebody_reports_it(logbook):
     assert [r.name for r in choice.take_off] == ["own 2"]
     with pytest.raises(ValueError, match="camera 1 was learned with own 1"):
         log.read([moved], ["mirror", "camera"], readers=["reader 1"])
+    extra = logbook(
+        report("own 2", "sensor 2", "25"),
+        report("aux", "flat", "02", replaces=["flat 1"], **FIRST),
+    )
+    for part in ("sensor 1", "flat"):
+        with pytest.raises(
+            ValueError, match=r"camera 1 was learned with own 1.*mirror"
+        ):
+            extra.read([moved], ["mirror", "camera", part], readers=["reader 1"])
 
 
 def test_what_comes_off_is_that_of_the_day_of_the_map(logbook):
@@ -149,9 +159,9 @@ def test_what_comes_off_is_that_of_the_day_of_the_map(logbook):
     later = report("own 1, clean", "sensor 1", "03")
     both = report("both", "sensor 1", "01", includes=["sensor 2"])
     log = logbook(cleaned, later, both)
-    with pytest.raises(ValueError, match="both.*includes.*sensor 2"):
+    with pytest.raises(ValueError, match=r"both.*includes.*sensor 2"):
         log.read([seen("02T20")], ["mirror"], use=["both"])
-    with pytest.raises(ValueError, match="own 1, clean.*other side of cleaned"):
+    with pytest.raises(ValueError, match=r"own 1, clean.*other side of cleaned"):
         log.read([seen("02T20")], ["mirror"], use=["own 1, clean"])
     mixed = report("mixed", "sensor 2", "02", includes=["flat"])
     with pytest.warns(UserWarning, match="No report of sensor 2 stands alone"):
@@ -186,10 +196,20 @@ def test_a_star_does_not_judge_what_it_taught(logbook):
     assert [line.split(":")[0] for line in lines] == ["a", "a", "b", "b"]
     assert "camera 1: taught by HD 1, a star of this fit" in lines[0]
     assert "flat 2: rests on camera 1, taught by HD 1" in lines[1]
+    deep = logbook(
+        report("via", "flat", "05", held=["camera 1"]),
+        report("last", "sensor 2", "06", held=["via"]),
+    )
+    with pytest.raises(ValueError, match="last: rests on camera 1, taught by HD 1"):
+        deep.read([other], ["sensor 2"])
     pair = [
         report("x", "sensor 2", "01", held=["y"]),
         report("y", "sensor 2", "01", held=["x"], taught_by=["HD 1"], replaces=["x"]),
     ]
+    loop = logbook(
+        report("u", "mirror", "01", held=["v"]), report("v", "mirror", "01", held=["u"])
+    )
+    assert loop.read([other], ["mirror"], use=["u"])["b", "mirror"].report.name == "u"
     with pytest.raises(ValueError, match="y: taught by HD 1"):
         logbook(*pair).read([other], ["sensor 2"])
 
@@ -204,6 +224,70 @@ def test_a_learned_value_wants_what_it_was_learned_with(logbook):
     assert earlier.read(*asked, readers=["reader 1"])["a", "camera"]
     with pytest.raises(ValueError, match=r"'reader 1', and readers here are \['r 2'\]"):
         earlier.read(*asked, readers=["r 2"])
+
+    old = report("old", "mirror", "02", held=["flat 1"], readers=["map reader"])
+    trained = report("trained", "sensor 2", "03", held=["old"])
+    flight = report("flight", "flat", "04", replaces=["flat 1"])
+    chain = logbook(old, trained, flight)
+    with pytest.raises(ValueError) as wrong:
+        chain.read([seen("08T01")], ["sensor 2", "mirror", "flat"])
+    assert "map reader" in str(wrong.value) and "flat 1" in str(wrong.value)
+
+
+def test_a_wandering_correction_must_still_match(logbook):
+    """Fails if changing a subtraction leaves a learned value valid."""
+    log = logbook(
+        table("part", "bias", unit="nm", still=False),
+        report("dark", "bias", "01"),
+        report("closer", "bias", "03", "08"),
+        report("raw", "mirror", "04", includes=["bias"]),
+        report("fit", "sensor 2", "05", held=["raw", "dark"]),
+    )
+    ask = [seen("06T00")], ["mirror", "sensor 2"]
+    early = log.known_by("2027-03-05").read(*ask, use=["raw"])
+    assert early["a", "mirror"].take_off[0].name == "dark"
+    with pytest.raises(ValueError, match=r"dark.*closer"):
+        log.read(*ask, use=["raw"])
+    restored = log.read(*ask, use=["raw", "dark"])
+    assert restored["a", "mirror"].take_off[0].name == "dark"
+
+
+def test_replaced_measurements_behind_a_fit(logbook):
+    """Fails if a reprocessing silently changes the basis of an earlier fit."""
+    log = logbook(
+        report("new", "mirror", "02", "05", replaces=["map 02"], **FIRST),
+        report("final", "mirror", "02", "07", replaces=["new"], **FIRST),
+    )
+    ask = [seen("02T01")], ["mirror", "camera"]
+    before = log.known_by("2027-03-04").read(*ask, readers=["reader 1"])
+    assert not before["a", "camera"].warnings
+    with pytest.warns(UserWarning, match=r"map 02.*replaced by new"):
+        later = log.read(*ask, readers=["reader 1"])
+    assert later["a", "mirror"].report.name == "final"
+    assert later["a", "camera"].warnings
+
+
+def test_shared_ancestors_count_once(logbook):
+    """Fails if a shared input gets checked again for each path to it."""
+
+    class Teachers(tuple):
+        checks = 0
+
+        def __iter__(self):
+            Teachers.checks += 1
+            return super().__iter__()
+
+    log = logbook(
+        report("left", "mirror", "03", held=["map 02"]),
+        report("right", "mirror", "03", held=["map 02"]),
+        report("top", "sensor 2", "04", held=["left", "right"]),
+    )
+    rows = tuple(
+        replace(r, taught_by=Teachers()) if r.name == "map 02" else r
+        for r in log.reports
+    )
+    replace(log, reports=rows).read([seen("04T00")], ["sensor 2"])
+    assert Teachers.checks == 1
 
 
 def test_two_flats_are_not_chosen_by_the_logbook(logbook):
@@ -235,7 +319,7 @@ def test_two_flats_are_not_chosen_by_the_logbook(logbook):
     twice = logbook(report("map 04, again", "mirror", "04", "30", **FIRST))
     with pytest.raises(ValueError, match="mirror has rivals"):
         twice.read([seen("04T01")], ["mirror"])
-    with pytest.raises(ValueError, match="rivals.*map 02.*map 04"):
+    with pytest.raises(ValueError, match=r"rivals.*map 02.*map 04"):
         log.read([seen("03T00")], ["mirror"])
     drift = logbook(
         table("part", "bias", unit="nm", still=False),
@@ -243,7 +327,7 @@ def test_two_flats_are_not_chosen_by_the_logbook(logbook):
         report("right", "bias", "03"),
         report("mixed", "sensor 2", "02", includes=["bias"]),
     )
-    with pytest.raises(ValueError, match="rivals.*left.*right"):
+    with pytest.raises(ValueError, match=r"rivals.*left.*right"):
         drift.read([far], ["sensor 2"])
     chosen = drift.read([far], ["sensor 2"], use=["right"])
     assert chosen["far", "sensor 2"].take_off[0].name == "right"

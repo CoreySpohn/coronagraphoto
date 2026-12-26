@@ -1,15 +1,4 @@
-"""The logbook of an instrument: what was measured, what happened, what a fit takes.
-
-A mirror is measured every few days, is hit, and is measured again. A logbook is a text
-file of such entries. Entries are added and never changed. Arrays stay in their files.
-
-- A :class:`Part` is a piece of the instrument.
-- A :class:`Report` is a measurement of a part, or a value learned from a star.
-- An :class:`Event` is something that happened to a part between two reports.
-
-:meth:`Logbook.read` says which report each exposure of a fit takes, and why. It runs
-before a fit and knows no arrays: to load the files is the caller's work.
-"""
+"""An append-only log of measurements, events and the choices for each exposure."""
 
 import tomllib
 import warnings
@@ -19,7 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 from functools import cache, cached_property
 from itertools import combinations
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from hwoutils.constants import MJD_ZERO_JD
 from hwoutils.epoch import Epoch
@@ -41,15 +30,7 @@ class _NoneAllowed(ValueError):
 
 @dataclass(frozen=True)
 class Part:
-    """A piece of the instrument.
-
-    Attributes:
-        name: Its name, such as ``"telescope.path"``.
-        unit: Unit of its values.
-        still: True if a value holds until an event, as for a flat field. False if the
-            part wanders, as a mirror does: then the report nearest in time counts.
-        about: What it is, with its sign and frame.
-    """
+    """A still part holds until an event. Otherwise the nearest report wins."""
 
     name: str
     unit: str
@@ -59,24 +40,13 @@ class Part:
 
 @dataclass(frozen=True, eq=False)
 class Report:
-    """What somebody measured, or learned from the frames of a star.
+    """A measurement of part ``of``, or a value learned from stars in ``taught_by``.
 
-    Attributes:
-        name: Name of this entry.
-        of: The part that it is about.
-        taken: When it was true: the time of the measurement, in UTC.
-        known: The day since when anybody could know it.
-        includes: Other parts that are in the value too and have to come off, such as
-            the optics of the sensor through which a mirror was measured.
-        file: Name of the file with the value.
-        sha256: Checksum of that file.
-        value: The value itself in place of a file, where it is a few numbers.
-        error: How wrong it may be, in words, with a unit.
-        taught_by: Stars from whose frames it was learned, under every name in use.
-        held: Reports that were held while it was learned.
-        readers: What turned files into values while it was learned, with a version.
-        replaces: Reports that are no longer valid because of this one.
-        about: Anything else that one has to know.
+    Give its time ``taken`` with a zone, publication day ``known``, and either a
+    ``value`` or a ``file`` and its ``sha256``. Describe the uncertainty in ``error``.
+    List parts to subtract in ``includes``. List all reports held during learning
+    together in ``held``, including the corrections, and versioned file readers
+    in ``readers``. A new reduction may invalidate earlier ones with ``replaces``.
     """
 
     name: str
@@ -107,15 +77,7 @@ class Report:
 
 @dataclass(frozen=True)
 class Event:
-    """Something that happened to a part, at a time that lies between two others.
-
-    Attributes:
-        name: Name of this entry.
-        of: The part that it changed.
-        between: The last report without it and the first one with it, or two times.
-        known: The day since when anybody could know it.
-        about: What happened.
-    """
+    """A change between two reports or zoned times, published on day ``known``."""
 
     name: str
     of: str
@@ -126,18 +88,10 @@ class Event:
 
 @dataclass(frozen=True)
 class Choice:
-    """What one exposure takes for one part.
+    """One measurement and the standalone corrections chosen at its date.
 
-    Attributes:
-        exposure: Identity of the exposure.
-        part: Name of the part.
-        report: The report to load.
-        reason: Why this one.
-        take_off: Reports of what it includes, to be subtracted from it.
-        missing: What it includes and nobody has reported.
-        warnings: What a person should look at before the fit.
-        rejected: The next six reports of the part in time, by name: how far away each
-            one is and, if it is not allowed here, the reason.
+    Check ``missing`` before subtracting ``take_off``. The six nearest alternatives
+    appear in ``rejected``, with their distances in time and any veto.
     """
 
     exposure: str
@@ -152,12 +106,7 @@ class Choice:
 
 @dataclass(frozen=True)
 class Reading:
-    """What a logbook says for the exposures of a fit. Print it before the fit.
-
-    Attributes:
-        choices: One for each exposure and part, as in ``reading["visit 1", "mirror"]``.
-        asked: The checksum of the logbook, and how it was asked.
-    """
+    """Print before a fit. Look up a choice with ``reading["visit 1", "mirror"]``."""
 
     choices: tuple[Choice, ...]
     asked: dict[str, Any]
@@ -193,17 +142,16 @@ class Reading:
         return "\n".join(lines)
 
 
+class _History(NamedTuple):
+    veto: str
+    roles: list[tuple[str | None, Report]]
+    missing: list[str]
+    warnings: list[str]
+
+
 @dataclass(frozen=True)
 class Logbook:
-    """The entries of one observatory.
-
-    Attributes:
-        parts: The pieces of the instrument.
-        reports: What was measured.
-        events: What happened.
-        sha256: Checksum of the file that it was read from.
-        until: The day after which entries are left out, or None.
-    """
+    """Entries of one observatory, optionally limited to those known by ``until``."""
 
     parts: tuple[Part, ...]
     reports: tuple[Report, ...]
@@ -222,14 +170,11 @@ class Logbook:
                 for name in getattr(entry, field, ()):
                     if isinstance(name, str):
                         other = self._entry(name, Report)
+                        link = f"{entry.name} {field} {name}"
                         if field == "replaces" and other.of != entry.of:
-                            raise ValueError(
-                                f"{entry.name} replaces {name} of another part, {other.of}"
-                            )
+                            raise ValueError(f"{link} of another part, {other.of}")
                         if other.known > entry.known:
-                            raise ValueError(
-                                f"{entry.name} {field}: {name} was known only on {other.known}"
-                            )
+                            raise ValueError(f"{link}, known only on {other.known}")
         for event in self.events:
             first, last = self._times(event)
             if first > last:
@@ -237,39 +182,36 @@ class Logbook:
 
     @classmethod
     def from_toml(cls, path: str | Path) -> "Logbook":
-        """Read a file with the tables ``[[part]]``, ``[[report]]`` and ``[[event]]``.
-
-        Their keys are the attributes of the three classes.
-        """
+        """Read TOML arrays of tables named part, report and event."""
         kinds = {"part": Part, "report": Report, "event": Event}
         entries = {kind: [] for kind in kinds}
         for kind, rows in tomllib.loads(Path(path).read_text(encoding="utf-8")).items():
             for row in rows:
                 try:
-                    for key in ("includes", "held", "replaces", "readers", "taught_by"):
-                        if key in row:
-                            names = row[key]
-                            if not isinstance(names, list) or not all(
-                                isinstance(n, str) for n in names
+                    lists = {
+                        "includes",
+                        "held",
+                        "replaces",
+                        "readers",
+                        "taught_by",
+                        "between",
+                    }
+                    for key in lists.intersection(row):
+                        names = row[key]
+                        if not isinstance(names, list):
+                            raise ValueError(f"{key} needs a list")
+                        if key == "between" and len(names) != 2:
+                            raise ValueError("between needs two bounds")
+                        for n in names:
+                            if (
+                                key == "between"
+                                and isinstance(n, datetime)
+                                and n.tzinfo
                             ):
-                                raise ValueError(f"{key} needs a list of names")
-                            row[key] = tuple(names)
-                    if "between" in row:
-                        ends = row["between"]
-                        if (
-                            not isinstance(ends, list)
-                            or len(ends) != 2
-                            or not all(
-                                isinstance(t, str)
-                                or isinstance(t, datetime)
-                                and t.tzinfo
-                                for t in ends
-                            )
-                        ):
-                            raise ValueError(
-                                "between needs two names or times with zones"
-                            )
-                        row["between"] = tuple(ends)
+                                continue
+                            if not isinstance(n, str):
+                                raise ValueError(f"invalid {key} entry {n!r}")
+                        row[key] = tuple(names)
                     if "still" in row and not isinstance(row["still"], bool):
                         raise ValueError("still needs true or false")
                     if "known" in row and type(row["known"]) is not date:
@@ -295,26 +237,16 @@ class Logbook:
         readers: Iterable[str] = (),
         distance: Callable[[Report, Report], float] | None = None,
     ) -> Reading:
-        """Find the report that each exposure takes for each part.
+        """Choose reports for ``parts`` at each dated exposure of a fit.
 
-        Args:
-            exposures: **All** exposures of the fit, with their dates. A value that one
-                of their stars has taught is not taken for any of them.
-            parts: Names of the parts that the fit does not find out by itself.
-            use: Names of reports that you have decided on. A part with one of them is
-                read from these alone.
-            readers: What turns files into values in this fit, with a version.
-            distance: Loads two reports and returns how far apart their values are, in
-                the unit of the part. A choice is then compared with its neighbors.
+        Give all exposures together. Their stars veto what they taught throughout
+        the fit. Each exposure must use the still reports and the corrections
+        held during learning in their original roles. A fit reads with one version
+        of each reader. List those versions in ``readers`` and settle rivals with
+        report names in ``use``. Inconsistent or ambiguous choices raise ValueError.
 
-        Returns:
-            The choices and the reasons. What is missing or needs a look is given as a
-            Python warning too.
-
-        Raises:
-            ValueError: No report of a part is allowed, or two have equal rights, or a
-                value was learned with something else than what this fit uses. The
-                message has a line for every case.
+        Optional ``distance`` compares two reports in units of their part.
+        Missing corrections and warnings also produce Python warnings.
         """
         use, readers, exposures = tuple(use), tuple(readers), list(exposures)
         for name in use:
@@ -322,16 +254,30 @@ class Logbook:
         if len({exposure.identity for exposure in exposures}) < len(exposures):
             raise ValueError("two exposures have the same identity")
         stars = {_plain(exposure.target) for exposure in exposures}
+        replaced = {n: one.name for one in self.reports for n in one.replaces}
+        history = cache(lambda r: self._history(r, stars, readers, replaced))
         distance = None if distance is None else cache(distance)
         parts, choices, refused = list(parts), [], []
         for exposure in exposures:
             mine, errors = [], []
             for part in parts:
                 try:
-                    mine.append(self._choose(exposure, part, stars, use, distance))
+                    mine.append(self._choose(exposure, part, history, use, distance))
                 except ValueError as error:
                     errors.append(str(error))
-            errors += self._learned_otherwise(mine, readers)
+            now = {(None, c.part): c.report for c in mine}
+            now.update({(c.part, p.of): p for c in mine for p in c.take_off})
+            for one in now.values():
+                errors.extend(history(one).missing)
+                for parent, held in history(one).roles:
+                    current = now.get((parent, held.of))
+                    if current is not held:
+                        here = current.name if current else "not read"
+                        role = f" on {parent}" if parent else ""
+                        errors.append(
+                            f"{one.name} was learned with {held.name}, "
+                            f"and {held.of} is {here} here{role}"
+                        )
             refused.extend(f"{exposure.identity}: {error}" for error in errors)
             choices += mine
         if refused:
@@ -362,10 +308,10 @@ class Logbook:
             raise ValueError(f"there is no {kind.__name__.lower()} {name!r}")
         return entry
 
-    def _choose(self, exposure, part, stars, use, distance):
+    def _choose(self, exposure, part, history, use, distance):
         """Return what one exposure takes for one part, or raise what is in the way."""
         when, what = _instant(exposure), self._entry(part, Part)
-        report, others = self._pick(part, when, stars, use)
+        report, others = self._pick(part, when, history, use)
         why = "named in use" if report.name in use else "the nearest"
         why = f"{why}, {_ago(report.taken - when)}"
         if what.still and report.name not in use:
@@ -373,11 +319,13 @@ class Logbook:
         warned, take_off, missing = self._unsure(part, when, report), [], []
         for other in report.includes:
             try:
-                piece, _ = self._pick(other, report.taken, stars, use, alone=True)
+                piece, _ = self._pick(other, report.taken, history, use, alone=True)
                 warned += self._unsure(other, report.taken, piece)
                 take_off.append(piece)
             except _NoneAllowed as nothing:
                 missing.append(f"{report.name} includes {other}. {nothing}")
+        for one in (report, *take_off):
+            warned.extend(history(one).warnings)
         if distance is not None and not what.still:
             near = [one for one, reason in others.items() if not reason]
             text, is_odd = _compare(report, near, distance, what.unit)
@@ -390,12 +338,8 @@ class Logbook:
         lists = map(tuple, (take_off, missing, warned))
         return Choice(exposure.identity, part, report, why, *lists, rejected)
 
-    def _pick(self, part, when, stars, use, *, alone=False):
-        """Return the report that counts at an instant, and why not each of the others.
-
-        The others come in the order of time, and one that is only farther away has no
-        reason. With ``alone`` a report that includes other parts is left out.
-        """
+    def _pick(self, part, when, history, use, *, alone=False):
+        """Choose among eligible reports, requiring standalone corrections."""
         still = self._entry(part, Part).still
         every = [r for r in self.reports if r.of == part]
 
@@ -408,7 +352,11 @@ class Logbook:
             if alone and one.includes:
                 reason = f"includes {', '.join(one.includes)}"
             else:
-                reason = self._why_not(one, when, stars)
+                reason = history(one).veto
+                for event, side in self._sides(part, when, one):
+                    if side < 0:
+                        reason = f"on the other side of {event}"
+                        break
             if alone and reason and one.name in use:
                 raise ValueError(f"Cannot subtract {one.name}: {reason}")
             why_not[one] = reason
@@ -426,25 +374,42 @@ class Logbook:
             raise ValueError(f"{part} has rivals, name one of them in use: {equal}")
         return good[0], {one: why_not[one] for one in every if one is not good[0]}
 
-    def _why_not(self, report, when, stars):
-        """Say why a report must not be taken at an instant, or return nothing."""
-        for one in self.reports:
-            if report.name in one.replaces:
-                return f"replaced by {one.name}"
-        for event, side in self._sides(report.of, when, report):
-            if side < 0:
-                return f"on the other side of {event}"
-        # A star also taught what was learned while its value was held.
-        seen, todo = [], [report]
+    def _history(self, report, stars, readers, replaced):
+        """Visit each report once. A correction belongs to the map it came off."""
+        todo, seen = [report], {report}
+        roles, missing, notes = [], [], []
+        veto = ""
         for one in todo:
-            seen.append(one)
+            if one.name in replaced:
+                why = f"replaced by {replaced[one.name]}"
+                if one is report:
+                    veto = why
+                else:
+                    notes.append(f"{report.name} rests on {one.name}, {why}")
             for star in one.taught_by:
-                if _plain(star) in stars:
-                    through = "" if one is report else f"rests on {one.name}, "
-                    return f"{through}taught by {star}, a star of this fit"
-            held = (self._entries[name] for name in one.held)
-            todo += [other for other in held if other not in seen]
-        return ""
+                if not veto and _plain(star) in stars:
+                    via = "" if one is report else f"rests on {one.name}, "
+                    veto = f"{via}taught by {star}, a star of this fit"
+            for reader in one.readers:
+                if reader not in readers:
+                    here = f"readers here are {list(readers)}"
+                    missing.append(
+                        f"{one.name} was learned with {reader!r}, and {here}"
+                    )
+            held = [self._entries[n] for n in one.held]
+            maps = {}
+            for m in held:
+                for part in m.includes:
+                    maps.setdefault(part, []).append(m.of)
+            for piece in held:
+                parents = maps.get(piece.of)
+                if not parents and self._entries[piece.of].still:
+                    parents = [None]
+                roles.extend((parent, piece) for parent in parents or ())
+                if piece not in seen:
+                    seen.add(piece)
+                    todo.append(piece)
+        return _History(veto, roles, missing, notes)
 
     def _sides(self, part, when, report):
         """Yield the events of a part, and 1 for one side, -1 for two, 0 for unknown."""
@@ -465,31 +430,9 @@ class Logbook:
             if side == 0
         ]
 
-    def _learned_otherwise(self, choices, readers):
-        """Name each value that was learned with something else than what is used."""
-        used = {one.name: one for c in choices for one in (c.report, *c.take_off)}
-        now = {one.of: one.name for one in used.values()}
-        found = []
-        for one in used.values():
-            for held in (self._entries[name] for name in one.held):
-                # The map of another day differs, and is meant to.
-                if self._entries[held.of].still and held.name not in used:
-                    here = f"{held.of} is {now.get(held.of, 'not read')} here"
-                    found.append(f"{one.name} was learned with {held.name}, and {here}")
-            for reader in one.readers:
-                if reader not in readers:
-                    here = f"readers here are {list(readers)}"
-                    found.append(f"{one.name} was learned with {reader!r}, and {here}")
-        return found
-
 
 def what_changed(old: dict, new: dict) -> list[str]:
-    """Return one line for each value that differs between two records.
-
-    Args:
-        old: What :meth:`Reading.record` returned, or what ``json`` read back.
-        new: The other one.
-    """
+    """List differences between live or JSON records, one per line."""
     lines = []
     for key in old | new:
         a, b = old.get(key), new.get(key)
