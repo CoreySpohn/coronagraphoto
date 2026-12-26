@@ -370,8 +370,15 @@ class Logbook:
             why = "; ".join(f"{one.name}: {why_not[one]}" for one in wanted[:_SHOWN])
             raise _NoneAllowed(f"No report of {part} is allowed ({why})")
         equal = [one.name for one in good if still or gap(one) == gap(good[0])]
-        if len(equal) > 1:
-            raise ValueError(f"{part} has rivals, name one of them in use: {equal}")
+        if len(equal) > 1 or history(good[0]).missing:
+            compatible = [
+                r.name for r in every if not why_not[r] and not history(r).missing
+            ]
+            hint = f"with these readers: {compatible}"
+            if len(equal) > 1:
+                raise ValueError(f"{part} has rivals, name one in use: {equal}, {hint}")
+            if compatible:
+                raise ValueError(", ".join([*history(good[0]).missing, hint]))
         return good[0], {one: why_not[one] for one in every if one is not good[0]}
 
     def _history(self, report, stars, readers, replaced):

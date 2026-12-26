@@ -295,6 +295,12 @@ def test_two_flats_are_not_chosen_by_the_logbook(logbook):
 
     Or if a report that somebody named is quietly exchanged for one that is allowed.
     """
+    for part, alternative in (("flat", "flat 1"), ("mirror", "map 02")):
+        mismatch = logbook(report("new", part, "03", readers=["reader 2"]))
+        with pytest.raises(ValueError, match=f"with these readers.*{alternative}"):
+            mismatch.read([seen("03T01")], [part])
+        ok = mismatch.read([seen("03T01")], [part], use=[alternative])
+        assert ok["a", part].report.name == alternative
     log = logbook(report("flat 2", "flat", "01", "09"), HIT)
     asked = [seen("03T01")], ["flat"]
     with pytest.raises(ValueError, match="flat has rivals"):
