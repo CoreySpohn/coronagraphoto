@@ -108,6 +108,8 @@ class Follows(eqx.Module):
     It is one pattern times that number, for each star. The mean of the number over the
     time on the star is taken out, since what does not change is in the leftover
     already. An exposure of which every pixel is rejected does not count in that mean.
+    One with a few good pixels counts in full. If it stood far from the others the
+    errors come out too large: leave it out.
 
     Attributes:
         what: ``"pointing"`` for the place of the star behind the mask, or the numbers
