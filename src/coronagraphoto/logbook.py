@@ -18,8 +18,6 @@ from coronagraphoto.exposure import Exposure
 
 __all__ = ["Choice", "Event", "Logbook", "Part", "Reading", "Report", "what_changed"]
 
-# If four maps are equally good, a given one lies outside the other three by chance in 1
-# case of 20. Beside only two others it would be 1 of 3.
 _NEIGHBORS = 3
 _SHOWN = 6  # reports beside the chosen one that a reading names
 
@@ -40,13 +38,11 @@ class Part:
 
 @dataclass(frozen=True, eq=False)
 class Report:
-    """A measurement of part ``of``, or a value learned from stars in ``taught_by``.
+    """A value or file for part ``of``, measured at ``taken``, published on ``known``.
 
-    Give its time ``taken`` with a zone, publication day ``known``, and either a
-    ``value`` or a ``file`` and its ``sha256``. Describe the uncertainty in ``error``.
-    List parts to subtract in ``includes``. List all reports held during learning
-    together in ``held``, including the corrections, and versioned file readers
-    in ``readers``. A new reduction may invalidate earlier ones with ``replaces``.
+    List parts to subtract in ``includes``. For a learned value give every star
+    alias in ``taught_by``, versioned ``readers``, and all reports in ``held``
+    together with their corrections. Use ``replaces`` to retire older reports.
     """
 
     name: str
@@ -92,11 +88,7 @@ class Event:
 
 @dataclass(frozen=True)
 class Choice:
-    """One measurement and the standalone corrections chosen at its date.
-
-    Check ``missing`` before subtracting ``take_off``. The six nearest alternatives
-    appear in ``rejected``, with their distances in time and any veto.
-    """
+    """Check ``missing`` before subtracting standalone corrections at the map date."""
 
     exposure: str
     part: str
@@ -242,24 +234,23 @@ class Logbook:
         Optional ``distance`` compares two reports in units of their part.
         Missing corrections and warnings also produce Python warnings.
         """
-        use, readers, exposures = tuple(use), tuple(readers), list(exposures)
+        use, readers, exposures = list(use), list(readers), list(exposures)
         for name in use:
             self._entry(name, Report)
-        if len({exposure.identity for exposure in exposures}) < len(exposures):
-            raise ValueError("two exposures have the same identity")
         stars = {_plain(exposure.target) for exposure in exposures}
         replaced = {n: one.name for one in self.reports for n in one.replaces}
         history = cache(lambda r: self._history(r, stars, readers, replaced))
         distance = None if distance is None else cache(distance)
-        parts, choices, refused = list(parts), [], []
+        parts, visits, choices, refused = list(parts), {}, [], []
         for exposure in exposures:
-            name, instant = exposure.identity, _instant(exposure)
+            name, at = exposure.identity, _instant(exposure)
+            if name in visits:
+                raise ValueError(f"two exposures have the same identity: {name}")
+            visits[name] = {"target": exposure.target, "start": asdict(exposure.start)}
             mine, errors = [], []
             for part in parts:
                 try:
-                    mine.append(
-                        self._choose(name, instant, part, history, use, distance)
-                    )
+                    mine.append(self._choose(name, at, part, history, use, distance))
                 except ValueError as error:
                     errors.append(str(error))
             now = {(None, c.part): c.report for c in mine}
@@ -282,51 +273,47 @@ class Logbook:
         for c in choices:
             for text in (*c.missing, *c.warnings):
                 warnings.warn(f"{c.exposure}: {text}", stacklevel=2)
-        asked = {
-            "logbook": self.sha256,
-            "visits": {
-                e.identity: {"target": e.target, "start": asdict(e.start)}
-                for e in exposures
-            },
-            "known_by": self.until and self.until.isoformat(),
-            "use": list(use),
-            "readers": list(readers),
-        }
-        return Reading(tuple(choices), asked)
+        cutoff = self.until and self.until.isoformat()
+        asked = {"logbook": self.sha256, "visits": visits, "known_by": cutoff}
+        return Reading(tuple(choices), dict(asked, use=use, readers=readers))
 
     @cached_property
     def _entries(self):
         return {one.name: one for one in (*self.parts, *self.reports, *self.events)}
 
     def _entry(self, name, kind):
-        """Return the entry of a name, and refuse one of another kind."""
         entry = self._entries.get(name)
         if not isinstance(entry, kind):
             raise ValueError(f"there is no {kind.__name__.lower()} {name!r}")
         return entry
 
     def _choose(self, name, instant, part, history, use, distance):
-        """Return what one exposure takes for one part, or raise what is in the way."""
         when, what = instant[0], self._entry(part, Part)
         report, others, warned = self._pick(part, instant, history, use)
         why = "named in use" if report.name in use else "the nearest"
         why = f"{why}, {_ago(report._time - when)}"
         if what.still and report.name not in use:
             why = "the only one"
+
+        def correction(p, t):
+            return self._pick(p, (t,), history, use, alone=True)
+
         take_off, missing = [], []
         for other in report.includes:
             try:
-                at = (report._time,)
-                piece, _, notes = self._pick(other, at, history, use, alone=True)
+                piece, _, notes = correction(other, report._time)
                 warned += notes
                 take_off.append(piece)
             except _NoneAllowed as nothing:
                 missing.append(f"{report.name} includes {other}. {nothing}")
         if distance is not None and not what.still:
-            near = [one for one, reason in others.items() if not reason]
-            text, is_odd = _compare(report, near, distance, what.unit)
+            peers = {} if missing else others
+            text, is_odd = self._compare(
+                report, peers, take_off, correction, use, distance
+            )
             why = f"{why}, {text}"
-            warned += [f"{report.name} may be a bad one: {text}"] if is_odd else []
+            if is_odd:
+                warned.append(f"{report.name} may be a bad one: {text} (a hint)")
         rejected = {
             one.name: f"{_ago(one._time - when)}{reason and ', '}{reason}"
             for one, reason in list(others.items())[:_SHOWN]
@@ -335,15 +322,9 @@ class Logbook:
         return Choice(name, part, report, why, *lists, rejected)
 
     def _pick(self, part, instant, history, use, *, alone=False):
-        """Choose among eligible reports, requiring standalone corrections."""
-        when = instant[0]
-        still = self._entry(part, Part).still
-        every = [r for r in self.reports if r.of == part]
-
-        def gap(one):
-            return abs(one._time - when)
-
-        every.sort(key=gap)
+        still = self._entries[part].still
+        gaps = {r: abs(r._time - instant[0]) for r in self.reports if r.of == part}
+        every = sorted(gaps, key=lambda r: (gaps[r], r._time))
         why_not, warnings = {}, {}
         for one in every:
             reason, warnings[one] = self._events(one, *instant)
@@ -353,7 +334,7 @@ class Logbook:
             if alone and reason and one.name in use:
                 raise ValueError(f"Cannot subtract {one.name}: {reason}")
             why_not[one] = reason
-        wanted = [one for one in every if one.name in use] or every
+        wanted = _wanted(every, use)
         good = [one for one in wanted if not why_not[one]]
         if not good:
             if not every:
@@ -362,7 +343,7 @@ class Logbook:
                 raise _NoneAllowed(f"No report of {part} stands alone")
             why = "; ".join(f"{one.name}: {why_not[one]}" for one in wanted[:_SHOWN])
             raise _NoneAllowed(f"No report of {part} is allowed ({why})")
-        equal = [one.name for one in good if still or gap(one) == gap(good[0])]
+        equal = [one.name for one in good if still or gaps[one] == gaps[good[0]]]
         if len(equal) > 1 or history(good[0]).missing:
             compatible = [
                 r.name for r in every if not why_not[r] and not history(r).missing
@@ -376,38 +357,56 @@ class Logbook:
         del why_not[chosen]
         return chosen, why_not, warnings[chosen] + history(chosen).warnings
 
+    def _compare(self, report, others, corrections, correction, use, distance):
+        dates, near, corrections = {}, [], set(corrections)
+        for one in others:
+            if one._time != report._time:
+                dates.setdefault(one._time, []).append(one)
+        for t in sorted(dates, key=lambda t: abs(t - report._time)):
+            good = [r for r in _wanted(dates[t], use) if not others[r]]
+            if len(good) != 1 or any(self._events(good[0], report._time)):
+                continue
+            try:
+                pieces = {correction(p, t)[0] for p in good[0].includes}
+            except ValueError:
+                continue
+            if pieces == corrections:
+                near.append(good[0])
+                if len(near) == _NEIGHBORS:
+                    break
+        if len(near) < _NEIGHBORS:
+            return f"not compared: neighbors allowed {len(near)} of {_NEIGHBORS}", False
+        nearest = min(distance(report, r) for r in near)
+        widest = max(distance(*pair) for pair in combinations(near, 2))
+        names = ", ".join(r.name for r in near)
+        unit = self._entries[report.of].unit
+        text = f"{nearest:.2g} {unit} or more from {names}"
+        return f"{text}, {widest:.2g} {unit} or less apart", nearest > widest
+
     def _history(self, report, stars, readers, replaced):
         """Visit each report once. A correction belongs to the map it came off."""
         todo, seen = [report], {report}
         roles, missing, notes = [], [], []
-        veto = ""
+        veto = f"replaced by {replaced[report.name]}" if report.name in replaced else ""
         for one in todo:
-            if one.name in replaced:
-                why = f"replaced by {replaced[one.name]}"
-                if one is report:
-                    veto = why
-                else:
-                    notes.append(f"{report.name} rests on {one.name}, {why}")
+            if one is not report and one.name in replaced:
+                notes.append(f"{one.name} was replaced by {replaced[one.name]}")
             for star in one.taught_by:
                 if not veto and _plain(star) in stars:
                     via = "" if one is report else f"rests on {one.name}, "
                     veto = f"{via}taught by {star}, a star of this fit"
             for reader in one.readers:
                 if reader not in readers:
-                    here = f"readers here are {list(readers)}"
-                    missing.append(
-                        f"{one.name} was learned with {reader!r}, and {here}"
-                    )
+                    why = f"{one.name} was learned with {reader!r}"
+                    missing.append(f"{why}, and readers here are {readers}")
             held = [self._entries[n] for n in one.held]
             maps = {}
             for m in held:
                 for part in m.includes:
                     maps.setdefault(part, []).append(m.of)
             for piece in held:
-                parents = maps.get(piece.of)
-                if not parents and self._entries[piece.of].still:
-                    parents = [None]
-                roles.extend((parent, piece) for parent in parents or ())
+                direct = (None,) if self._entries[piece.of].still else ()
+                roles.extend((p, piece) for p in maps.get(piece.of, direct))
                 if piece not in seen:
                     seen.add(piece)
                     todo.append(piece)
@@ -431,11 +430,9 @@ class Logbook:
                 return f"on the other side of {event.name}", []
             during = span and when - doubt < last and when + doubt + span > first
             if not a * b and (when != report._time or doubt):
-                notes.append(
-                    f"nobody knows whether {event.name} came between "
-                    f"{report.name} and its use"
-                    + (" or during the exposure" if during else "")
-                )
+                gap = f"nobody knows whether {event.name} came between {report.name}"
+                end = " or during the exposure" if during else ""
+                notes.append(f"{gap} and its use{end}")
             elif during:
                 notes.append(f"{event.name} falls or may fall during the exposure")
         return "", notes
@@ -453,28 +450,15 @@ def what_changed(old: dict, new: dict) -> list[str]:
     return lines
 
 
-def _compare(report, others, distance, unit):
-    """Say how far a report lies from its neighbors, and whether it is the odd one."""
-    near = {one._time: one for one in others if one.includes == report.includes}
-    near = [near[t] for t in sorted(near, key=lambda t: abs(t - report._time))]
-    near = [one for one in near if one._time != report._time][:_NEIGHBORS]
-    if len(near) < _NEIGHBORS:
-        return f"not compared: neighbors allowed {len(near)} of {_NEIGHBORS}", False
-    its = [distance(report, one) for one in near]
-    theirs = [distance(*pair) for pair in combinations(near, 2)]
-    nearest, widest = min(its), max(theirs)
-    text = f"{nearest:.2g} {unit} or more from its {_NEIGHBORS} neighbors in time"
-    text = f"{text}, which lie {widest:.2g} {unit} or less from each other"
-    return text, nearest > widest
+def _wanted(rows, use):
+    return [r for r in rows if r.name in use] or rows
 
 
 def _plain(star):
-    """Return the name of a star without spaces, dashes and capitals."""
     return "".join(c for c in star.casefold() if c.isalnum() or c == "+")
 
 
 def _tai(utc):
-    """Keep UTC leap seconds in elapsed times, even on a day with 86401 s."""
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message=".*dubious year.*")
         return Time(utc).tai.to_datetime()

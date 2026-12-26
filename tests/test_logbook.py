@@ -411,6 +411,61 @@ def test_the_odd_map_is_named(logbook):
     with pytest.warns(UserWarning, match="Nobody has reported sensor 2"):
         alone = log.read([seen("19T01")], ["mirror"], distance=distance)
     assert "neighbors allowed 0 of 3" in alone["a", "mirror"].reason
+    rival = report("alternate", "mirror", "08", **FIRST)
+    nm["alternate"] = 9.0
+    resolved = logbook(rival)
+    with pytest.warns(UserWarning, match=r"map 06.*6.5 nm.*hint"):
+        chosen = resolved.read(
+            [seen("06T01")], ["mirror"], distance=distance, use=["map 06", "map 08"]
+        )
+    assert "map 08" in chosen["a", "mirror"].reason
+    assert "alternate" not in chosen["a", "mirror"].reason
+
+
+def test_only_maps_with_the_same_correction_count(logbook):
+    """Fails if changing the sensor correction makes a good mirror look bad."""
+
+    def distance(a, b):
+        return abs(a.value - b.value)
+
+    for still in (True, False):
+        entries = [
+            table("part", "drift", unit="nm", still=False),
+            table("part", "bias", unit="nm", still=still),
+            table("report", "zero", of="bias", taken="01", known="01", value=0),
+            table("report", "ten", of="bias", taken="05", known="05", value=10),
+        ]
+        if still:
+            entries.append(
+                table(
+                    "event", "reset", of="bias", between=["02T00", "05T00"], known="05"
+                )
+            )
+        maps = [
+            table(
+                "report",
+                day,
+                of="drift",
+                taken=day,
+                known=day,
+                includes=["bias"],
+                value=0 if day == "02" else 10,
+            )
+            for day in ("02", "05", "06", "07")
+        ]
+        log = logbook(*entries, *maps)
+        choice = log.read([seen("02T00")], ["drift"], distance=distance)["a", "drift"]
+        assert choice.take_off[0].name == "zero"
+        assert "neighbors allowed 0 of 3" in choice.reason
+
+
+def test_a_map_cannot_be_compared_across_a_hit(logbook):
+    """Fails if an uncertain visit allows comparison across a definite hit."""
+    with pytest.warns(UserWarning, match="whether hit"):
+        reading = logbook(HIT).read(
+            [seen("04T10")], ["mirror"], distance=lambda a, b: 0
+        )
+    assert "neighbors allowed 1 of 3" in reading["a", "mirror"].reason
 
 
 def test_the_record_tells_two_fits_apart(logbook):
