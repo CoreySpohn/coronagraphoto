@@ -224,7 +224,11 @@ class Logbook:
             for field in ("held", "replaces", "between"):
                 for name in getattr(entry, field, ()):
                     if isinstance(name, str):
-                        self._entry(name, Report)
+                        other = self._entry(name, Report)
+                        if other.known > entry.known:
+                            raise ValueError(
+                                f"{entry.name} {field}: {name} was known only on {other.known}"
+                            )
         for event in self.events:
             first, last = self._times(event)
             if first > last:
@@ -276,7 +280,7 @@ class Logbook:
 
     def known_by(self, day: str) -> "Logbook":
         """Return the logbook of an earlier day, to repeat a fit or for a forecast."""
-        until = date.fromisoformat(day)
+        until = min(self.until or date.max, date.fromisoformat(day))
         reports = tuple(one for one in self.reports if one.known <= until)
         events = tuple(one for one in self.events if one.known <= until)
         return replace(self, reports=reports, events=events, until=until)

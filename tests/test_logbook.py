@@ -198,7 +198,9 @@ def test_two_flats_are_not_chosen_by_the_logbook(logbook):
         pointing=Pointing(0.0),
         plan=FramePlan(1.0, 1),
     )
-    reading = log.known_by("2027-03-08").read([far], ["flat", "mirror"])
+    earlier = log.known_by("2027-03-08").known_by("2027-03-10")
+    reading = earlier.read([far], ["flat", "mirror"])
+    assert reading.record()["known_by"] == "2027-03-08"
     assert reading["far", "flat"].report.name == "flat 1"
     assert reading["far", "mirror"].report.name == "map 08"
     with pytest.raises(ValueError, match="map 06: on the other side of hit"):
@@ -272,6 +274,12 @@ def test_the_record_tells_two_fits_apart(logbook):
         (HIT.replace('"map 04"', "2027-03-04T08:00:00"), "hit.*between"),
         (HIT.replace("2027-03-06", '"2027-03-06"'), "hit.*known"),
         (report("x", "flat", "02").replace("00Z", "00"), "x.*taken"),
+        (
+            HIT.replace("known = 2027-03-06", "known = 2027-03-05"),
+            "hit.*between.*map 06",
+        ),
+        (report("x", "flat", "02", held=["map 04"]), "x.*held.*map 04"),
+        (report("x", "mirror", "02", replaces=["map 04"]), "x.*replaces.*map 04"),
         (table("report", "x", of="flat", takn="02"), "report x: .*takn"),
         (report("x", "flap", "02"), "there is no part 'flap'"),
         (report("x", "flat", "02", held=["mirror"]), "there is no report 'mirror'"),
