@@ -99,6 +99,8 @@ class Report:
         """Refuse a time without a zone, and a file that nobody can check."""
         if getattr(self.taken, "tzinfo", None) is None:
             raise ValueError("taken has to be a time in UTC, as 2027-03-02T08:00:00Z")
+        if len(set(self.includes)) != len(self.includes):
+            raise ValueError(f"{self.name} includes the same part twice")
         if not (bool(self.file) == bool(self.sha256) == (self.value is None)):
             raise ValueError("it needs either a file with its sha256, or a value")
 
@@ -398,19 +400,30 @@ class Logbook:
         reason. With ``alone`` a report that includes other parts is left out.
         """
         still = self._entry(part, Part).still
-        every = [r for r in self.reports if r.of == part and not (alone and r.includes)]
+        every = [r for r in self.reports if r.of == part]
 
         def gap(one):
             return abs(one.taken - when)
 
         every.sort(key=gap)
-        why_not = {one: self._why_not(one, when, stars) for one in every}
+        why_not = {}
+        for one in every:
+            if alone and one.includes:
+                reason = f"includes {', '.join(one.includes)}"
+            else:
+                reason = self._why_not(one, when, stars)
+            if alone and reason and one.name in use:
+                raise ValueError(f"Cannot subtract {one.name}: {reason}")
+            why_not[one] = reason
         wanted = [one for one in every if one.name in use] or every
         good = [one for one in wanted if not why_not[one]]
         if not good:
+            if not every:
+                raise _NoneAllowed(f"Nobody has reported {part}")
+            if alone and all(one.includes for one in every):
+                raise _NoneAllowed(f"No report of {part} stands alone")
             why = "; ".join(f"{one.name}: {why_not[one]}" for one in wanted[:_SHOWN])
-            why = f"No report of {part} is allowed ({why})" if why else ""
-            raise _NoneAllowed(why or f"Nobody has reported {part}")
+            raise _NoneAllowed(f"No report of {part} is allowed ({why})")
         equal = [one.name for one in good if still or gap(one) == gap(good[0])]
         if len(equal) > 1:
             raise ValueError(f"{part} has rivals, name one of them in use: {equal}")

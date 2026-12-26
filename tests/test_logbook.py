@@ -135,6 +135,14 @@ def test_what_comes_off_is_that_of_the_day_of_the_map(logbook):
     later = report("own 1, clean", "sensor 1", "03")
     both = report("both", "sensor 1", "01", includes=["sensor 2"])
     log = logbook(cleaned, later, both)
+    with pytest.raises(ValueError, match="both.*includes.*sensor 2"):
+        log.read([seen("02T20")], ["mirror"], use=["both"])
+    with pytest.raises(ValueError, match="own 1, clean.*other side of cleaned"):
+        log.read([seen("02T20")], ["mirror"], use=["own 1, clean"])
+    mixed = report("mixed", "sensor 2", "02", includes=["flat"])
+    with pytest.warns(UserWarning, match="No report of sensor 2 stands alone"):
+        missing = logbook(mixed).read([seen("20T00")], ["mirror"])
+    assert missing["a", "mirror"].missing
     old, new = seen("02T20", name="old map"), seen("03T20", name="new map")
     reading = log.read([old, new], ["mirror"])
     for exposure, piece in (("old map", "own 1"), ("new map", "own 1, clean")):
@@ -298,6 +306,7 @@ def test_the_record_tells_two_fits_apart(logbook):
         (report("x", "flat", "02", held=["map 04"]), "x.*held.*map 04"),
         (report("x", "mirror", "02", replaces=["map 04"]), "x.*replaces.*map 04"),
         (report("x", "flat", "02", replaces=["map 02"]), "x.*replaces.*map 02.*mirror"),
+        (report("x", "mirror", "02", includes=["flat", "flat"]), "x.*includes"),
         (table("report", "x", of="flat", takn="02"), "report x: .*takn"),
         (report("x", "flap", "02"), "there is no part 'flap'"),
         (report("x", "flat", "02", held=["mirror"]), "there is no report 'mirror'"),
