@@ -25,6 +25,7 @@ import json
 import warnings
 from pathlib import Path
 from tempfile import mkdtemp
+from typing import NamedTuple
 
 import hwostyle
 import matplotlib.pyplot as plt
@@ -45,9 +46,9 @@ dent_nm = 60 * (np.hypot(x - 0.5, y - 0.4) < 0.2)
 sensor_nm = {1: 6 * (x**2 - y**2), 2: 6 * x**3}
 
 
-def measure(name, mirror, sensor):
-    """Measure the mirror through a sensor, with 1 nm of noise, and return the checksum."""
-    values = mirror + sensor_nm[sensor] + noise.normal(0, 1, x.shape)
+def measure(name, mirror, sensor, noise_nm=1):
+    """Measure the mirror through a sensor and return the checksum."""
+    values = mirror + sensor_nm[sensor] + noise.normal(0, noise_nm, x.shape)
     np.save(folder / f"{name}.npy", values)
     return file_sha256(folder / f"{name}.npy")
 ```
@@ -79,9 +80,14 @@ about = "Path error of the optics between the mirror and sensor 1"
 """)
 ```
 
-Each measurement is a **report**. `of` names the part that it is about, and `includes` what
-came along and has to come off again. A report has two dates: `taken` is when it was true, and
-`known` is the day since when anybody could know it.
+Each measurement is a **report**. Its `of` field names the part we measured.
+The list in `includes` names the other parts whose errors came along with it.
+Even a single name needs brackets.
+
+The first map was measured on 1 March. The file became available the next day.
+Put the measurement time with its zone in `taken` and the publication day in
+`known`. The Z at the end of a time means UTC. Leave the date unquoted so that
+the file reader sees a date.
 
 ```{code-cell} ipython3
 def add(text):
@@ -126,11 +132,13 @@ sha256 = "{file_sha256(folder / "sensor-1.npy")}"
 ## What does an exposure get?
 
 A star is observed on 2 March. {meth}`~coronagraphoto.logbook.Logbook.read` takes the
-exposures of the fit and the names of the parts that the fit needs.
+exposures of the fit and the names of the parts that the fit needs. Give each
+exposure a distinct name and an explicit `start` with its time scale. A count of
+seconds from an unspecified scene epoch cannot locate a visit on this calendar.
 
 ```{code-cell} ipython3
 def look(name, star, start):
-    """One exposure of a star. Only its name, star and date matter to a logbook."""
+    """Observe one star for ten frames of 100 seconds each."""
     plan, straight = FramePlan(100.0, 10), Pointing(roll_deg=0.0)
     return Exposure(name, target=star, instrument="camera", start=start, pointing=straight, plan=plan)
 
@@ -140,8 +148,18 @@ reading = log.read([first], ["mirror"])
 print(reading)
 ```
 
-The map of 1 March is 36 h away and that of 5 March 60 h, so the first is taken. The sensor
-has to come off. The reading hands over the entries, and to load the files is your work:
+The start of the first frame sets the distances. The map of 1 March is 36 h
+away and that of 5 March is 60 h away. We get the first map. At exactly equal
+distances, choose one with `use`.
+
+Now look at `take_off`. It gives the sensor report for **the time of the map**.
+Suppose the sensor was cleaned on 2 March before the visit. We would still
+subtract its error on 1 March. The correction must stand alone. A report that
+includes another part would put that part's error into our answer.
+
+Before loading any arrays, check `missing`. An empty sum would leave the
+sensor in the mirror. Here we also give the little program that reads the map
+a version. Keep this name available to the fit even before it opens a file.
 
 ```{code-cell} ipython3
 def load(report):
@@ -152,9 +170,26 @@ def load(report):
     return np.load(path)
 
 
+MAP_READER = "map reader 1"
+
+
+class Wavefront(NamedTuple):
+    path_nm: np.ndarray
+    reader: str
+
+
+def read_map(choice):
+    """Return the mirror path alone, with the version that produced it."""
+    if choice.missing:
+        raise ValueError(" ".join(choice.missing))
+    path_nm = load(choice.report) - sum(load(piece) for piece in choice.take_off)
+    return Wavefront(path_nm, MAP_READER)
+
+
 choice = reading["first visit", "mirror"]
+wavefront = read_map(choice)
 seen_nm = load(choice.report)
-found_nm = seen_nm - sum(load(piece) for piece in choice.take_off)
+found_nm = wavefront.path_nm
 
 fig, axes = plt.subplots(1, 3, figsize=(9.2, 3.0), layout="constrained")
 titles = ["Map of 1 March", "Sensor 1", "Mirror = map - sensor"]
@@ -195,9 +230,10 @@ ax.legend(loc="center right")
 plt.show()
 ```
 
-For a star on 6 March the logbook takes the map of 5 March, and never one from the other side
-of the dent. The first visit lies in the gray time. Nobody knows whether its frames saw the
-dent, and the logbook says so. It is a Python warning too, for a script that prints nothing:
+For a star on 6 March the logbook takes the map of 5 March. The dent separates
+that visit from the map of 1 March. The first visit lies in the gray interval.
+Nobody knows which side it saw. Look at the explanation for each visit and the
+Python warning that a script can catch.
 
 ```{code-cell} ipython3
 second = look("second visit", "HD 2", "2027-03-06T12:00:00Z")
@@ -207,6 +243,16 @@ with warnings.catch_warnings(record=True) as told:
 print(reading)
 print("\nPython warning:", told[0].message)
 ```
+
+An event can fall inside an exposure even if it starts before the gray interval.
+The logbook checks through the 1,000 seconds of light collection here. If the
+detector pauses to read between frames, check the extra time separately. Inspect
+the frames on either side of a possible change before fitting one state to them.
+
+Write two zoned times in `between` if the event was known before the maps
+were published. Any report you name in an entry must already have been known
+on that entry's publication day. For forecasts with unknown leap seconds, the
+logbook treats a start within a day of an event boundary as uncertain.
 
 ## The sensor moves
 
@@ -233,11 +279,17 @@ sha256 = "{measure("map-32", mirror_nm + dent_nm, 2)}"
 third = look("third visit", "HD 2", "2027-04-01T12:00:00Z")
 with warnings.catch_warnings(record=True):
     warnings.simplefilter("always")
-    print(log.read([third], ["mirror"]))
+    april = log.read([third], ["mirror"])
+print(april)
+try:
+    read_map(april["third visit", "mirror"])
+except ValueError as missing:
+    print(missing)
 ```
 
-What is missing stands in the first line. It goes away when somebody measures sensor 2 and adds
-the report.
+The first line names the missing correction. We need a standalone report
+for sensor 2 that applies on 2 April. If you name a correction in `use`, the
+logbook refuses it if it cannot serve, and tells you why.
 
 ## A star teaches a value
 
@@ -262,17 +314,23 @@ value = 3.2
 error = "0.4 nm"
 taught_by = ["HD 1"]
 held = ["map of 1 March", "sensor 1 in the laboratory"]
+readers = ["map reader 1"]
 """)
-print(log.read([second], ["mirror", "camera"]))
+camera = log.read([second], ["mirror", "camera"], readers=[wavefront.reader])
+print(camera)
 ```
 
-HD 2 may use it. HD 1 may not: a star that has taught a value cannot test it. The logbook
-refuses, and also when HD 1 stands beside HD 2 in a joint fit, or when the value comes back
-through another one that was learned while it was held.
+HD 2 can use this camera value. Its map is from another day, as we expect
+for a wandering mirror. It still has the same sensor report subtracted.
+
+Give **all** the exposures of a fit in one call. Even one visit to HD 1
+rules out this value for the entire fit. The same rule follows every link
+through `held`. Supply all the star's aliases in `taught_by`. Spaces, dashes
+and case are ignored, and the plus sign in a coordinate name is kept.
 
 ```{code-cell} ipython3
 try:
-    log.read([first, second], ["camera"])
+    log.read([first, second], ["camera"], readers=[MAP_READER])
 except ValueError as refused:
     print(refused)
 ```
@@ -284,15 +342,29 @@ Behind sensor 2 only the camera's error is left.
 
 ```{code-cell} ipython3
 try:
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        log.read([third], ["mirror", "camera"])
+    log.read([third], ["mirror", "camera"], readers=[MAP_READER])
 except ValueError as refused:
     print(refused)
 ```
 
-The same holds for the program that reads the files. A value may say `readers = ["map reader
-1"]`, and `read` is told what is in use now, `readers=["map reader 2"]`.
+The logbook checks what was held separately for each exposure. Reading
+sensor 1 for another purpose cannot make it the correction for this mirror.
+A correction must match even if the sensor wanders. Keep the same reports
+for still parts too. A warning names any older measurement in the chain
+that has since been replaced.
+
+The programs that read the files matter all the way back through that chain.
+A fit uses one version of each reader. Above we had already read a map and
+could give `readers=[wavefront.reader]`. Before opening the next file we can
+use `readers=[MAP_READER]`. If a reader only returns its version with the
+data, read one known example first. Here is what happens after a change.
+
+```{code-cell} ipython3
+try:
+    log.read([second], ["mirror", "camera"], readers=["map reader 2"])
+except ValueError as refused:
+    print(refused)
+```
 
 ## Two values, one choice
 
@@ -327,22 +399,45 @@ except ValueError as refused:
 print(log.read([second], ["gain"], use=["gain from flight"]))
 ```
 
-`use` is for one fit. To settle it for all, add a report with `replaces = ["gain from the
-laboratory"]`. The old entry stays in the file, and an old fit can still be repeated with
-the logbook of its day:
+`use` settles the question for this fit. Suppose that on 11 April we decide
+to adopt the flight gain for everyone. A third entry would compete with
+both older ones. Name **both** in `replaces`.
+
+```{code-cell} ipython3
+log = add("""
+[[report]]
+name = "adopted gain"
+of = "gain"
+taken = 2027-03-20T00:00:00Z
+known = 2027-04-11
+value = 1.49
+replaces = ["gain from the laboratory", "gain from flight"]
+""")
+print(log.read([second], ["gain"]))
+```
+
+Now repeat a fit made on 31 March. The flight result was still unpublished,
+so the laboratory value wins.
 
 ```{code-cell} ipython3
 print(log.known_by("2027-03-31").read([second], ["gain"]))
 ```
 
-`known_by` is also right for a forecast: on that day, later entries did not exist.
+Use the same cutoff for a forecast made on that day. Calling `known_by`
+again keeps the earlier cutoff. Start from the full book to move it forward.
 
 ## Is the map itself a good one?
 
-A measurement can go wrong. A logbook knows no arrays, but if you hand it a function that
-loads two reports and says how far they lie apart, it compares its choice with the three
-neighbors in time. It warns if the choice is farther from each of them than any two of them
-from each other. Here the map of 8 March has 5 nm of noise in place of 1 nm:
+A measurement can go wrong. Give the logbook a function that loads two
+reports and measures how far their values lie apart. For these maps we use
+the standard deviation of their difference in nm.
+
+The logbook looks for three neighbors in time around the chosen map.
+It checks the event boundaries against the map itself and requires the
+same corrections. Each measurement time contributes at most one reduction.
+Use `use` to settle a tie or that date is left out.
+
+Here the map of 8 March has 5 nm of noise. The others have 1 nm each.
 
 ```{code-cell} ipython3
 def distance(one, other):
@@ -350,8 +445,7 @@ def distance(one, other):
     return float(np.std(load(one) - load(other)))
 
 
-for day, noise_nm in ((7, 0), (8, 5), (9, 0), (11, 0)):
-    bad = noise.normal(0, noise_nm, x.shape)
+for day, noise_nm in ((7, 1), (8, 5), (9, 1), (11, 1)):
     log = add(f"""
 [[report]]
 name = "map of {day} March"
@@ -360,7 +454,7 @@ includes = ["sensor 1"]
 taken = 2027-03-{day:02d}T00:00:00Z
 known = 2027-03-{day + 1:02d}
 file = "map-{day}.npy"
-sha256 = "{measure(f"map-{day}", mirror_nm + dent_nm + bad, 1)}"
+sha256 = "{measure(f"map-{day}", mirror_nm + dent_nm, 1, noise_nm)}"
 """)
 fourth = look("fourth visit", "HD 2", "2027-03-08T03:00:00Z")
 with warnings.catch_warnings(record=True):
@@ -369,14 +463,18 @@ with warnings.catch_warnings(record=True):
 print(reading)
 ```
 
-It is a warning and no refusal. Four maps that are equally good give it in 1 case of 20. Look
-at the maps, and then name another one in `use` or keep this one.
+Compare the smallest distance from the chosen map to any neighbor with the
+largest distance between two neighbors. If the first is larger, the map
+stands apart and the logbook warns. Treat this as a hint. Its frequency
+depends on the noise and on how you measure distance. Inspect the maps
+before deciding whether to name another one in `use`.
 
 ## Keep the record beside the result
 
-{meth}`~coronagraphoto.logbook.Reading.record` returns what was decided, as plain values with
-the checksums of all files, for a JSON file beside the result of the fit. When two fits
-disagree, {func}`~coronagraphoto.logbook.what_changed` says whether they were given the same:
+{meth}`~coronagraphoto.logbook.Reading.record` gives the target, start and
+time scale for each visit, the choices, and the checksums of the files used.
+Save it beside the fit. Here we choose the map of 7 March for a second fit.
+Look for that change with {func}`~coronagraphoto.logbook.what_changed`.
 
 ```{code-cell} ipython3
 again = log.read([fourth], ["mirror"], use=["map of 7 March"])
