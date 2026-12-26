@@ -1,4 +1,15 @@
-"""An append-only log of measurements, events and the choices for each exposure."""
+"""The logbook of an instrument: what was measured, what happened, what a fit takes.
+
+A mirror is measured every few days, is hit, and is measured again. A logbook is a text
+file of such entries. Entries are added and never changed. Arrays stay in their files.
+
+- A :class:`Part` is a piece of the instrument.
+- A :class:`Report` is a measurement of a part, or a value learned from a star.
+- An :class:`Event` is something that happened to a part between two reports.
+
+:meth:`Logbook.read` says which report each exposure of a fit takes, and why. It runs
+before a fit and knows no arrays: to load the files is the caller's work.
+"""
 
 import tomllib
 import warnings
@@ -18,7 +29,7 @@ from coronagraphoto.exposure import Exposure
 
 __all__ = ["Choice", "Event", "Logbook", "Part", "Reading", "Report", "what_changed"]
 
-_NEIGHBORS = 3
+_NEIGHBORS = 3  # reports that a chosen one is compared with
 _SHOWN = 6  # reports beside the chosen one that a reading names
 
 
@@ -28,7 +39,15 @@ class _NoneAllowed(ValueError):
 
 @dataclass(frozen=True)
 class Part:
-    """A still part holds until an event. Otherwise the nearest report wins."""
+    """A piece of the instrument.
+
+    Attributes:
+        name: Its name, such as ``"telescope.path"``.
+        unit: Unit of its values.
+        still: True if a value holds until an event, as for a flat field. False if the
+            part wanders, as a mirror does: then the report nearest in time counts.
+        about: What it is, with its sign and frame.
+    """
 
     name: str
     unit: str
@@ -38,11 +57,25 @@ class Part:
 
 @dataclass(frozen=True, eq=False)
 class Report:
-    """A value or file for part ``of``, measured at ``taken``, published on ``known``.
+    """What somebody measured, or learned from the frames of a star.
 
-    List parts to subtract in ``includes``. For a learned value give every star
-    alias in ``taught_by``, versioned ``readers``, and all reports in ``held``
-    together with their corrections. Use ``replaces`` to retire older reports.
+    Attributes:
+        name: Name of this entry.
+        of: The part that it is about.
+        taken: When it was true: the time of the measurement, in UTC.
+        known: The day since when anybody could know it.
+        includes: Other parts that are in the value too and have to come off, such as
+            the optics of the sensor through which a mirror was measured.
+        file: Name of the file with the value.
+        sha256: Checksum of that file.
+        value: The value itself in place of a file, where it is a few numbers.
+        error: How wrong it may be, in words, with a unit.
+        taught_by: Stars from whose frames it was learned, under every name in use.
+        held: Reports that were held while it was learned. With a measurement name also
+            what came off it.
+        readers: What turned files into values while it was learned, with a version.
+        replaces: Reports of the same part that are no longer valid because of this one.
+        about: Anything else that one has to know.
     """
 
     name: str
@@ -77,7 +110,15 @@ class Report:
 
 @dataclass(frozen=True)
 class Event:
-    """A change between two reports or zoned times, published on day ``known``."""
+    """Something that happened to a part, at a time that lies between two others.
+
+    Attributes:
+        name: Name of this entry.
+        of: The part that it changed.
+        between: The last report without it and the first one with it, or two times.
+        known: The day since when anybody could know it.
+        about: What happened.
+    """
 
     name: str
     of: str
@@ -88,7 +129,20 @@ class Event:
 
 @dataclass(frozen=True)
 class Choice:
-    """Check ``missing`` before subtracting standalone corrections at the map date."""
+    """What one exposure takes for one part.
+
+    Attributes:
+        exposure: Identity of the exposure.
+        part: Name of the part.
+        report: The report to load.
+        reason: Why this one.
+        take_off: Reports of what it includes, for the date on which it was taken. They
+            are to be subtracted from it. Look at ``missing`` first.
+        missing: What it includes and nobody has reported.
+        warnings: What a person should look at before the fit.
+        rejected: The next six reports of the part in time, by name: how far away each
+            one is and, if it is not allowed here, the reason.
+    """
 
     exposure: str
     part: str
@@ -102,7 +156,12 @@ class Choice:
 
 @dataclass(frozen=True)
 class Reading:
-    """Print before a fit. Look up a choice with ``reading["visit 1", "mirror"]``."""
+    """What a logbook says for the exposures of a fit. Print it before the fit.
+
+    Attributes:
+        choices: One for each exposure and part, as in ``reading["visit 1", "mirror"]``.
+        asked: The checksum of the logbook, the exposures, and how it was asked.
+    """
 
     choices: tuple[Choice, ...]
     asked: dict[str, Any]
@@ -139,6 +198,8 @@ class Reading:
 
 
 class _History(NamedTuple):
+    """What a report rests on: why not, what was held in which place, notes."""
+
     veto: str
     roles: list[tuple[str | None, Report]]
     missing: list[str]
@@ -147,7 +208,15 @@ class _History(NamedTuple):
 
 @dataclass(frozen=True)
 class Logbook:
-    """Entries of one observatory, optionally limited to those known by ``until``."""
+    """The entries of one observatory.
+
+    Attributes:
+        parts: The pieces of the instrument.
+        reports: What was measured.
+        events: What happened.
+        sha256: Checksum of the file that it was read from.
+        until: The day after which entries are left out, or None.
+    """
 
     parts: tuple[Part, ...]
     reports: tuple[Report, ...]
@@ -177,7 +246,10 @@ class Logbook:
 
     @classmethod
     def from_toml(cls, path: str | Path) -> "Logbook":
-        """Read TOML arrays of tables named part, report and event."""
+        """Read a file with the tables ``[[part]]``, ``[[report]]`` and ``[[event]]``.
+
+        Their keys are the attributes of the three classes.
+        """
         kinds = {"part": Part, "report": Report, "event": Event}
         entries = {kind: [] for kind in kinds}
         lists = {"includes", "held", "replaces", "readers", "taught_by", "between"}
@@ -221,18 +293,28 @@ class Logbook:
         readers: Iterable[str] = (),
         distance: Callable[[Report, Report], float] | None = None,
     ) -> Reading:
-        """Choose reports for ``parts`` at each dated exposure of a fit.
+        """Find the report that each exposure takes for each part.
 
-        Give all exposures together. Their stars veto what they taught throughout
-        the fit. Each exposure must use the still reports and the corrections
-        held during learning in their original roles. A fit reads with one version
-        of each reader. List those versions in ``readers`` and settle rivals with
-        report names in ``use``. Inconsistent or ambiguous choices raise ValueError.
+        Args:
+            exposures: **All** exposures of the fit, with their dates. A value that one
+                of their stars has taught is not taken for any of them. The start of
+                an exposure chooses, and an event between start and end is a warning.
+            parts: Names of the parts that the fit does not find out by itself.
+            use: Names of reports that you have decided on. A part with one of them is
+                read from these alone.
+            readers: What turns files into values in this fit, with one version each.
+            distance: Loads two reports and returns how far apart their values are, in
+                the unit of the part. A choice is then compared with its neighbors in
+                time. That is a hint: a true change of the part looks the same.
 
-        Selection uses the start. Check event warnings through the live time
-        stated by the frames. Gaps for detector reads are unknown here.
-        Optional ``distance`` compares two reports in units of their part.
-        Missing corrections and warnings also produce Python warnings.
+        Returns:
+            The choices and the reasons. What is missing or needs a look is given as a
+            Python warning too.
+
+        Raises:
+            ValueError: No report of a part is allowed, or two have equal rights, or a
+                value was learned with something else than what this fit uses in the
+                same place.
         """
         use, readers, exposures = list(use), list(readers), list(exposures)
         for name in use:
@@ -322,6 +404,10 @@ class Logbook:
         return Choice(name, part, report, why, *lists, rejected)
 
     def _pick(self, part, instant, history, use, *, alone=False):
+        """Return the report that counts, why not each of the others, and warnings.
+
+        With ``alone`` it is one that can be subtracted: it includes no other part.
+        """
         still = self._entries[part].still
         gaps = {r: abs(r._time - instant[0]) for r in self.reports if r.of == part}
         every = sorted(gaps, key=lambda r: (gaps[r], r._time))
@@ -358,6 +444,10 @@ class Logbook:
         return chosen, why_not, warnings[chosen] + history(chosen).warnings
 
     def _compare(self, report, others, corrections, correction, use, distance):
+        """Say how far a report lies from its neighbors, and whether it is the odd one.
+
+        Neighbors have the same corrections, no event in between, and one for each date.
+        """
         dates, near, corrections = {}, [], set(corrections)
         for one in others:
             if one._time != report._time:
@@ -420,10 +510,12 @@ class Logbook:
         return {e: tuple(map(time, e.between)) for e in self.events}
 
     def _events(self, report, when, doubt=timedelta(), span=timedelta()):
+        """Say which event separates a report from an instant, and which may do so."""
         notes = []
         for event, (first, last) in self._bounds.items():
             if event.of != report.of:
                 continue
+            # 1 after the event, -1 before it, 0 if nobody knows.
             a = (when - doubt >= last) - (when + doubt <= first)
             b = (report._time >= last) - (report._time <= first)
             if a * b < 0:
@@ -455,6 +547,7 @@ def _wanted(rows, use):
 
 
 def _plain(star):
+    """Return a name without spaces, dashes and capitals. The sign + tells two apart."""
     return "".join(c for c in star.casefold() if c.isalnum() or c == "+")
 
 
@@ -465,7 +558,10 @@ def _tai(utc):
 
 
 def _instant(exposure):
-    """On a forecast with unknown leap seconds, trust UTC only to a day."""
+    """Return the start of an exposure, the doubt in it, and how long the light lasted.
+
+    The leap seconds of a date far ahead are not known: there the doubt is a day.
+    """
     if exposure.start is None:
         raise ValueError(f"{exposure.identity} has no date: give a start")
     with warnings.catch_warnings(record=True) as doubt:
