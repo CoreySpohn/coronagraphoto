@@ -507,7 +507,7 @@ def _once(choices, field):
 
 def _plain(star):
     """Return the name of a star without spaces, dashes and capitals."""
-    return "".join(filter(str.isalnum, star)).casefold()
+    return "".join(c for c in star.casefold() if c.isalnum() or c == "+")
 
 
 def _instant(exposure):

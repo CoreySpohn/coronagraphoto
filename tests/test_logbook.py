@@ -147,6 +147,11 @@ def test_a_star_does_not_judge_what_it_taught(logbook):
     Or through a value that was learned while it was held, or if two reports that hold
     each other are followed for ever.
     """
+    sky = logbook(report("north", "sensor 2", "01", taught_by=["J1234+56"]))
+    south = sky.read([seen("02T00", "J1234-56")], ["sensor 2"])
+    assert south["a", "sensor 2"].report.name == "north"
+    with pytest.raises(ValueError, match="taught by J1234"):
+        sky.read([seen("02T00", "j1234+56")], ["sensor 2"])
     second = {"taught_by": ["HD 3"], "held": ["camera 1"]}
     log = logbook(report("flat 2", "flat", "05", replaces=["flat 1"], **second))
     parts, readers = ["mirror", "camera", "flat"], ["reader 1"]
