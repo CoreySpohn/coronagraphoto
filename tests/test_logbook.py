@@ -105,6 +105,20 @@ def test_the_nearest_map_on_the_same_side_of_an_event(logbook):
     timed = table("event", "hit", of="mirror", between=["04T08", "04T09"], known="06")
     reading = logbook(timed).read([seen("04T10")], ["mirror"])
     assert reading["a", "mirror"].report.name == "map 06"
+    middle = table(
+        "event", "shift", of="mirror", between=["03T00", "05T00"], known="06"
+    )
+    visits = [seen("01T00", name="early"), seen("25T00", name="late")]
+    with pytest.warns(UserWarning) as told:
+        same = logbook(middle).read(visits, ["mirror"], use=["map 04"])
+    assert len(told) == 2
+    for name, warning in zip(("early", "late"), told, strict=True):
+        assert name in str(warning.message) and "shift" in str(warning.message)
+    early, late = str(same).split("late, mirror:")
+    assert "early, mirror:" in early and "72.0 h after" in early
+    assert "on the other side of shift" in early.split("not map 06:")[1].splitlines()[0]
+    assert "21 days before" in late
+    assert "on the other side" not in late.split("not map 06:")[1].splitlines()[0]
 
 
 def test_a_moved_sensor_is_named_until_somebody_reports_it(logbook):
@@ -115,7 +129,7 @@ def test_a_moved_sensor_is_named_until_somebody_reports_it(logbook):
     moved = seen("20T05")
     with pytest.warns(UserWarning, match="Nobody has reported sensor 2"):
         reading = logbook().read([moved], ["mirror"])
-    assert str(reading).startswith("MISSING: map 20 includes sensor 2.")
+    assert str(reading).startswith("MISSING: a: map 20 includes sensor 2.")
     assert reading["a", "mirror"].take_off == ()
     log = logbook(report("own 2", "sensor 2", "25"))
     choice = log.read([moved], ["mirror"])["a", "mirror"]
@@ -169,7 +183,7 @@ def test_a_star_does_not_judge_what_it_taught(logbook):
     with pytest.raises(ValueError) as refused:
         log.read([seen("03T01"), other], parts, readers=readers)
     lines = str(refused.value).splitlines()
-    assert len(lines) == 2  # both parts at once, and not once for each exposure
+    assert [line.split(":")[0] for line in lines] == ["a", "a", "b", "b"]
     assert "camera 1: taught by HD 1, a star of this fit" in lines[0]
     assert "flat 2: rests on camera 1, taught by HD 1" in lines[1]
     pair = [

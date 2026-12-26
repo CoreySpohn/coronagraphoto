@@ -184,14 +184,9 @@ class Reading:
 
     def __str__(self) -> str:
         """Say first what nobody has reported, then what is taken and why."""
-        lines = [f"MISSING: {text}" for text in _once(self.choices, "missing")]
-        alike = {}
+        lines = [f"MISSING: {c.exposure}: {m}" for c in self.choices for m in c.missing]
         for c in self.choices:
-            key = c.part, c.report, c.take_off, c.warnings, *c.rejected
-            alike.setdefault(key, []).append(c)
-        for c, *more in alike.values():
-            who = f"{c.exposure} and {len(more)} more" if more else c.exposure
-            lines.append(f"{who}, {c.part}: {c.report.name}, {c.reason}")
+            lines.append(f"{c.exposure}, {c.part}: {c.report.name}, {c.reason}")
             lines += [f"    take off {one.name}" for one in c.take_off]
             lines += [f"    WARNING: {text}" for text in c.warnings]
             lines += [f"    not {name}: {why}" for name, why in c.rejected.items()]
@@ -330,18 +325,20 @@ class Logbook:
         distance = None if distance is None else cache(distance)
         parts, choices, refused = list(parts), [], []
         for exposure in exposures:
-            mine = []
+            mine, errors = [], []
             for part in parts:
                 try:
                     mine.append(self._choose(exposure, part, stars, use, distance))
                 except ValueError as error:
-                    refused.append(str(error))
-            refused += self._learned_otherwise(mine, readers)
+                    errors.append(str(error))
+            errors += self._learned_otherwise(mine, readers)
+            refused.extend(f"{exposure.identity}: {error}" for error in errors)
             choices += mine
         if refused:
             raise ValueError("\n".join(dict.fromkeys(refused)))
-        for text in _once(choices, "missing") + _once(choices, "warnings"):
-            warnings.warn(text, stacklevel=2)
+        for c in choices:
+            for text in (*c.missing, *c.warnings):
+                warnings.warn(f"{c.exposure}: {text}", stacklevel=2)
         asked = {
             "logbook": self.sha256,
             "visits": {
@@ -516,10 +513,6 @@ def _compare(report, others, distance, unit):
     text = f"{nearest:.2g} {unit} or more from its {_NEIGHBORS} neighbors in time"
     text = f"{text}, which lie {widest:.2g} {unit} or less from each other"
     return text, nearest > widest
-
-
-def _once(choices, field):
-    return list(dict.fromkeys(text for c in choices for text in getattr(c, field)))
 
 
 def _plain(star):
