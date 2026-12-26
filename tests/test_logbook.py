@@ -265,6 +265,13 @@ def test_the_record_tells_two_fits_apart(logbook):
 @pytest.mark.parametrize(
     ("entry", "message"),
     [
+        (report("x", "flat", "02", taught_by="HD 1"), "x.*taught_by"),
+        (report("x", "flat", "02", readers=[1]), "x.*readers"),
+        (table("part", "x", unit="nm", still="false"), "x.*still"),
+        (HIT.replace('["map 04", "map 06"]', '"map 04"'), "hit.*between"),
+        (HIT.replace('"map 04"', "2027-03-04T08:00:00"), "hit.*between"),
+        (HIT.replace("2027-03-06", '"2027-03-06"'), "hit.*known"),
+        (report("x", "flat", "02").replace("00Z", "00"), "x.*taken"),
         (table("report", "x", of="flat", takn="02"), "report x: .*takn"),
         (report("x", "flap", "02"), "there is no part 'flap'"),
         (report("x", "flat", "02", held=["mirror"]), "there is no report 'mirror'"),

@@ -240,13 +240,36 @@ class Logbook:
         entries = {kind: [] for kind in kinds}
         for kind, rows in tomllib.loads(Path(path).read_text(encoding="utf-8")).items():
             for row in rows:
-                lists = {
-                    k: tuple(v)
-                    for k, v in row.items()
-                    if k != "value" and isinstance(v, list)
-                }
                 try:
-                    entries[kind].append(kinds[kind](**row | lists))
+                    for key in ("includes", "held", "replaces", "readers", "taught_by"):
+                        if key in row:
+                            names = row[key]
+                            if not isinstance(names, list) or not all(
+                                isinstance(n, str) for n in names
+                            ):
+                                raise ValueError(f"{key} needs a list of names")
+                            row[key] = tuple(names)
+                    if "between" in row:
+                        ends = row["between"]
+                        if (
+                            not isinstance(ends, list)
+                            or len(ends) != 2
+                            or not all(
+                                isinstance(t, str)
+                                or isinstance(t, datetime)
+                                and t.tzinfo
+                                for t in ends
+                            )
+                        ):
+                            raise ValueError(
+                                "between needs two names or times with zones"
+                            )
+                        row["between"] = tuple(ends)
+                    if "still" in row and not isinstance(row["still"], bool):
+                        raise ValueError("still needs true or false")
+                    if "known" in row and type(row["known"]) is not date:
+                        raise ValueError("known needs a date")
+                    entries[kind].append(kinds[kind](**row))
                 except (KeyError, TypeError, ValueError) as error:
                     raise ValueError(f"{kind} {row.get('name')}: {error}") from error
         return cls(*map(tuple, entries.values()), sha256=file_sha256(path))
