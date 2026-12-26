@@ -225,6 +225,10 @@ class Logbook:
                 for name in getattr(entry, field, ()):
                     if isinstance(name, str):
                         other = self._entry(name, Report)
+                        if field == "replaces" and other.of != entry.of:
+                            raise ValueError(
+                                f"{entry.name} replaces {name} of another part, {other.of}"
+                            )
                         if other.known > entry.known:
                             raise ValueError(
                                 f"{entry.name} {field}: {name} was known only on {other.known}"

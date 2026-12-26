@@ -280,6 +280,7 @@ def test_the_record_tells_two_fits_apart(logbook):
         ),
         (report("x", "flat", "02", held=["map 04"]), "x.*held.*map 04"),
         (report("x", "mirror", "02", replaces=["map 04"]), "x.*replaces.*map 04"),
+        (report("x", "flat", "02", replaces=["map 02"]), "x.*replaces.*map 02.*mirror"),
         (table("report", "x", of="flat", takn="02"), "report x: .*takn"),
         (report("x", "flap", "02"), "there is no part 'flap'"),
         (report("x", "flat", "02", held=["mirror"]), "there is no report 'mirror'"),
