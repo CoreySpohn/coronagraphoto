@@ -62,7 +62,9 @@ def simulate(
         image: Starlight that the optics do not predict and that exposures share, or
             several such, each drawn once, or None. What follows a number with an
             infinite width is not drawn, since nothing says how large it is, and what
-            follows the pointing without a width neither: that is only a limit.
+            follows the pointing without a width neither: that is only a limit. The
+            drawn light has both signs, as an error of the predicted one, and beside a
+            bright star it can leave a pixel with less than nothing.
         windows: Parts of an exposure in which the wavefront holds still. The scatter of
             the drift inside one of them is missing from the light. That of the history
             is there.
