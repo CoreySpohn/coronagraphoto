@@ -36,6 +36,8 @@ behind a public vortex coronagraph on a telescope 7.2 m wide.
 - A number and not a picture: [from a count of electrons to an exposure
   time](tutorials/count_rates_and_exposure_time.md), by hand, from a table, and checked on
   frames.
+- A spectrum and not an image: [the water of an Earth](tutorials/spectrum_of_an_earth.md), from the
+  scene through a coronagraph and a spectrograph to nine points with their errors.
 - Another day, roll, band or length: [change the
   observation](how-to/change_the_observation.md).
 - Your own mirror, mask and stop in place of a delivered coronagraph: [draw a coronagraph of
@@ -71,6 +73,7 @@ dependency-floors
 
 tutorials/first_image
 tutorials/count_rates_and_exposure_time
+tutorials/spectrum_of_an_earth
 ```
 
 ```{toctree}

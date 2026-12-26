@@ -40,6 +40,7 @@ docs = [
   "matplotlib>=3.11",
   "eyepiece>=0.16.0",
   "hwostyle>=1.4.0",
+  "coronachrome[viz]>=2.0.0",
   "jaxedith>=5.0.0",
   "physicaloptix>=5.0.0",
   "yippy>=5.0.0",

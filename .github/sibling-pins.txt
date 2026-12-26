@@ -7,6 +7,7 @@ yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@48ec2fbe1c399c08
 skyscapes @ git+https://github.com/CoreySpohn/skyscapes@5805960869a4a82e670c7fcd974195ecb5f7e03f
 jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@ced919247efd4c660c704625190c0f9dea3c7db9
 physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@ef53fff317315e863d489df5b44e7773ea64a665
+coronachrome @ git+https://github.com/CoreySpohn/coronachrome@471ba06fcfa9bcf1ccf160cadeadaf7dc57921da
 chargedup @ git+https://github.com/CoreySpohn/chargedup@0adac3b5a2e787c3ad4bcab7d65c165f2e0a1f65
 sinchole @ git+https://github.com/CoreySpohn/sinchole@839b93cfe43d65716432e2a02586885602f97286
 priorities @ git+https://github.com/CoreySpohn/priorities@2eb544f6e12555a34526b69c95d0537f10a41829
