@@ -6,7 +6,7 @@ import warnings
 from dataclasses import replace
 
 import pytest
-from hwoutils.epoch import read_date
+from hwoutils.epoch import as_time, read_date
 from optixstuff import FramePlan, Pointing
 
 from coronagraphoto.exposure import Exposure
@@ -120,6 +120,31 @@ def test_the_nearest_map_on_the_same_side_of_an_event(logbook):
     assert "on the other side of shift" in early.split("not map 06:")[1].splitlines()[0]
     assert "21 days before" in late
     assert "on the other side" not in late.split("not map 06:")[1].splitlines()[0]
+
+
+def test_one_instant_on_every_clock(logbook):
+    """Fails if an exposure changes sides when its time scale changes."""
+    hit = HIT.replace(
+        '"map 04", "map 06"', "2027-03-03T00:00:10Z, 2027-03-03T00:00:20Z"
+    )
+    utc = as_time(seen("03T00").start)
+    visits = [
+        replace(seen("03T00", name=s), start=getattr(utc, s))
+        for s in ("utc", "tai", "tt", "tdb", "tcb")
+    ]
+    assert [c.report.name for c in logbook(hit).read(visits, ["mirror"]).choices] == [
+        "map 02"
+    ] * 5
+    # On a positive leap day 18:00:00 is three quarters of a second
+    # later than the time inferred from a uniform 86400-second day.
+    leap = HIT.replace(
+        '"map 04", "map 06"', "2016-12-31T17:59:59.5Z, 2016-12-31T18:00:00Z"
+    )
+    earlier = report("before", "mirror", "01").replace("2027-03-01", "2016-12-31")
+    night = replace(seen("03T00"), start="2016-12-31T18:00:00Z")
+    choice = logbook(earlier, leap).read([night], ["mirror"])["a", "mirror"]
+    assert choice.report.name == "map 02"
+    assert "other side" in choice.rejected["before"]
 
 
 def test_a_moved_sensor_is_named_until_somebody_reports_it(logbook):
@@ -315,6 +340,11 @@ def test_two_flats_are_not_chosen_by_the_logbook(logbook):
         pointing=Pointing(0.0),
         plan=FramePlan(1.0, 1),
     )
+    edge = HIT.replace(
+        '"map 04", "map 06"', "2041-03-01T05:58:45Z, 2041-03-01T05:58:47Z"
+    )
+    with pytest.warns(UserWarning, match=r"far.*nobody knows.*hit"):
+        logbook(edge).read([far], ["mirror"], use=["map 08"])
     earlier = log.known_by("2027-03-08").known_by("2027-03-10")
     reading = earlier.read([far], ["flat", "mirror"])
     assert reading.record()["known_by"] == "2027-03-08"
