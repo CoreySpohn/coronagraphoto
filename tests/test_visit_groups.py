@@ -202,7 +202,8 @@ def dense(observatory, exposures, images):
         seen = [i for i, e in enumerate(exposures) if e.identity in image.exposures]
         column = np.zeros((starts[-1], sizes[seen[0]]))
         for i in seen:
-            size = light[i] * image.floor
+            (even,) = image.parts
+            size = light[i] * even.floor
             column[starts[i] : starts[i + 1]] = size * np.eye(sizes[i])
         covariance += column @ column.T
     state = np.array([*values, *(part[0][0] for part in parts)])

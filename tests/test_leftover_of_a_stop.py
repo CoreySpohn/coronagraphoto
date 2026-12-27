@@ -233,7 +233,8 @@ def test_a_bright_planet_that_is_left_out_moves_no_error():
     """A planet of 30 errors, whose place is left out, leaves the others as they were.
 
     Fails if its light is in the numbers: they would call it a speckle, and all errors
-    would grow.
+    would grow. With only the pixels near it left out they grow by a half, since this
+    stop gives the planet side lights elsewhere.
     """
     sky, observatory = bright_star()
     start, truth = (

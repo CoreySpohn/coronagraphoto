@@ -424,7 +424,7 @@ def test_a_law_of_counted_frames_has_the_moments_of_the_detector():
     ):
         star = collect(prepare(SKY, observatory, one))
         light = 0.1 * gaussian_filter(star.charge.data[0], 2, mode="nearest")
-        light = light + 1e-9 * star.starlight_e
+        light = np.hypot(light, 1e-9 * star.starlight_e)
         more, less = (chip.read_out(charge + x * light, plan) for x in (0.01, -0.01))
         np.testing.assert_allclose(size, (more - less) / 0.02, rtol=1e-3)
         assert size.min() < 0.8 * size.max()

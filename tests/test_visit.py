@@ -264,7 +264,8 @@ def dense(observatory, exposures, image):
             )
         else:
             noise.append(np.diag(np.asarray(exposure.noise.variance).ravel()))
-        sd = float(image.floor) if exposure.identity in image.exposures else 0.0
+        (even,) = image.parts
+        sd = float(even.floor) if exposure.identity in image.exposures else 0.0
         light.append(float(star) * sd * coupling)
     covariance = rows @ unknown @ rows.T
     for e, one in enumerate(noise):

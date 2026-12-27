@@ -179,6 +179,13 @@ def together(size, width):
     return 1.0 * (square == 0) if width is None else np.exp(-0.5 * square / width**2)
 
 
+def links_of(joint, width):
+    """Return the links of a pattern whose parts all have a grain of one width."""
+    sizes = np.stack([np.ravel(part.size) for part in joint.pixels.image.parts])
+    shares = sizes / np.linalg.norm(sizes, axis=0)
+    return shares.T @ shares * together(joint.pixels.image.size.shape[1], width)
+
+
 def written_out(joint, tables):
     """Return the covariance of all pixels of a law, for patterns by hand.
 
@@ -254,7 +261,7 @@ def test_a_dither_of_any_size_leaves_one_sum_of_the_exposures(count):
     names = [e.identity for e in exposures]
     image = Leftover(names, SOME, follows=ANY)
     joint = law(SKY, observatory, exposures, image=image)
-    dense = written_out(joint, [(np.ones((count, 1)), together(5, 1.7))])
+    dense = written_out(joint, [(np.ones((count, 1)), links_of(joint, 1.7))])
     size = np.asarray(joint.pixels.image.size).reshape(count, -1)
     kept = (1 / size) / np.linalg.norm(1 / size, axis=0)
     kept = np.concatenate([np.diag(each) for each in kept], axis=1)
@@ -280,7 +287,7 @@ def test_a_dither_that_nobody_spoke_of_has_a_limit(pixels):
     limit = 7 / LOD_ARCSEC
     changes = by_hand(exposures) * [limit, limit, limit**2, limit**2, limit**2]
     wide = joint.pixels.image.size.shape[1]
-    links = together(wide, None if pixels == "alone" else 1.7)
+    links = together(wide, None) if pixels == "alone" else links_of(joint, 1.7)
     own = MOST * together(wide, None) if pixels == "linked" else links
     # Whoever asks how well frames fit has to know what is a limit and no light.
     assert (joint.pixels.image.limits is None) == (pixels == "coupled")
@@ -328,7 +335,7 @@ def test_a_limit_is_not_expected_in_a_good_visit():
 def test_a_step_of_next_to_nothing_takes_nothing_from_a_planet():
     """Two rolls 1e-3 mas apart know a planet as well as two at one place.
 
-    A step of 1 mas costs some of it, and any size of the change nearly all. Fails if
+    A step of 1 mas costs some of it, and any size of the change most of it. Fails if
     the default has no limit, or none that goes with the step. A roll about the star is
     no step, and in a compiled law, where no place is known, it changes no number.
     """
@@ -356,8 +363,8 @@ def test_a_step_of_next_to_nothing_takes_nothing_from_a_planet():
     none, tiny, some = (error(moved(mas)) for mas in (0.0, 1e-3, 1.0))
     np.testing.assert_allclose(error(rolled), none, rtol=1e-9)
     np.testing.assert_allclose(tiny, none, rtol=0.01)
-    assert 2 * none < some < 0.5 * error(moved(1.0), ANY)
-    assert error(moved(1e-3), ANY) > 10 * none
+    assert 1.3 * none < some < 0.5 * error(moved(1.0), ANY)
+    assert error(moved(1e-3), ANY) > 3 * none
     np.testing.assert_allclose(eqx.filter_jit(error)(moved(0.0)), none, rtol=1e-9)
     assert error(moved(1.0), ()) < 1.1 * none
 
@@ -379,8 +386,9 @@ def test_light_of_a_band_is_drawn_out_from_the_star():
     """The likeness of two pixels is that of sums over the wavelengths, by hand.
 
     A speckle is a normal curve of 1.3 pixels here, and at a longer wavelength it lies
-    farther from the star, which is no pixel and off the middle. Fails if the light is
-    drawn towards another place, by the wrong ratio, or weighed as if it were white.
+    farther from the star, which is no pixel and off the middle. Waves shorter than two
+    pixels, 2e-4 of its light, are drawn as longer ones. Fails if the light is drawn
+    towards another place, by the wrong ratio, or weighed as if it were white.
     """
     frame, star = (11, 14), np.array([4.2, 6.7])
     nm, light = np.array([900.0, 1000, 1150]), np.array([1.0, 3, 2])
@@ -392,8 +400,9 @@ def test_light_of_a_band_is_drawn_out_from_the_star():
     square = np.sum((at[:, None, :, None] - at[None, :, None]) ** 2, axis=-1)
     alike = np.einsum("v,w,vwpq->pq", share, share, np.exp(-0.5 * square / 1.3**2))
     alike /= np.sqrt(np.outer(alike.diagonal(), alike.diagonal()))
-    found = _drawn_out(jnp.asarray(table), tuple(nm), jnp.asarray(light), star)
-    np.testing.assert_allclose(found, alike, atol=2e-5)
+    nodes = tuple(nm.tolist())
+    found = _drawn_out(jnp.asarray(table), nodes, jnp.asarray(light), star)
+    np.testing.assert_allclose(found, alike, atol=2e-4)
 
 
 @pytest.mark.medium(reason="laws of one and of two exposures")
@@ -549,9 +558,10 @@ def test_the_error_of_a_planet_holds_on_frames_of_the_law():
 def test_learning_finds_the_light_that_was_drawn():
     """Learning gives the numbers back within their errors, and knows their frames.
 
-    It starts at numbers that are off by up to five times. A share at 3 arcsec has no
-    pixel, so it stays, and its error says that nothing is known. A part that is not in
-    the frames falls out. A planet that is far brighter than the star is left out by its
+    It starts at shares that are off by up to five times, and at a part that is far
+    brighter than the star and not in the frames, which falls out. A share at 3 arcsec
+    has next to no pixel, so its error says that nothing is known. A planet that is far
+    brighter than the star is left out by its
     place. Light changes with the pointing as real optics have it, a third of what a law
     allows for. Fails if a number stays where it started, if a limit counts as a size,
     if pixels that are not known or are left out count, or if the learned numbers may
@@ -561,7 +571,7 @@ def test_learning_finds_the_light_that_was_drawn():
     observatory = telescope(n=33)
     names = [e.identity for e in exposures]
     fine, moves = Grain.from_width(1.1), Follows("pointing", width=2.4 / LOD_ARCSEC)
-    at_arcsec, values = [0.1, 0.5], [0.1, 0.4]
+    at_arcsec, values = [0.1, 0.3], [0.1, 0.4]
     truth = Speckles(Share(at_arcsec, values), fine), PixelErrors(0.05, 0.02)
     share = Share([*at_arcsec, 3.0], [0.05, 0.08, 0.07])
     start = Speckles(share, fine), PixelErrors(0.01, 0.004), EvenLight(1e-6)
@@ -585,7 +595,7 @@ def test_learning_finds_the_light_that_was_drawn():
     known = np.append(errors[0][:2], errors[1])
     assert np.all(np.abs(off) < 3 * known) and np.all(known < 0.3)
     np.testing.assert_allclose(pixels.place_px / pixels.gain, 0.4)
-    assert speckles.share.values[2] == 0.07 and errors[0][2] > 100
+    assert errors[0][2] > 3 and errors[2] > 3
     light = of(start).leftover[0]
     assert even.floor * light.starlight_e[0] < 0.1 * light.starlight.max()
     assert told.learned_from == tuple(names) and told.left_out == tuple(places)

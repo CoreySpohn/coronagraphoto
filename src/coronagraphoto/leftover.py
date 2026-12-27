@@ -44,6 +44,7 @@ from hwoutils.transforms import correlate_separable
 from jax import Array
 from priorities import (
     AbstractGrain,
+    Gaussian,
     Grain,
     GridNoise,
     Part,
@@ -53,7 +54,7 @@ from priorities import (
 )
 from skyscapes.light import sources
 
-from coronagraphoto.observation import _draw, _sum, _wavefront
+from coronagraphoto.observation import _draw, _response, _sum, _wavefront
 
 __all__ = [
     "AbstractPart",
@@ -69,7 +70,6 @@ __all__ = [
 
 _REACH = 4  # tol: algorithm, half width of the smoothing in standard deviations
 _PER_LOD = 7.0  # tol: physical, most that light changes in one lambda/D, over itself
-_LEAST = 1e-3  # tol: algorithm, share of its start below which a number is as good as 0
 _STRIDE = 1.2  # tol: algorithm, most that the logarithm of a number moves in one turn
 _GAIN = 0.01  # tol: statistical, log density that is left to win when learning ends
 
@@ -1003,10 +1003,12 @@ def learn_leftover(
     **Whose frames.** The star's own say how large its leftover light is. Name the
     places of its known planets and of the one that is asked about in ``without``: their
     light must not be in the numbers that are to judge them. A law refuses a planet
-    elsewhere in the same exposures.
+    elsewhere in the same exposures. The pixels near such a place do not count. Side
+    lights of a planet reach farther, so a point there also gets any brightness, with
+    the colors of the star, and any small step from the place.
 
-    **A number that the frames do not need** falls to a thousandth of where it started
-    and stays there. Its error is infinite, since it can be anything below.
+    **A number that the frames do not need** falls until it changes nothing. Its error
+    is then far above one, since it can be anything below.
 
     **What the numbers do not hold.** The light of a real star is no normal noise, and
     a planet beside it may still scatter by more than its error. Ask places where there
@@ -1016,8 +1018,8 @@ def learn_leftover(
         joint: :class:`~coronagraphoto.visit.FrameLaw` of the exposures of one
             instrument, with a leftover to start from.
         frames: One record of every exposure of the law.
-        without: Places ``(east, north, radius)`` in arcsec from the star whose pixels
-            do not count, such as those of known planets, and of the one to be judged.
+        without: Places ``(east, north, radius)`` in arcsec from the star whose light
+            does not count, such as those of known planets, and of the one to be judged.
         turns: Most turns. A warning says if they were too few.
 
     Returns:
@@ -1039,6 +1041,7 @@ def learn_leftover(
     places = tuple(map(_as_place, without))
     if places:
         status = status | joint.near(places) * PIXEL_UNKNOWN
+        joint = _with_free_points(joint, places)
     joint = joint.for_status(status)
     (light,) = joint.leftover
     factors, errors = _climb(joint.pixels, _with_free_limit(light), data, status, turns)
@@ -1050,6 +1053,46 @@ def learn_leftover(
         left_out=places,
     )
     return told, tuple(jnp.split(jnp.array(errors), _ends(one.parts)))
+
+
+def _with_free_points(joint, places):
+    """Return a law in which a point at each place has any brightness.
+
+    Its unknowns are the brightness and what a step to the east and to the north adds.
+    One of them is the light of the star, and that times a step of the radius. So the
+    prior says nothing.
+    """
+
+    def columns(case):
+        ready = case.ready(case.here())
+        window = ready.start_s, ready.stop_s, ready.telescope.observer
+        light = sources(ready.scene, ready.passband, *window).flux[0]
+
+        def seen(place):
+            image, _ = _response(ready, place, None, None, (), False)
+            return image.weigh("node", light).data
+
+        for *place, radius in places:
+            place = jnp.array(place)
+            yield seen(place)[..., None]
+            yield radius * jax.jacfwd(seen)(place)
+
+    each = [jnp.concatenate([*columns(case)], axis=-1) for case in joint.camera.cases]
+    more, pixels, before = joint.arrange(each), joint.pixels, joint.pixels.belief
+    count, known = more.shape[-1], len(before.names)
+    belief = Gaussian(
+        before.names + tuple(f"left out:{i}" for i in range(count)),
+        jnp.concatenate((before.mean, jnp.zeros(count))),
+        jax.scipy.linalg.block_diag(before.root, jnp.eye(count)),
+    )
+    added = tuple(range(known, known + count))
+    pixels = replace(
+        pixels,
+        response=jnp.concatenate((pixels.response, more), axis=-1),
+        belief=belief,
+        reads=tuple(at + added for at in pixels.reads),
+    )
+    return replace(joint, pixels=pixels)
 
 
 def _ends(parts) -> list[int]:
@@ -1081,7 +1124,7 @@ def _with_free_limit(light: LeftoverLight) -> LeftoverLight:
 def _climb(pixels, light, data, status, turns) -> tuple[np.ndarray, np.ndarray]:
     """Return the factor on each number at the most likely ones, and the errors."""
     count = sum(part.count for part in light.leftover.parts)
-    at, low = np.zeros(count), math.log(_LEAST)
+    at = np.zeros(count)
 
     def look(at):
         value, slope, curve, words = _look(pixels, light, data, status, jnp.array(at))
@@ -1095,25 +1138,22 @@ def _climb(pixels, light, data, status, turns) -> tuple[np.ndarray, np.ndarray]:
         )
     settled = False
     for _ in range(turns):
-        moves = (at > low) | (slope > 0)
-        sizes, ways = np.linalg.eigh(curve[np.ix_(moves, moves)])
+        sizes, ways = np.linalg.eigh(curve)
         sizes = np.maximum(sizes, 1.0)  # frames that say little move a number little
-        along = ways.T @ slope[moves]
+        along = ways.T @ slope
         settled = np.sum(along**2 / sizes) < 2 * _GAIN
         if settled:
             break
-        step = np.zeros(count)
-        step[moves] = ways @ (along / sizes)
+        step = ways @ (along / sizes)
         step *= min(1.0, _STRIDE / np.max(np.abs(step)))
         for _ in range(8):
-            there = np.maximum(at + step, low)
-            new = look(there)
+            new = look(at + step)
             if new[0] > value:
                 break
             step /= 3
         else:  # rounding hides what is left to win
             break
-        at, (value, slope, curve, _) = there, new
+        at, (value, slope, curve, _) = at + step, new
     if not settled:
         warnings.warn(
             "the numbers of the leftover light have not settled: the log density still "
@@ -1121,11 +1161,8 @@ def _climb(pixels, light, data, status, turns) -> tuple[np.ndarray, np.ndarray]:
             "or in 64 bits",
             stacklevel=3,
         )
-    known = at > low
-    errors = np.full(count, np.inf)
-    sizes, ways = np.linalg.eigh(curve[np.ix_(known, known)])
-    errors[known] = np.sqrt(ways**2 @ (1 / np.maximum(sizes, 1e-6)))
-    return np.exp(at), errors
+    sizes, ways = np.linalg.eigh(curve)
+    return np.exp(at), np.sqrt(ways**2 @ (1 / np.maximum(sizes, 1e-6)))
 
 
 @eqx.filter_jit
