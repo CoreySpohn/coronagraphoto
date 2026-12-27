@@ -428,10 +428,12 @@ class Leftover(eqx.Module):
     in it.
 
     **What the field is worth.** A telescope had 30 nm of ripples that its model knows,
-    and 3 nm that it does not, 50 times the noise. Places without a planet, in one
-    exposure for each of 48 mirrors, scattered by 1.2 to 1.4 times the quoted error with
-    the field, and by 3.5 times with the picture. Where the model of the star is poor
-    the two hardly differ.
+    and 3 nm that it does not, whose light was 50 times the noise. At places without a
+    planet, 2 to 4 lambda/D from each of 48 stars, the flux in one exposure scattered by
+    1.4 to 1.6 times its quoted error with the field, and by 1.8 to 2.0 times with the
+    picture. The real error with the picture was 1.5 to 1.7 times that with the field.
+    With five times the light the field gave 1.5 to 1.8. So ask such places around your
+    own star. Where the model of the star is poor the two hardly differ.
 
     **Close to a phase mask** the image of a point changes with its place, and this
     takes one for the whole frame. Behind a vortex of charge 6 and a stop with three
@@ -607,7 +609,7 @@ class LeftoverLight(eqx.Module):
         """
         stars = jnp.array(self.stars)
         same = (stars[:, None] == stars) & (self.live_time_s > 0)
-        # An exposure that shows nothing is as bright as it would be.
+        # Where no exposure of a star has data, all of them say how bright it would be.
         same = jnp.where(
             jnp.any(same, axis=1, keepdims=True), same, stars == stars[:, None]
         )
