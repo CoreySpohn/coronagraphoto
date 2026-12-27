@@ -1,7 +1,8 @@
 """Leftover light behind a stop with three holes, whose point source has side lights.
 
 A speckle passes the same stop as a planet, so it has the same side lights at the same
-angles. These tests ask whether the errors that a law quotes for a planet hold there.
+angles, with the signs of the star's own field. These tests ask whether the errors that
+a law quotes for a planet hold there.
 """
 
 from dataclasses import replace
@@ -77,13 +78,15 @@ def setting(path_nm=0.0, unknown=None, mask=True):
 
 
 def light_and_likeness(sky, observatory, place_arcsec):
-    """Return the law near a place, its starlight, and what the picture says there."""
+    """Return starlight near a place, and what its field and the picture say there."""
     near = law_near(sky, observatory, ONE, place_arcsec, reach_lod=1.6)
     joint = law(sky, observatory, ONE, image=Leftover(NAMES, Speckles(0.1)))
-    table = np.asarray(joint.leftover[0].grains[0].alike)
+    field, table = (np.asarray(grain.alike) for grain in joint.leftover[0].grains)
     rows, columns = (np.asarray(part) for part in near.pixels[0])
     steps = rows[:, None] - rows, columns[:, None] - columns
-    return near, np.asarray(near.starlight()), table[tuple(SIZE - 1 + s for s in steps)]
+    table = table[tuple(SIZE - 1 + s for s in steps)]
+    at = rows * SIZE + columns
+    return np.asarray(near.starlight()), field[np.ix_(at, at)], table
 
 
 def points(observatory, sky, places):
@@ -105,13 +108,31 @@ def test_speckles_of_a_white_error_go_together_as_the_picture_says():
     0.23. Fails if the picture is turned, if the frame cuts off its side lights, or if
     it lacks the second sum over a pixel.
     """
-    _, light, picture = light_and_likeness(
+    light, _, picture = light_and_likeness(
         *setting(unknown=1e8, mask=False), (0.0, 4.0 * LOD)
     )
     sizes = np.sqrt(light.diagonal())
     off = light / np.outer(sizes, sizes) - picture
     print("largest difference", np.abs(off).max(), "rms", np.sqrt(np.mean(off**2)))
     assert np.abs(off).max() < 0.03
+
+
+@pytest.mark.medium(reason="two laws through a live optic")
+def test_speckles_beside_a_star_have_the_signs_of_its_field():
+    """The law near a planet has the likeness of the field, for one given star.
+
+    Errors that nobody knows are weak here, so all of their light is beside that of the
+    star. Fails if the field of the star is turned, or that of another place or
+    wavelength, or if its conjugate is on the wrong side. The picture is the mean over
+    all fields of a star, and is off by five times as much.
+    """
+    path_nm = 60.0 * np.random.default_rng(0).normal(size=(N, N))
+    star = setting(path_nm, unknown=1e-4, mask=False)
+    light, field, picture = light_and_likeness(*star, (0.0, 4.0 * LOD))
+    sizes = np.sqrt(np.outer(light.diagonal(), light.diagonal())) / light.max()
+    off = [np.abs(sizes * x - light / light.max()).max() for x in (field, picture)]
+    print("largest difference over the largest entry", off)
+    assert off[0] < 0.03 and off[1] > 0.1
 
 
 def bright_star():
@@ -126,11 +147,14 @@ TRUTH = np.array([0.05, 0.1, 3e-8, 0.01])
 START = np.array([0.03, 0.03, 1e-8, 0.02])
 
 
-def parts_of(numbers, alike="picture"):
-    """Return speckles of two distances, an even floor and errors of single pixels."""
+def parts_of(numbers, alike=None):
+    """Return speckles of two distances, an even floor and errors of single pixels.
+
+    They go together as the optics have it, or all by one grain.
+    """
     near, far, floor, own = numbers
-    share = Share([0.2, 0.5], [near, far])
-    return Speckles(share, alike), EvenLight(floor, alike), PixelErrors(own, own)
+    speckles = Speckles(Share([0.2, 0.5], [near, far]), alike or "optics")
+    return speckles, EvenLight(floor, alike or "picture"), PixelErrors(own, own)
 
 
 def numbers_of(parts):
@@ -183,9 +207,10 @@ def test_the_error_of_a_planet_holds_behind_a_stop_with_holes():
     """Numbers and errors come back from frames drawn with known numbers.
 
     Each of 40 frames teaches its own numbers and is asked at 24 empty places. The flux
-    there has to scatter as it is quoted. With the likeness averaged over all directions
+    there has to scatter as it is quoted. With the picture averaged over all directions
     the same frames have to fail, by what the covariance of the light says of the
-    weights that this law gives the pixels: it does not know the side lights. The chance
+    weights that this law gives the pixels: it does not know the side lights, nor the
+    signs of the field of the star. The chance
     of each ratio is that of the frames, whose places are not independent.
     """
     sky, observatory = bright_star()
@@ -194,7 +219,7 @@ def test_the_error_of_a_planet_holds_behind_a_stop_with_holes():
         return law(sky, observatory, ONE, image=Leftover(NAMES, parts))
 
     truth = of(parts_of(TRUTH))
-    ring = averaged(np.asarray(truth.leftover[0].grains[0].alike))
+    ring = averaged(np.asarray(truth.leftover[0].grains[1].alike))
     images = jnp.asarray(points(observatory, sky, empty_places()))
     unit = jnp.eye(SIZE**2).reshape(-1, 1, SIZE, SIZE, 1)
     covary = lambda one: truth.pixels.covary_image(one).ravel()  # noqa: E731
@@ -202,7 +227,7 @@ def test_the_error_of_a_planet_holds_behind_a_stop_with_holes():
     real = np.asarray(real + jnp.diag(truth.pixels.noise.variance.ravel()))
     drawn = [truth.sample(key)[0] for key in jax.random.split(jax.random.key(0), 40)]
     ratios = {}
-    for name, alike in (("picture", "picture"), ("averaged", ring)):
+    for name, alike in (("optics", None), ("averaged", ring)):
         start, pulls, foretold, off = of(parts_of(START, alike)), [], [], []
         for frames in drawn:
             told, errors = learn_leftover(start, frames)
@@ -219,9 +244,9 @@ def test_the_error_of_a_planet_holds_behind_a_stop_with_holes():
         chance = each.std(ddof=1) / len(each) ** 0.5 / 2 / ratio
         ratios[name] = ratio, chance, np.mean(foretold) ** 0.5
         print(name, ratios[name], "numbers", np.mean(off, axis=0), np.std(off, axis=0))
-        if name == "picture":
+        if name == "optics":
             assert np.all(np.sqrt(np.mean(np.square(off), axis=0)) < 1.5)
-    ratio, chance, _ = ratios["picture"]
+    ratio, chance, _ = ratios["optics"]
     assert abs(ratio - 1) < 2.5 * chance
     ratio, chance, foretold = ratios["averaged"]
     assert abs(ratio - foretold) < 2.5 * chance

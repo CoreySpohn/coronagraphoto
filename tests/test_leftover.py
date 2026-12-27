@@ -114,7 +114,8 @@ def test_the_size_and_the_table_are_those_by_hand():
         steep = np.hypot(*(_slope(star[None], axis)[0] for axis in (1, 2)))
         even = np.full(star.shape, 1e-9 * light.starlight_e)
         own = np.hypot(0.01 * star, 0.02 * steep)
-        each.append([share * np.sqrt(star * around), even, 0.03 * around, own])
+        beside, alone = share * np.sqrt(star * around), share**2 / 2 * around
+        each.append([beside, alone, even, 0.03 * around, own])
         wanted = np.linalg.norm(each[i], axis=0)
         np.testing.assert_allclose(seen.size[i], wanted, rtol=1e-9)
         planet = np.asarray(light.charge.data[1])
@@ -125,7 +126,7 @@ def test_the_size_and_the_table_are_those_by_hand():
     for part, wanted in zip(seen.parts, size, strict=True):
         ratio = np.asarray(part.size) / wanted
         np.testing.assert_allclose(ratio, ratio[0, 0], rtol=1e-9)
-    assert [part.grain is NEAR for part in seen.parts] == [True, True, False, False]
+    assert [part.grain is NEAR for part in seen.parts] == [True] * 3 + [False] * 2
     star = np.array([0, 0, 1, 1, 0])
     both = seen.loads[:, :2] @ seen.loads[:, :2].T
     np.testing.assert_allclose(both, np.where(star[:, None] == star, 1, 0.6))
@@ -142,7 +143,8 @@ def test_the_size_and_the_table_are_those_by_hand():
     each = np.eye(2)[star][:, :, None] * number[:, None]
     limit = 7 / (LOD_ARCSEC / wider)
     table = (each * [limit, limit, limit**2, limit**2, limit**2]).reshape(5, 10)
-    most = np.sqrt((size[0] ** 2 + size[1] ** 2) * MOST + size[2] ** 2 + size[3] ** 2)
+    square = size**2
+    most = np.sqrt(np.sum(square[:3], axis=0) * MOST + np.sum(square[3:], axis=0))
     wanted = table[:, :, None, None] * (seen.size * most / of_all)[:, None]
     np.testing.assert_allclose(seen.limits, wanted, atol=1e-7 * wanted.max())
     assert seen.free is None
