@@ -611,7 +611,7 @@ class LeftoverLight(eqx.Module):
         same = jnp.where(
             jnp.any(same, axis=1, keepdims=True), same, stars == stars[:, None]
         )
-        whole = jnp.einsum("ef,fyx->eyx", same.astype(float), self.starlight)
+        whole = jnp.einsum("ef,fyx->eyx", 1 * same, self.starlight)
         around = _smooth(whole, self.leftover.smooth_px)
         lit = around > 0
         ratio = jnp.where(lit, self.around / jnp.where(lit, around, 1.0), 0.0)
@@ -631,8 +631,13 @@ class LeftoverLight(eqx.Module):
             # One pattern serves all exposures, so its links are those of their mean.
             sizes = safe_sqrt(jnp.sum(power, axis=1))
             parts = tuple(map(Part, sizes, self.grains))
-        patterns = Patterns(size, parts=parts, max_bytes=one.max_bytes)
-        return self.counted_from_mean(patterns)
+        loads, free, limits = self._tables()
+        patterns = Patterns(size, loads, free, parts, max_bytes=one.max_bytes)
+        if limits is None:
+            return patterns
+        most = patterns.most() * size
+        limits = limits[:, :, None, None] * most[:, None]
+        return replace(patterns, limits=limits)
 
     def recorded(self, seen) -> "LeftoverLight":
         """Return the light where some exposures show nothing.
@@ -641,14 +646,6 @@ class LeftoverLight(eqx.Module):
             seen: Whether a pixel of each exposure is good, ``(E,)``.
         """
         return replace(self, live_time_s=jnp.where(seen, self.live_time_s, 0.0))
-
-    def counted_from_mean(self, patterns: Patterns) -> Patterns:
-        """Return patterns with what follows a number as it stands here."""
-        loads, free, limits = self._tables()
-        if limits is not None:
-            most = patterns.most() * patterns.size
-            limits = limits[:, :, None, None] * most[:, None]
-        return replace(patterns, loads=loads, free=free, limits=limits)
 
     def _tables(self) -> tuple[Array | None, Array | None, Array | None]:
         """Return the exposures by patterns: with a size, without, and limits."""
@@ -964,9 +961,9 @@ def _by_step(images, known, rows, columns) -> Array:
 
     images = jnp.where(known, images, 0.0)
     seen = jnp.sum(jax.vmap(from_point)(images, rows, columns), axis=0)
-    counts = jnp.broadcast_to(known, images.shape).astype(float)
+    counts = 1 * jnp.broadcast_to(known, images.shape)
     reached = jnp.sum(jax.vmap(from_point)(counts, rows, columns), axis=0)
-    return seen / jnp.maximum(reached, 1.0)
+    return seen / jnp.maximum(reached, 1)
 
 
 def _around_zero(table, grid) -> Array:

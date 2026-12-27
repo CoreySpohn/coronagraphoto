@@ -140,10 +140,11 @@ def test_speckles_beside_a_star_have_the_signs_of_its_field():
 def test_a_frame_beyond_the_image_of_a_point_asks_for_the_picture():
     """A sampled pupil repeats its images, so far from a point it shows a copy.
 
-    The optics mark such pixels, and refuse to give a field there. Fails if the refusal
-    does not say what to do, or if the light of a copy is in the picture.
+    This frame shows the star, but not all of the image of a point halfway to a corner.
+    The optics mark the pixels that lack, and refuse to give a field there. Fails if the
+    refusal does not say what to do, or if marked light is in the picture.
     """
-    wide, near = setting(mask=False, size=101), setting(mask=False)
+    wide, near = setting(mask=False, size=41), setting(mask=False)
     with pytest.raises(ValueError, match="take Speckles"):
         law(*wide, ONE, image=Leftover(NAMES, Speckles(0.1)))
     image = Leftover(NAMES, Speckles(0.1, "picture"))
@@ -151,9 +152,10 @@ def test_a_frame_beyond_the_image_of_a_point_asks_for_the_picture():
         np.asarray(law(*each, ONE, image=image).leftover[0].grains[0].alike)
         for each in (wide, near)
     )
-    np.testing.assert_allclose(wide[90:111, 90:111], near[14:35, 14:35], atol=0.01)
-    wide[80:121, 80:121] = 0.0
-    assert np.abs(wide).max() < 0.05
+    off = np.abs(wide[30:51, 30:51] - near[14:35, 14:35]).max()
+    far = np.abs(wide[:, :12]).max()
+    print("near steps, largest difference", off, "| steps beyond the image", far)
+    assert off < 0.01 and far < 0.01
 
 
 def bright_star():

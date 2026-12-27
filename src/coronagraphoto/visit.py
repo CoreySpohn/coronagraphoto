@@ -516,9 +516,10 @@ class FrameLaw(eqx.Module):
     def for_status(self, status) -> "FrameLaw":
         """Return this law as it is for records with these status words.
 
-        An exposure of which no pixel is good says nothing. So its number is left out of
-        the mean from which leftover light follows the pointing, or whatever it follows.
-        :meth:`given` does so by itself. Do it before ``pixels.given``.
+        An exposure of which no pixel is good says nothing. So its light is left out of
+        the light together that leftover light stands beside, and its number out of the
+        mean from which that follows the pointing, or whatever it follows. :meth:`given`
+        does so by itself. Do it before ``pixels.given``.
 
         Args:
             status: Status words of the records, as :meth:`ordered` returns them.
@@ -527,14 +528,13 @@ class FrameLaw(eqx.Module):
         laws = list(self.pixels.groups if several else (self.pixels,))
         lights = list(self.leftover)
         for k, words in enumerate(status if several else (status,)):
-            if lights[k] is None or not lights[k].leftover.follows:
+            if lights[k] is None:
                 continue
             seen = jnp.any(~is_unknown(laws[k].status | words), axis=(1, 2))
             if is_concrete(seen) and np.all(seen):
                 continue
             lights[k] = lights[k].recorded(seen)
-            image = lights[k].counted_from_mean(laws[k].image)
-            laws[k] = replace(laws[k], image=image)
+            laws[k] = replace(laws[k], image=lights[k].patterns())
         pixels = GroupedLaw(laws, self.pixels.belief) if several else laws[0]
         return replace(self, pixels=pixels, leftover=tuple(lights))
 
