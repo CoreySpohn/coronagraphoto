@@ -5,6 +5,7 @@ where the question is what a user gets.
 """
 
 from dataclasses import replace
+from functools import partial
 
 import equinox as eqx
 import jax
@@ -72,11 +73,13 @@ def image_of(leftover, exposures, observatory=None):
 def test_the_size_and_the_table_are_those_by_hand():
     """Fails if a size, a correlation or a followed number goes to the wrong place.
 
-    The variances of the parts add up, and a pattern takes their mean over the exposures
-    for how near pixels go together. Two stars share a pattern to 0.6. What follows the
-    pointing is at most 7 times the leftover for one lambda/D of the wider mirror, and
-    what follows a warmth is half as large as the leftover itself for each degree. The
-    detector sits beside the axis, so the star and the planet lie elsewhere on it, and
+    One pattern stands beside the light of all exposures of a star together, and is in
+    each as bright as the smoothed light there. The variances of the parts add up, and a
+    pattern takes their mean over the exposures for how near pixels go together. Two
+    stars share a pattern to 0.6. What follows the pointing is at most 7 times the
+    leftover for one lambda/D of the wider mirror, and what follows a warmth is half as
+    large as the leftover itself for each degree. The detector sits beside the axis, so
+    the star and the planet lie elsewhere on it, and
     the pixels near the planet hold its brightest one. The mirror is wider than its
     drawing, and all distances are angles on the sky.
     """
@@ -102,15 +105,20 @@ def test_the_size_and_the_table_are_those_by_hand():
 
     x, y = observatory.detectors["array"].grid.coordinates()
     x, y = (x - shift[0]) / wider, (y - shift[1]) / wider
+    lights = [collect(prepare(SKY, observatory, one)) for one in exposures]
+    smooth = partial(gaussian_filter, sigma=2, mode="nearest")
     each = []
-    for i, exposure in enumerate(exposures):
-        ready = prepare(SKY, observatory, exposure)
-        light = collect(ready)
-        star = np.asarray(light.charge.data[0])
+    for i, (exposure, light) in enumerate(zip(exposures, lights, strict=True)):
+        whole = sum(
+            np.asarray(one.charge.data[0])
+            for one, other in zip(lights, exposures, strict=True)
+            if other.target == exposure.target
+        )
+        star = whole * smooth(np.asarray(light.charge.data[0])) / smooth(whole)
         right, up = PLACES_MAS[i]
         far = np.hypot(x - 1e-3 * right, y - 1e-3 * up)
         share = np.exp(np.interp(far, [0.05, 0.3], np.log([0.1, 0.02])))
-        around = gaussian_filter(star, 2, mode="nearest")
+        around = smooth(star)
         steep = np.hypot(*(_slope(star[None], axis)[0] for axis in (1, 2)))
         even = np.full(star.shape, 1e-9 * light.starlight_e)
         own = np.hypot(0.01 * star, 0.02 * steep)

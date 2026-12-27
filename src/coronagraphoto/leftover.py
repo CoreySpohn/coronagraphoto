@@ -400,8 +400,9 @@ def _as_follows(follows) -> tuple[Follows, ...]:
 class Leftover(eqx.Module):
     """Starlight that the optics do not predict, one unknown per pixel.
 
-    It has one pattern on the detector for each star, in all the exposures named here,
-    and follows the starlight of each. They may turn the telescope or point at a
+    It has one pattern on the detector for each star, in all the exposures named here.
+    Its sizes are those beside their light together, and in each exposure it is as
+    bright as the smoothed light there. They may turn the telescope or point at a
     reference star. They have to use one instrument, and are scored in one call, which
     integrates the light out. After a change that makes new speckles, name the exposures
     in another leftover. No exposure is in two.
@@ -436,8 +437,9 @@ class Leftover(eqx.Module):
     takes one for the whole frame. Behind a vortex of charge 6 and a stop with three
     holes the real error of a planet was 1.14 times the quoted one at 2.5 lambda/D, 1.09
     at 4 and 1.05 at 5, with the picture and errors alone. With a round stop it was
-    1.12, 1.03 and 1.02, and without a mask 1.00 behind either. Beside two fields of a
-    star it was 0.93 to 1.11 with the field, and 1.09 to 1.68 with the picture.
+    1.12, 1.03 and 1.02, and without a mask 1.00 behind either. Beside the fields of 100
+    stars, at 4 lambda/D, it was 0.93 to 1.06 with the field and 0.84 to 1.85 with the
+    picture. Beside two of them at 2.5 it was 1.01 and 1.11 with the field.
     :func:`~coronagraphoto.near.law_near` follows the field at the place itself.
 
     **What the links between pixels cost** is in ``priorities.Patterns``: two matrices
@@ -588,23 +590,39 @@ class LeftoverLight(eqx.Module):
     @property
     def around(self) -> Array:
         """The smoothed light of the star around each pixel, ``(E, ny, nx)``."""
-        smooth_px = self.leftover.smooth_px
-        reach = math.ceil(_REACH * smooth_px)
-        steps = np.arange(-reach, reach + 1) / (smooth_px or 1.0)
-        taps = np.exp(-0.5 * steps**2) / np.sum(np.exp(-0.5 * steps**2))
-        smooth = lambda image: correlate_separable(image, taps, taps, mode="edge")  # noqa: E731
-        return jax.vmap(smooth)(self.starlight)
+        return _smooth(self.starlight, self.leftover.smooth_px)
 
     @property
     def slope_squared(self) -> Array:
         """How steep the light of the star is, in electrons per pixel, squared."""
         return sum(_slope(self.starlight, axis) ** 2 for axis in (1, 2))
 
+    def of_one_pattern(self) -> "LeftoverLight":
+        """Return the light with the same image of a star in all of its exposures.
+
+        They share one pattern, which has one image of the star to stand beside: that
+        of their light together. In each exposure it is as bright as the smoothed light
+        of that exposure. A pixel in which two exposures differ more than their
+        neighborhoods says nothing on how the pattern differs there.
+        """
+        stars = jnp.array(self.stars)
+        same = (stars[:, None] == stars) & (self.live_time_s > 0)
+        # An exposure that shows nothing is as bright as it would be.
+        same = jnp.where(
+            jnp.any(same, axis=1, keepdims=True), same, stars == stars[:, None]
+        )
+        whole = jnp.einsum("ef,fyx->eyx", same.astype(float), self.starlight)
+        around = _smooth(whole, self.leftover.smooth_px)
+        lit = around > 0
+        ratio = jnp.where(lit, self.around / jnp.where(lit, around, 1.0), 0.0)
+        return replace(self, starlight=whole * ratio)
+
     def patterns(self) -> Patterns:
         """Return the unknown patterns of these exposures."""
         one, frame = self.leftover, self.starlight.shape
         sees = jnp.array(self.stars)[:, None, None] >= 0
-        sizes = [size for part in one.parts for size in part.sizes(self)]
+        light = self.of_one_pattern()
+        sizes = [size for part in one.parts for size in part.sizes(light)]
         each = jnp.stack([jnp.broadcast_to(size, frame) for size in sizes])
         power = jnp.where(sees, each, 0.0) ** 2
         size = safe_sqrt(jnp.sum(power, axis=0)) * self.adds
@@ -701,6 +719,16 @@ class LeftoverLight(eqx.Module):
         size = jnp.maximum(jnp.abs(number), jnp.abs(mean))
         rounded = roundoff(size, n_ops=2 * len(stars))
         return jnp.where(jnp.abs(number - mean) > rounded, number - mean, 0.0)
+
+
+def _smooth(images: Array, smooth_px: float) -> Array:
+    """Return images smoothed by a normal curve of some pixels."""
+    reach = math.ceil(_REACH * smooth_px)
+    steps = np.arange(-reach, reach + 1) / (smooth_px or 1.0)
+    taps = np.exp(-0.5 * steps**2) / np.sum(np.exp(-0.5 * steps**2))
+    return jax.vmap(lambda image: correlate_separable(image, taps, taps, mode="edge"))(
+        images
+    )
 
 
 def _slope(images: Array, axis: int) -> Array:
