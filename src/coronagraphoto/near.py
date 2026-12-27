@@ -645,6 +645,12 @@ def law_near(
     predicts leave long tails, so a width is right and the chance of a large error is
     not. The planet's own image moves a little with the drift too. That is left out.
 
+    **The covariance holds the light that goes with the square of the errors.** It is
+    needed: a coronagraph takes away most of the star's own wave, and then the light of
+    the error alone is not small beside the part that is linear in it. For 3 nm of
+    errors that nobody knows behind a round mask, the linear part alone quoted errors of
+    a planet that were 2.5 times too small, and far more so for smooth ripples.
+
     A second planet or dust in these pixels has to be in the sky, or the planet gets its
     light.
 
