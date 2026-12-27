@@ -852,7 +852,7 @@ def _grains_of(leftover, ready, star_arcsec) -> tuple[AbstractGrain | None, ...]
         asked.add("field" if _carries_errors(instrument.optics) else "picture")
     if asked & {"field", "drawn out"}:
         _admit_table(grid.shape, leftover.max_bytes)
-    table, lost, light = _picture(ready, star_arcsec)
+    table, lost, far, light = _picture(ready, star_arcsec)
     table = refuse_if(
         lost > 0,
         table,
@@ -866,8 +866,17 @@ def _grains_of(leftover, ready, star_arcsec) -> tuple[AbstractGrain | None, ...]
         star_px = grid.unit_to_pixel(*star_arcsec)
         made["drawn out"] = TabulatedGrain(_drawn_out(table, nodes_nm, light, star_px))
     if "field" in asked:
-        table = _beside_star(ready, nodes_nm, light, star_arcsec)
-        made["field"] = TabulatedGrain(table)
+        light = refuse_if(
+            far,
+            light,
+            "the frame reaches farther from a point halfway to its corners than these "
+            "optics show an image, so they give no field for the speckles. Cut a "
+            "window out of the frames, sample the pupil finer, or take "
+            'Speckles(..., alike="picture")',
+        )
+        made["field"] = TabulatedGrain(
+            _beside_star(ready, nodes_nm, light, star_arcsec)
+        )
     made["optics"] = made.get("field", made["picture"])
     return tuple(made[x] if isinstance(x, str) else x for x in alikes)
 
@@ -913,11 +922,11 @@ def _halfway(grid, star_arcsec) -> tuple[Array, Array, Array]:
     return jnp.stack(grid.pixel_to_unit(columns, rows), axis=-1), rows, columns
 
 
-def _by_step(images, rows, columns) -> Array:
+def _by_step(images, known, rows, columns) -> Array:
     """Return the mean of images by the step from a pixel, ``(2 ny - 1, 2 nx - 1)``.
 
     The frame cuts off other wings of each. So the image at a step from its point is the
-    mean of those that reach as far.
+    mean of those that reach as far, and where the optics know it.
     """
     _, ny, nx = images.shape
 
@@ -925,9 +934,10 @@ def _by_step(images, rows, columns) -> Array:
         wide = jnp.pad(image, ((ny - 1, ny - 1), (nx - 1, nx - 1)))
         return jax.lax.dynamic_slice(wide, (row, column), (2 * ny - 1, 2 * nx - 1))
 
+    images = jnp.where(known, images, 0.0)
     seen = jnp.sum(jax.vmap(from_point)(images, rows, columns), axis=0)
-    one = jnp.ones((ny, nx))
-    reached = jnp.sum(jax.vmap(from_point, (None, 0, 0))(one, rows, columns), axis=0)
+    counts = jnp.broadcast_to(known, images.shape).astype(float)
+    reached = jnp.sum(jax.vmap(from_point)(counts, rows, columns), axis=0)
     return seen / jnp.maximum(reached, 1.0)
 
 
@@ -938,12 +948,13 @@ def _around_zero(table, grid) -> Array:
 
 
 @eqx.filter_jit
-def _picture(ready, star_arcsec) -> tuple[Array, Array, Array]:
+def _picture(ready, star_arcsec) -> tuple[Array, Array, Array, Array]:
     """Return how the light of two pixels goes together in the picture of a point.
 
     Returns:
         The correlation by the step between two pixels ``(2 ny - 1, 2 nx - 1)``, the
-        light that the optics could not place, and that of the star at each node.
+        light that the optics could not place, whether the frame reaches farther than
+        an image, and the light of the star at each node.
     """
     instrument, detector, scene = ready.instrument, ready.detector, ready.scene
     window = ready.start_s, ready.stop_s, ready.telescope.observer
@@ -964,10 +975,11 @@ def _picture(ready, star_arcsec) -> tuple[Array, Array, Array]:
             return _draw(draw, node[0][None], node[1][None], 0.0)
 
         image, lost = _sum(at_node, nodes)
-        return detector.gather(image).data, lost
+        image = detector.gather(image)
+        return image.data, ~is_unknown(image.status), lost
 
-    seen, lost = jax.lax.map(picture, places)
-    table = _around_zero(_by_step(seen, rows, columns), (2 * ny, 2 * nx))
+    seen, known, lost = jax.lax.map(picture, places)
+    table = _around_zero(_by_step(seen, known, rows, columns), (2 * ny, 2 * nx))
     # A field without the phases that the optics add has the same light at two opposite
     # steps, and so has a correlation. Those phases are in the transform of a picture.
     power = jnp.abs(jnp.fft.rfft2(table))
@@ -976,7 +988,7 @@ def _picture(ready, star_arcsec) -> tuple[Array, Array, Array]:
     box = np.sinc(np.fft.fftfreq(2 * ny))[:, None] * np.sinc(np.fft.rfftfreq(2 * nx))
     table = jnp.fft.irfft2(power * box, (2 * ny, 2 * nx))
     steps = np.ix_(*(np.arange(1 - n, n) % (2 * n) for n in (ny, nx)))
-    return table[steps] / table[0, 0], jnp.sum(lost), light
+    return table[steps] / table[0, 0], jnp.sum(lost), ~jnp.all(known), light
 
 
 @eqx.filter_jit
@@ -1056,7 +1068,7 @@ def _beside_star(ready, nodes_nm: tuple[float, ...], light, star_arcsec) -> Arra
         return seen * jnp.exp(-1j * jnp.angle(seen[row, column]))
 
     seen = jax.lax.map(from_point, (places, rows, columns))
-    table = _around_zero(_by_step(seen, rows, columns), wide)
+    table = _around_zero(_by_step(seen, True, rows, columns), wide)
     power = jnp.abs(jnp.fft.fft2(table)) ** 2
     power = jnp.where(power < _FAINT * jnp.max(power), 0.0, power)
     return _sum_waves(

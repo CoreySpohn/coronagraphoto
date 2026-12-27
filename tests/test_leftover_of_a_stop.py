@@ -48,13 +48,14 @@ def drop_programs():
     jax.clear_caches()
 
 
-def setting(path_nm=0.0, unknown=None, mask=True):
+def setting(path_nm=0.0, unknown=None, mask=True, size=None):
     """Return a sky without a planet, and a telescope whose stop has three holes.
 
     Args:
         path_nm: Error of the path at each point of the pupil, which the model knows.
         unknown: Power of errors that nobody knows, over a contrast of 3e-5, or None.
         mask: Whether a vortex stands in front of the stop.
+        size: Pixels of the frame along each axis, or None for those of all tests.
     """
     pupil = PixelGrid.pupil(N)
     x, y = (np.asarray(axis) for axis in pupil.coordinates())
@@ -71,7 +72,7 @@ def setting(path_nm=0.0, unknown=None, mask=True):
     if unknown is not None:
         white = WavefrontError(80.0 * unknown, 2.9e-4 * unknown, jnp.inf)
         unknown = {"stays": white}
-    sky, observatory = hole(unknown=unknown, star=2e6, planet=0.0, n=SIZE)
+    sky, observatory = hole(unknown=unknown, star=2e6, planet=0.0, n=size or SIZE)
     camera = replace(observatory.instruments["band"], optics=optics)
     still = replace(observatory.telescope, drift=None)
     return sky, replace(observatory, instruments={"band": camera}, telescope=still)
@@ -133,6 +134,26 @@ def test_speckles_beside_a_star_have_the_signs_of_its_field():
     off = [np.abs(sizes * x - light / light.max()).max() for x in (field, picture)]
     print("largest difference over the largest entry", off)
     assert off[0] < 0.03 and off[1] > 0.1
+
+
+@pytest.mark.medium(reason="three laws through a live optic")
+def test_a_frame_beyond_the_image_of_a_point_asks_for_the_picture():
+    """A sampled pupil repeats its images, so far from a point it shows a copy.
+
+    The optics mark such pixels, and refuse to give a field there. Fails if the refusal
+    does not say what to do, or if the light of a copy is in the picture.
+    """
+    wide, near = setting(mask=False, size=101), setting(mask=False)
+    with pytest.raises(ValueError, match="take Speckles"):
+        law(*wide, ONE, image=Leftover(NAMES, Speckles(0.1)))
+    image = Leftover(NAMES, Speckles(0.1, "picture"))
+    wide, near = (
+        np.asarray(law(*each, ONE, image=image).leftover[0].grains[0].alike)
+        for each in (wide, near)
+    )
+    np.testing.assert_allclose(wide[90:111, 90:111], near[14:35, 14:35], atol=0.01)
+    wide[80:121, 80:121] = 0.0
+    assert np.abs(wide).max() < 0.05
 
 
 def bright_star():
