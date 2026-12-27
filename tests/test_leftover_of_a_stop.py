@@ -1,8 +1,8 @@
 """Leftover light behind a stop with three holes, whose point source has side lights.
 
 A speckle passes the same stop as a planet, so it has the same side lights at the same
-angles, with the signs of the star's own field. These tests ask whether the errors that
-a law quotes for a planet hold there.
+angles. These tests ask whether the errors that a law quotes for a planet hold there, on
+frames that are drawn from the law.
 """
 
 from dataclasses import replace
@@ -19,6 +19,7 @@ from physicaloptix.core import Field, PlaneKind
 from physicaloptix.path import OpticalPath
 from priorities import Grain
 
+from coronagraphoto import learn_leftover
 from coronagraphoto.exposure import prepare
 from coronagraphoto.leftover import (
     EvenLight,
@@ -26,7 +27,6 @@ from coronagraphoto.leftover import (
     PixelErrors,
     Share,
     Speckles,
-    learn_leftover,
 )
 from coronagraphoto.near import law_near
 from coronagraphoto.observation import place_responses
@@ -78,18 +78,6 @@ def setting(path_nm=0.0, unknown=None, mask=True, size=None):
     return sky, replace(observatory, instruments={"band": camera}, telescope=still)
 
 
-def light_and_likeness(sky, observatory, place_arcsec):
-    """Return starlight near a place, and what its field and the picture say there."""
-    near = law_near(sky, observatory, ONE, place_arcsec, reach_lod=1.6)
-    joint = law(sky, observatory, ONE, image=Leftover(NAMES, Speckles(0.1)))
-    field, table = (np.asarray(grain.alike) for grain in joint.leftover[0].grains)
-    rows, columns = (np.asarray(part) for part in near.pixels[0])
-    steps = rows[:, None] - rows, columns[:, None] - columns
-    table = table[tuple(SIZE - 1 + s for s in steps)]
-    at = rows * SIZE + columns
-    return np.asarray(near.starlight()), field[np.ix_(at, at)], table
-
-
 def points(observatory, sky, places):
     """Return the record of a point of one electron at some places, as columns."""
     ready = prepare(sky, observatory, ONE[0])
@@ -101,17 +89,22 @@ def points(observatory, sky, places):
 
 @pytest.mark.medium(reason="two laws through a live optic")
 def test_speckles_of_a_white_error_go_together_as_the_picture_says():
-    """The law of the few pixels around a planet has the likeness of the picture.
+    """The law of the few pixels around a planet has the correlation of the picture.
 
     That law follows the field from each point of the pupil. The light of errors that
-    are white on the pupil, and much brighter than the star around them, has the picture
-    for its likeness, pixel by pixel. Averaged over all directions the picture is off by
+    are white on the pupil, and much brighter than the star around them, goes together
+    as the picture, pixel by pixel. Averaged over all directions the picture is off by
     0.23. Fails if the picture is turned, if the frame cuts off its side lights, or if
     it lacks the second sum over a pixel.
     """
-    light, _, picture = light_and_likeness(
-        *setting(unknown=1e8, mask=False), (0.0, 4.0 * LOD)
-    )
+    sky, observatory = setting(unknown=1e8, mask=False)
+    near = law_near(sky, observatory, ONE, (0.0, 4.0 * LOD), reach_lod=1.6)
+    joint = law(sky, observatory, ONE, image=Leftover(NAMES, Speckles(0.1)))
+    rows, columns = (np.asarray(part) for part in near.pixels[0])
+    steps = rows[:, None] - rows, columns[:, None] - columns
+    table = np.asarray(joint.leftover[0].grains[0].correlation)
+    picture = table[tuple(SIZE - 1 + s for s in steps)]
+    light = np.asarray(near.starlight())
     sizes = np.sqrt(light.diagonal())
     off = light / np.outer(sizes, sizes) - picture
     print("largest difference", np.abs(off).max(), "rms", np.sqrt(np.mean(off**2)))
@@ -119,38 +112,16 @@ def test_speckles_of_a_white_error_go_together_as_the_picture_says():
 
 
 @pytest.mark.medium(reason="two laws through a live optic")
-def test_speckles_beside_a_star_have_the_signs_of_its_field():
-    """The law near a planet has the likeness of the field, for one given star.
-
-    Errors that nobody knows are weak here, so all of their light is beside that of the
-    star. Fails if the field of the star is turned, or that of another place or
-    wavelength, or if its conjugate is on the wrong side. The picture is the mean over
-    all fields of a star, and is off by five times as much.
-    """
-    path_nm = 60.0 * np.random.default_rng(0).normal(size=(N, N))
-    star = setting(path_nm, unknown=1e-4, mask=False)
-    light, field, picture = light_and_likeness(*star, (0.0, 4.0 * LOD))
-    sizes = np.sqrt(np.outer(light.diagonal(), light.diagonal())) / light.max()
-    off = [np.abs(sizes * x - light / light.max()).max() for x in (field, picture)]
-    print("largest difference over the largest entry", off)
-    assert off[0] < 0.03 and off[1] > 0.1
-
-
-@pytest.mark.medium(reason="three laws through a live optic")
-def test_a_frame_beyond_the_image_of_a_point_asks_for_the_picture():
+def test_the_picture_of_a_point_ends_where_the_optics_know_no_more():
     """A sampled pupil repeats its images, so far from a point it shows a copy.
 
-    This frame shows the star, but not all of the image of a point halfway to a corner.
-    The optics mark the pixels that lack, and refuse to give a field there. Fails if the
-    refusal does not say what to do, or if marked light is in the picture.
+    This frame does not show all of the image of a point halfway to a corner. The optics
+    mark the pixels that lack. Fails if marked light is in the picture.
     """
-    wide, near = setting(mask=False, size=41), setting(mask=False)
-    with pytest.raises(ValueError, match="take Speckles"):
-        law(*wide, ONE, image=Leftover(NAMES, Speckles(0.1)))
-    image = Leftover(NAMES, Speckles(0.1, "picture"))
+    image = Leftover(NAMES, Speckles(0.1))
     wide, near = (
-        np.asarray(law(*each, ONE, image=image).leftover[0].grains[0].alike)
-        for each in (wide, near)
+        np.asarray(law(*each, ONE, image=image).leftover[0].grains[0].correlation)
+        for each in (setting(mask=False, size=41), setting(mask=False))
     )
     off = np.abs(wide[30:51, 30:51] - near[14:35, 14:35]).max()
     far = np.abs(wide[:, :12]).max()
@@ -170,20 +141,20 @@ TRUTH = np.array([0.05, 0.1, 3e-8, 0.01])
 START = np.array([0.03, 0.03, 1e-8, 0.02])
 
 
-def parts_of(numbers, alike=None):
+def parts_of(numbers, grain="picture"):
     """Return speckles of two distances, an even floor and errors of single pixels.
 
     They go together as the optics have it, or all by one grain.
     """
     near, far, floor, own = numbers
-    speckles = Speckles(Share([0.2, 0.5], [near, far]), alike or "optics")
-    return speckles, EvenLight(floor, alike or "picture"), PixelErrors(own, own)
+    speckles = Speckles(Share([0.2, 0.5], [near, far]), grain)
+    return speckles, EvenLight(floor, grain), PixelErrors(own, own)
 
 
 def numbers_of(parts):
     """Undo :func:`parts_of`."""
     speckles, even, own = parts
-    return np.array([*speckles.share.values, even.floor, own.gain])
+    return np.array([*speckles.relative_rms.values, even.floor, own.gain])
 
 
 def averaged(table):
@@ -198,7 +169,7 @@ def averaged(table):
         for x in (table, np.ones_like(table))
     ]
     mean = sums[0] / np.maximum(sums[1], 1e-9)
-    return Grain(np.interp(ring, np.arange(len(mean)), mean))
+    return Grain(correlation=np.interp(ring, np.arange(len(mean)), mean))
 
 
 def empty_places():
@@ -232,9 +203,9 @@ def test_the_error_of_a_planet_holds_behind_a_stop_with_holes():
     Each of 40 frames teaches its own numbers and is asked at 24 empty places. The flux
     there has to scatter as it is quoted. With the picture averaged over all directions
     the same frames have to fail, by what the covariance of the light says of the
-    weights that this law gives the pixels: it does not know the side lights, nor the
-    signs of the field of the star. The chance
-    of each ratio is that of the frames, whose places are not independent.
+    weights that this law gives the pixels: it does not know the side lights. The chance
+    of each ratio is that of the frames, whose places are not independent. The numbers
+    have to scatter by their errors, and neither by more nor by less.
     """
     sky, observatory = bright_star()
 
@@ -242,7 +213,7 @@ def test_the_error_of_a_planet_holds_behind_a_stop_with_holes():
         return law(sky, observatory, ONE, image=Leftover(NAMES, parts))
 
     truth = of(parts_of(TRUTH))
-    ring = averaged(np.asarray(truth.leftover[0].grains[1].alike))
+    ring = averaged(np.asarray(truth.leftover[0].grains[0].correlation))
     images = jnp.asarray(points(observatory, sky, empty_places()))
     unit = jnp.eye(SIZE**2).reshape(-1, 1, SIZE, SIZE, 1)
     covary = lambda one: truth.pixels.covary_image(one).ravel()  # noqa: E731
@@ -250,8 +221,8 @@ def test_the_error_of_a_planet_holds_behind_a_stop_with_holes():
     real = np.asarray(real + jnp.diag(truth.pixels.noise.variance.ravel()))
     drawn = [truth.sample(key)[0] for key in jax.random.split(jax.random.key(0), 40)]
     ratios = {}
-    for name, alike in (("optics", None), ("averaged", ring)):
-        start, pulls, foretold, off = of(parts_of(START, alike)), [], [], []
+    for name, grain in (("picture", "picture"), ("averaged", ring)):
+        start, pulls, foretold, off = of(parts_of(START, grain)), [], [], []
         for frames in drawn:
             told, errors = learn_leftover(start, frames)
             joint = with_numbers(start, told)
@@ -267,22 +238,27 @@ def test_the_error_of_a_planet_holds_behind_a_stop_with_holes():
         chance = each.std(ddof=1) / len(each) ** 0.5 / 2 / ratio
         ratios[name] = ratio, chance, np.mean(foretold) ** 0.5
         print(name, ratios[name], "numbers", np.mean(off, axis=0), np.std(off, axis=0))
-        if name == "optics":
-            assert np.all(np.sqrt(np.mean(np.square(off), axis=0)) < 1.5)
-    ratio, chance, _ = ratios["optics"]
+        if name == "picture":
+            size = np.sqrt(np.mean(np.square(off), axis=0))
+            assert np.all((0.6 < size) & (size < 1.4)), size
+    ratio, chance, _ = ratios["picture"]
     assert abs(ratio - 1) < 2.5 * chance
     ratio, chance, foretold = ratios["averaged"]
     assert abs(ratio - foretold) < 2.5 * chance
     assert abs(ratio - 1) > 2.5 * chance
 
 
-@pytest.mark.slow(reason="learning from ten frames, with and without a planet")
-def test_a_bright_planet_that_is_left_out_moves_no_error():
-    """A planet of 30 errors, whose place is left out, leaves the others as they were.
+@pytest.mark.slow(reason="learning from ten frames, for each of five questions")
+def test_a_planet_makes_errors_larger_unless_its_place_is_left_out():
+    """A planet of 30 errors moves no error where its place is left out, and all else.
 
-    Fails if its light is in the numbers: they would call it a speckle, and all errors
-    would grow. With only the pixels near it left out they grow by a half, since this
-    stop gives the planet side lights elsewhere.
+    Without a name its light is taken for a speckle, and all errors are more than half
+    as large again. With a place that is off by half a lambda/D they are too large by
+    less than that, and 10 errors at that place cost less than a tenth. Fails if
+    learning does not hear the planet at all, or if its light is in the numbers though
+    its place is named: with only the pixels near it left out the errors grow by a half,
+    since this stop gives it side lights elsewhere. Each frame is compared with itself
+    without the planet, and with the same place left out.
     """
     sky, observatory = bright_star()
     start, truth = (
@@ -292,17 +268,35 @@ def test_a_bright_planet_that_is_left_out_moves_no_error():
     places, at = empty_places(), 3
     images = jnp.asarray(points(observatory, sky, places))
     # At roll zero the first axis of the detector points west.
-    hidden = [(-places[at, 0], places[at, 1], 1.5 * LOD)]
-    changes = []
+    east, north = -places[at, 0], places[at, 1]
+    exact = [(east, north, 1.5 * LOD)]
+    near = [(east + 0.3 * LOD, north + 0.4 * LOD, 1.5 * LOD)]
+    asked = {
+        "exact": (30.0, exact),
+        "no name": (30.0, ()),
+        "off": (30.0, near),
+        "off, faint": (10.0, near),
+    }
+    changes = {name: [] for name in asked}
     for key in jax.random.split(jax.random.key(1), 10):
         (frame,), _ = truth.sample(key)
         _, error, _ = ask(truth, frame.data[None], images)
-        planet = 30.0 * error[at] * images[..., at]
-        errors = []
-        for data, without in ((frame.data, ()), (frame.data + planet, hidden)):
+
+        def errors(size, without, frame=frame, error=error):
+            data = frame.data + size * error[at] * images[..., at]
             told, _ = learn_leftover(start, [replace(frame, data=data)], without)
-            errors.append(ask(with_numbers(start, told), data[None], images)[1])
-        changes.append(np.delete(np.asarray(errors[1] / errors[0]) - 1, at))
-    size = np.abs(changes)
-    print("change of the errors: median", np.median(size), "largest", size.max())
-    assert np.median(size) < 0.03 and size.max() < 0.1
+            return np.asarray(ask(with_numbers(start, told), data[None], images)[1])
+
+        for name, (size, without) in asked.items():
+            change = errors(size, without) / errors(0.0, without) - 1
+            changes[name].append(change)
+    others = np.arange(len(places)) != at
+    found = {}
+    for name, each in changes.items():
+        each = np.array(each)
+        found[name] = each[:, at].mean(), each[:, others].mean(), np.abs(each).max()
+        print(name, "its own error, those of others, the largest", found[name])
+    assert found["exact"][2] < 0.02
+    assert min(found["no name"][:2]) > 0.5
+    assert 0.02 < found["off"][1] < 0.4
+    assert found["off, faint"][1] < 0.1

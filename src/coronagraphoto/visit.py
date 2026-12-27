@@ -84,6 +84,7 @@ from priorities import (
 )
 from skyscapes.scene import Scene
 
+from coronagraphoto._leftover_light import LeftoverLight, light_of, limit_moments
 from coronagraphoto.exposure import (
     Exposure,
     Frame,
@@ -97,7 +98,7 @@ from coronagraphoto.exposure import (
     prepare,
     prepare_all,
 )
-from coronagraphoto.leftover import Leftover, LeftoverLight, light_of, limit_moments
+from coronagraphoto.leftover import Leftover
 from coronagraphoto.observation import COMPONENTS, collect, detector_places, read
 from coronagraphoto.observatory import Observatory
 

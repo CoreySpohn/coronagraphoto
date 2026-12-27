@@ -15,8 +15,9 @@ from optixstuff.light import Image, Wavefront
 from priorities import Gaussian
 from skyscapes.scene import Scene
 
+from coronagraphoto._leftover_light import light_of
 from coronagraphoto.exposure import Exposure, Frame, _detectors_of, prepare_all
-from coronagraphoto.leftover import Leftover, light_of
+from coronagraphoto.leftover import Leftover
 from coronagraphoto.observation import COMPONENTS, _both, collect, read
 from coronagraphoto.observatory import Observatory
 from coronagraphoto.visit import (
