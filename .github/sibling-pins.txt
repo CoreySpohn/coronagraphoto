@@ -2,12 +2,12 @@
 # Each pins the sibling's release head; delete a pin once PyPI carries that version.
 hwoutils @ git+https://github.com/CoreySpohn/hwoutils@09d46c73dad986bfdd2b62cfbb0f954fb944412b
 orbix @ git+https://github.com/CoreySpohn/orbix@84d1c3872b31e7bf1d89c5a9c3e6f01411815597
-optixstuff @ git+https://github.com/CoreySpohn/optixstuff@33d83a3a3da8f18b43e3f218bd5c8aadf76019ff
-yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@b8dcb0816df6361c95a2da171b3e2822e708701a
-skyscapes @ git+https://github.com/CoreySpohn/skyscapes@5dd3e109df3e152c662bd41673ca95a4dd80b9e4
-jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@87cdbbd3577d9804a2391140a018425b16bd3607
-physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@332bbac0420141493c777165312b9b685d60073f
-coronachrome @ git+https://github.com/CoreySpohn/coronachrome@b728c1915f9a6236df91299b3760411d8ce0d3ed
-chargedup @ git+https://github.com/CoreySpohn/chargedup@98f2057aea15ecb54b03fb3a787e6f46aae9b7aa
-sinchole @ git+https://github.com/CoreySpohn/sinchole@abeee632aaed6b67b9dfa63a380dc1a7d3762f48
+optixstuff @ git+https://github.com/CoreySpohn/optixstuff@474146aa8bd8838839f90718469c95e46e542218
+yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@1ee595a1268ba1133557619368797917ceb30e5f
+skyscapes @ git+https://github.com/CoreySpohn/skyscapes@b0f017fb3122b79b9658f43e57b1e7536df54b83
+jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@9f23af0d8c411ffbe280b888b44504223c4b1295
+physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@f587a55406fec3a9d8406eae1f91406b45603609
+coronachrome @ git+https://github.com/CoreySpohn/coronachrome@cfc5fdea5ca55b886d5b76efaddd549c49018baf
+chargedup @ git+https://github.com/CoreySpohn/chargedup@719a799d64cd2d0080bc5c851a235475738b5e6c
+sinchole @ git+https://github.com/CoreySpohn/sinchole@a293b1f8f776a656d17a4255b3885e79fc848792
 priorities @ git+https://github.com/CoreySpohn/priorities@5806fe9c2b52f062110d8cac382772cb01e394bb
