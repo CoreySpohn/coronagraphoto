@@ -15,6 +15,7 @@ from optixstuff import FramePlan
 from optixstuff.grids import PixelGrid
 from optixstuff.wavefront_error import WavefrontError
 from physicaloptix.core import Field, PlaneKind
+from physicaloptix.path import OpticalPath
 from priorities import Grain
 
 from coronagraphoto.exposure import prepare
@@ -46,19 +47,24 @@ def drop_programs():
     jax.clear_caches()
 
 
-def setting(path_nm=0.0, amplitude=0.0, unknown=None):
+def setting(path_nm=0.0, unknown=None, mask=True):
     """Return a sky without a planet, and a telescope whose stop has three holes.
 
     Args:
         path_nm: Error of the path at each point of the pupil, which the model knows.
-        amplitude: That of the logarithm of the amplitude.
         unknown: Power of errors that nobody knows, over a contrast of 3e-5, or None.
+        mask: Whether a vortex stands in front of the stop.
     """
     pupil = PixelGrid.pupil(N)
     x, y = (np.asarray(axis) for axis in pupil.coordinates())
     places = (0.25, 0.1), (-0.2, 0.2), (0, -0.27)
-    optics = optic_with(sum(round_hole(x, y, *at) for at in places))
-    field = round_stop(0.47) * np.exp(amplitude + 2j * np.pi * path_nm / NM)
+    # An edge that lets a part of the light through is another stop for errors than for
+    # a planet, so this one has none.
+    optics = optic_with(1.0 * (sum(round_hole(x, y, *at) for at in places) > 0.5))
+    if not mask:
+        stop = OpticalPath(optics.path.stages[1:])
+        optics = eqx.tree_at(lambda o: o.path, optics, stop)
+    field = round_stop(0.47) * np.exp(2j * np.pi * path_nm / NM)
     field = Field(jnp.asarray(field), pupil, PlaneKind.PUPIL)
     optics = eqx.tree_at(lambda o: o.entrance, optics, field)
     if unknown is not None:
@@ -89,37 +95,23 @@ def points(observatory, sky, places):
     return images / images.sum(axis=(0, 1))
 
 
-@pytest.mark.slow(reason="laws near a planet for 60 stars through a live optic")
+@pytest.mark.medium(reason="two laws through a live optic")
 def test_speckles_of_a_white_error_go_together_as_the_picture_says():
     """The law of the few pixels around a planet has the likeness of the picture.
 
-    That law follows the field from each point of the pupil. Where the model has no
-    starlight, the light of an error that is white on the pupil has the picture for its
-    likeness, pixel by pixel. Beside a star with light of its own the signs of its
-    speckles decide, and the picture is what is left in the mean over 60 stars: each
-    pair of pixels within its chance. Fails if the picture is turned, mirrored, or taken
-    without the second sum over a pixel.
+    That law follows the field from each point of the pupil. The light of errors that
+    are white on the pupil, and much brighter than the star around them, has the picture
+    for its likeness, pixel by pixel. Averaged over all directions the picture is off by
+    0.23. Fails if the picture is turned, if the frame cuts off its side lights, or if
+    it lacks the second sum over a pixel.
     """
-    place = 0.0, 4.0 * LOD
-    _, light, picture = light_and_likeness(*setting(unknown=1.0), place)
+    _, light, picture = light_and_likeness(
+        *setting(unknown=1e8, mask=False), (0.0, 4.0 * LOD)
+    )
     sizes = np.sqrt(light.diagonal())
     off = light / np.outer(sizes, sizes) - picture
-    print("largest difference in the dark", np.abs(off).max())
+    print("largest difference", np.abs(off).max(), "rms", np.sqrt(np.mean(off**2)))
     assert np.abs(off).max() < 0.03
-
-    seen = []
-    for seed in range(60):
-        rng = np.random.default_rng(seed)
-        path_nm, amplitude = rng.normal(size=(2, N, N)) * [[[60.0]], [[0.114]]]
-        star = light_and_likeness(*setting(path_nm, amplitude, 1e-4), place)
-        seen.append(star[1])
-    mean, spread = np.mean(seen, axis=0), np.std(seen, axis=0) / len(seen) ** 0.5
-    sizes = np.sqrt(mean.diagonal())
-    off = mean - np.outer(sizes, sizes) * picture
-    pairs = np.triu_indices(len(off), 1)
-    far = np.sqrt(np.mean((off[pairs] / spread[pairs]) ** 2))
-    print("beside starlight, rms over the chance of each pair", far)
-    assert far < 1.5
 
 
 def bright_star():

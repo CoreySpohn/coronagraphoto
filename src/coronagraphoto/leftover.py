@@ -388,9 +388,19 @@ class Leftover(eqx.Module):
     light it is the picture in the mean over the phases of the star's own field. Masks
     and stops with holes give the picture side lights at fixed angles, so it is taken in
     two dimensions. The law images a point with the light of the star at four places,
-    halfway from the star to the corners of the frame, and takes the mean of the powers
-    at each scale. A likeness ``"drawn out"`` holds light of the whole band: a speckle
-    lies farther from the star the longer the wavelength is, so its light is a streak.
+    halfway from the star to the corners of the frame, and takes their mean at each
+    step from the point. A likeness ``"drawn out"`` holds light of the whole band: a
+    speckle lies farther from the star the longer the wavelength is, so its light is a
+    streak.
+
+    **Close to a mask the picture depends on the place**, and this takes one for the
+    whole frame. Errors that are different at each place of the pupil, behind a vortex
+    of charge 6 and a stop with three holes, gave a planet a real error of 1.14 times
+    the quoted one at 2.5 lambda/D, 1.09 at 4 and 1.05 at 5. With a round stop it was
+    1.12, 1.03 and 1.02, and without a mask 1.00 behind either stop. An edge of the stop
+    that passes a part of the light also passes less of the light of such errors than
+    of a planet, and this does not know that.
+    :func:`~coronagraphoto.near.law_near` follows the field at the place itself.
 
     **What the links between pixels cost** is in ``priorities.Patterns``: two matrices
     of all pixels by all pixels, and a time that grows as the third power of their
@@ -562,7 +572,7 @@ class LeftoverLight(eqx.Module):
         if one.linked:
             # One pattern serves all exposures, so its links are those of their mean.
             sizes = safe_sqrt(jnp.sum(power, axis=1))
-            parts = map(Part, sizes, self.grains)
+            parts = tuple(map(Part, sizes, self.grains))
         patterns = Patterns(size, parts=parts, max_bytes=one.max_bytes)
         return self.counted_from_mean(patterns)
 
@@ -819,6 +829,10 @@ def _grains_of(parts, ready, star_arcsec) -> tuple[AbstractGrain | None, ...]:
 def _picture(ready, star_arcsec) -> tuple[Array, Array, Array]:
     """Return how the light of two pixels goes together in the picture of a point.
 
+    Four points stand halfway from the star to the corners of the frame, each on the
+    middle of a pixel. The frame cuts off other wings of each picture. So the picture at
+    a step from its point is the mean of those that reach as far.
+
     Returns:
         The correlation by the step between two pixels ``(2 ny - 1, 2 nx - 1)``, the
         light that the optics could not place, and that of the star at each node.
@@ -830,10 +844,30 @@ def _picture(ready, star_arcsec) -> tuple[Array, Array, Array]:
     light = light * instrument.rule.weights_nm
     nodes = jnp.asarray(instrument.rule.nodes_nm), light
     rest = detector.cells(), _wavefront(ready, None), instrument.pose
-    ny, nx = detector.charge_grid.shape
-    grid = 2 * ny, 2 * nx
+    grid = detector.charge_grid
+    ny, nx = grid.shape
+    corners = grid.corners().T
+    columns, rows = (
+        jnp.clip(jnp.round((edge + star) / 2), 0, size - 1)
+        for edge, star, size in zip(
+            grid.unit_to_pixel(*corners),
+            grid.unit_to_pixel(*star_arcsec),
+            (nx, ny),
+            strict=True,
+        )
+    )
+    places = jnp.stack(grid.pixel_to_unit(columns, rows), axis=-1)
+    if instrument.pose is not None:
+        places = places - instrument.pose.shift_arcsec
 
-    def powers(place):
+    def from_point(image, row, column):
+        """Return an image by the step from a pixel, ``(2 ny - 1, 2 nx - 1)``."""
+        wide = jnp.pad(image, ((ny - 1, ny - 1), (nx - 1, nx - 1)))
+        first = row.astype(int), column.astype(int)
+        return jax.lax.dynamic_slice(wide, first, (2 * ny - 1, 2 * nx - 1))
+
+    def picture(point):
+        place, row, column = point
         draw, _ = instrument.optics.drawing(place, None, *rest)
 
         def at_node(node):
@@ -841,18 +875,20 @@ def _picture(ready, star_arcsec) -> tuple[Array, Array, Array]:
 
         image, lost = _sum(at_node, nodes)
         seen = detector.gather(image).data
-        return jnp.abs(jnp.fft.rfft2(seen, grid)), lost
+        reached = from_point(jnp.ones((ny, nx)), row, column)
+        return from_point(seen, row, column), reached, lost
 
-    places = (detector.charge_grid.corners() + star_arcsec) / 2
-    if instrument.pose is not None:
-        places = places - instrument.pose.shift_arcsec
-    power, lost = jax.lax.map(powers, places)
+    seen, reached, lost = jax.lax.map(picture, (places, rows, columns))
+    seen = jnp.sum(seen, axis=0) / jnp.maximum(jnp.sum(reached, axis=0), 1.0)
+    # A field without the phases that the optics add has the same light at two opposite
+    # steps, and so has a correlation. Those phases are in the transform of a picture.
+    steps = np.ix_(*(np.arange(1 - n, n) % (2 * n) for n in (ny, nx)))
+    power = jnp.fft.rfft2(jnp.zeros((2 * ny, 2 * nx)).at[steps].set(seen))
     # A picture is light that a pixel has summed once. In the covariance of two pixels
     # both of them sum.
     box = np.sinc(np.fft.fftfreq(2 * ny))[:, None] * np.sinc(np.fft.rfftfreq(2 * nx))
-    table = jnp.fft.irfft2(jnp.mean(power, axis=0) * box, grid)
-    rows, columns = (np.arange(1 - n, n) % (2 * n) for n in (ny, nx))
-    return table[rows[:, None], columns] / table[0, 0], jnp.sum(lost), light
+    table = jnp.fft.irfft2(jnp.abs(power) * box, (2 * ny, 2 * nx))
+    return table[steps] / table[0, 0], jnp.sum(lost), light
 
 
 @eqx.filter_jit
