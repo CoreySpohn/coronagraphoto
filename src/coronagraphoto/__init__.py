@@ -15,7 +15,17 @@ from coronagraphoto.aperture_counts import (
 )
 from coronagraphoto.exposure import Exposure, Frame, check_exposures, prepare
 from coronagraphoto.frames import simulate
-from coronagraphoto.leftover import Follows, Leftover, Share, learn_leftover
+from coronagraphoto.leftover import (
+    AbstractPart,
+    EvenLight,
+    Follows,
+    Leftover,
+    ModelErrors,
+    PixelErrors,
+    Share,
+    Speckles,
+    learn_leftover,
+)
 from coronagraphoto.logbook import Logbook
 from coronagraphoto.observation import (
     COMPONENTS,
@@ -30,15 +40,20 @@ from coronagraphoto.visit import Shared, law, settled
 __all__ = [
     "BACKGROUND",
     "COMPONENTS",
+    "AbstractPart",
+    "EvenLight",
     "Exposure",
     "Follows",
     "Frame",
     "Instrument",
     "Leftover",
     "Logbook",
+    "ModelErrors",
     "Observatory",
+    "PixelErrors",
     "Share",
     "Shared",
+    "Speckles",
     "Subtraction",
     "Telescope",
     "ZeroPoint",

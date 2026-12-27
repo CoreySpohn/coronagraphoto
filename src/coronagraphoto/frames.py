@@ -103,7 +103,7 @@ def simulate(
         electrons = jnp.ones((len(at), 1, 1))  # as the detector gathers them
         patterns = light_of(one, *some, *light, electrons).patterns()
         # A limit on light is no light that is there.
-        drawn = replace(patterns, ungrained=None).sample(mine)
+        drawn = replace(patterns, limits=None).sample(mine)
         for i, more in zip(at, drawn, strict=True):
             seen[i][0] = seen[i][0] + more
     return _read_each(read_key, exposures, prepared, seen)

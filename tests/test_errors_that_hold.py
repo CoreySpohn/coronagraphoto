@@ -19,7 +19,7 @@ from scipy.stats import chi2, norm
 
 from coronagraphoto.exposure import prepare
 from coronagraphoto.frames import simulate
-from coronagraphoto.leftover import Leftover
+from coronagraphoto.leftover import EvenLight, Leftover
 from coronagraphoto.observation import collect, read
 from coronagraphoto.observatory import Observatory, Telescope
 from coronagraphoto.visit import Shared, _judge, law, settled
@@ -258,7 +258,7 @@ def test_a_star_image_that_one_roll_sees_is_marked():
     ):
         some = [exposures[i] for i in sum(chosen, ())]
         image = [
-            Leftover([exposures[i].identity for i in one], floor=1e-9, common=1)
+            Leftover([exposures[i].identity for i in one], EvenLight(1e-9), common=1)
             for one in chosen
         ]
         joint = law_of(observatory, some, image=image)
@@ -293,7 +293,7 @@ def test_an_error_of_two_shapes_is_a_drift_that_stays_and_no_star_image():
     drawn = jax.lax.map(light, errors_nm) - light(jnp.zeros(2))
     rms = jnp.sqrt(jnp.mean(drawn**2, axis=0)) / collect(ready).starlight_e
     laws = (
-        law_of(still, pair, image=Leftover(("a", "b"), floor=rms, common=1)),
+        law_of(still, pair, image=Leftover(("a", "b"), EvenLight(rms), common=1)),
         law_of(truth, pair, squares=True),
     )
 

@@ -25,7 +25,7 @@ from skyscapes.scene import FlatStar, Planet, Scene
 
 from coronagraphoto.exposure import Exposure, Frame, prepare
 from coronagraphoto.frames import _keys_of, simulate
-from coronagraphoto.leftover import Leftover
+from coronagraphoto.leftover import EvenLight, Leftover
 from coronagraphoto.observation import collect, read
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
 from coronagraphoto.visit import Shared, law, settled
@@ -295,7 +295,7 @@ def test_the_law_is_a_dense_normal_law(pixels):
     """
     coupled = pixels != "alone"
     observatory = telescope(MODES, n=4 if coupled else 5, coupled=coupled)
-    image, four = Leftover(("one", "two", "three"), floor=3e-9, common=1), FOUR
+    image, four = Leftover(("one", "two", "three"), EvenLight(3e-9), common=1), FOUR
     if pixels == "coupled, read apart":
         own = ReadApart(30.0 + 5 * jnp.arange(16.0).reshape(4, 4))
         four = [replace(exposure, noise=own) for exposure in FOUR]
@@ -352,7 +352,7 @@ def test_parts_give_what_the_whole_gives():
     moved = replace(start, belief=truth)
     drawn, _ = law(SKY, observatory, FOUR, moved).sample(jax.random.key(0))
     drawn = {frame.exposure: frame for frame in drawn}
-    image = Leftover(("one", "two", "three"), floor=3e-9, common=1)
+    image = Leftover(("one", "two", "three"), EvenLight(3e-9), common=1)
 
     def score(cuts, image=None, about=None):
         total, state, means = 0.0, start, []
@@ -398,7 +398,7 @@ def test_scores_of_the_law_follow_its_information():
     """
     exposures, observatory = FOUR[:2], telescope(n=3)
     start = np.array([1.0, 20.0, 2.0, 3000.0])
-    image = Leftover(("one", "two"), floor=3e-9, common=1)
+    image = Leftover(("one", "two"), EvenLight(3e-9), common=1)
 
     def build(theta):
         planet, static, sigma, tau = theta

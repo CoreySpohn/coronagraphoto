@@ -300,8 +300,8 @@ class FrameScore(eqx.Module):
         log_prob: Log density of the frames, as ``priorities.Scored`` has it.
         status: Why the score is refused, as there. ``MISFIT_LEFT_OUT`` if ``misfit`` is
             above :data:`MISFIT_LIMIT`, a ``shift`` beyond :data:`SHIFT_LIMIT`, or if
-            one roll alone sees leftover light without a grain. :attr:`reason` says
-            which.
+            one roll alone sees leftover light that links no pixels. :attr:`reason`
+            says which.
         belief: The unknowns after the frames. The mean of a mode in a window is called
             ``"identity:mode"``.
         error: As in ``priorities.Scored``.
@@ -321,10 +321,10 @@ class FrameScore(eqx.Module):
         left_out: What the line leaves out: the mean record at the drift that was found,
             averaged over what is not known of it, less the line there. Zero where there
             is no data. As ``FrameLaw.pixels`` takes data.
-        one_view: Whether one roll alone sees leftover light without a grain, and an
-            exposure without a good pixel sees nothing. An unknown error of only a few
-            shapes spoils an error as much, with any rolls, and nothing here sees it:
-            see :class:`~coronagraphoto.leftover.Leftover`.
+        one_view: Whether one roll alone sees leftover light that links no pixels, and
+            an exposure without a good pixel sees nothing. An unknown error of only a
+            few shapes spoils an error as much, with any rolls, and nothing here sees
+            it: see :class:`~coronagraphoto.leftover.Leftover`.
         squares: Whether the law held the squares of the drift.
     """
 
@@ -388,9 +388,10 @@ class FrameScore(eqx.Module):
             why.append(
                 "one roll alone sees leftover light, which cannot tell a planet from a "
                 "speckle as wide as it. Add another roll or a reference star, or say "
-                "how near pixels go together with a grain or with near.law_near. An "
-                "error of a few known shapes is no leftover: make them modes of the "
-                "drift with tau_s=inf, in a law with squares=True"
+                "how near pixels go together: with Speckles as a part of the leftover, "
+                "or with near.law_near. An error of a few known shapes is no leftover: "
+                "make them modes of the drift with tau_s=inf, in a law with "
+                "squares=True"
             )
         return ". And ".join(why) or "nothing says that the quoted errors do not hold"
 
@@ -429,7 +430,7 @@ class FrameLaw(eqx.Module):
             distance from the star, shape ``(leftovers, E, E)``. Infinite between two
             stars that show the whole pattern (``common=1``), zero between others, and
             minus infinity for an exposure that a leftover does not have. A leftover
-            with a grain is not here.
+            that links near pixels is not here.
         leftover: For each group what its leftover is made of, or None.
         camera: What draws the exposures again at another drift.
     """
@@ -455,8 +456,8 @@ class FrameLaw(eqx.Module):
         """How far a place on the detector moves between two exposures of one leftover.
 
         Over its distance from the star. It is that of the two farthest rolls of one
-        star, and the least of all leftovers. Infinite where none is without a grain,
-        and where a reference star shows the whole pattern without the target.
+        star, and the least of all leftovers. Infinite where all of them link near
+        pixels, and where a reference star shows the whole pattern without the target.
         """
         return self._turned(np.ones(len(self.exposures), bool))
 
@@ -1405,7 +1406,7 @@ def _apart(images, exposures, prepared) -> Array:
     moved = 2 * jnp.abs(jnp.sin(jnp.radians(rolls[:, None] - rolls) / 2))
     apart = []
     for one in images:
-        if one.grain is None:
+        if not one.linked:
             mine = np.array([e.identity in one.exposures for e in exposures])
             # A reference star with a pattern of its own is no other view of the target.
             other = jnp.inf if one.common == 1 else 0.0

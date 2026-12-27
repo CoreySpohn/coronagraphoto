@@ -22,7 +22,7 @@ import coronagraphoto.frames as frames_module
 import coronagraphoto.visit as visit_module
 from coronagraphoto.exposure import Frame, check_exposures, prepare
 from coronagraphoto.frames import _collect_in_windows, simulate
-from coronagraphoto.leftover import Leftover
+from coronagraphoto.leftover import EvenLight, Leftover, ModelErrors
 from coronagraphoto.observation import collect, read
 from coronagraphoto.visit import Shared, law, settled
 from tests.test_visit import (
@@ -196,7 +196,7 @@ def test_a_star_image_is_in_the_units_of_the_record():
         SKY,
         observatory,
         exposures,
-        image=Leftover(("one", "two"), floor=4e-8, common=1),
+        image=Leftover(("one", "two"), EvenLight(4e-8), common=1),
     )
     for i, exposure in enumerate(exposures):
         ready = prepare(SKY, observatory, exposure)
@@ -412,7 +412,7 @@ def test_a_law_of_counted_frames_has_the_moments_of_the_detector():
     """
     observatory, exposures, state = counted(20.0, 100)
     names = [one.identity for one in exposures]
-    leftover = Leftover(names, share=0.1, floor=1e-9)
+    leftover = Leftover(names, (ModelErrors(0.1), EvenLight(1e-9)))
     joint = law(SKY, observatory, exposures, state, image=leftover)
     chip, plan = observatory.detectors["array"], exposures[0].plan
     for noise, charge in zip(joint.pixels.noise.after, joint.charge, strict=True):
@@ -491,7 +491,7 @@ def test_quoted_errors_are_the_scatter_of_real_frames():
         """The weights of the best estimate of the flux, its error and the law."""
         some = [exposures[i] for i in chosen]
         names = [e.identity for e in some]
-        image = Leftover(names, floor=sd, common=1) if sd else None
+        image = Leftover(names, EvenLight(sd), common=1) if sd else None
 
         def build(flux):
             one = eqx.tree_at(
@@ -510,7 +510,7 @@ def test_quoted_errors_are_the_scatter_of_real_frames():
     @eqx.filter_jit
     def misses(observatory, sd, weights, mean, keys):
         def one(key):
-            image = Leftover([e.identity for e in exposures], floor=sd, common=1)
+            image = Leftover([e.identity for e in exposures], EvenLight(sd), common=1)
             frames = simulate(SKY, observatory, exposures, key, image=image, windows=4)
             data = jnp.stack([frame.data for frame in frames])
             return jnp.einsum("ceyx,eyx->c", weights, data - mean)
