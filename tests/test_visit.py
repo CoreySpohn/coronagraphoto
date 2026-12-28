@@ -666,3 +666,10 @@ def test_a_smooth_drift_is_predicted_as_well_as_quoted(monkeypatch):
     np.testing.assert_allclose(own, 1.0, atol=4 / 800**0.5)
     rough, _ = predicted_over_quoted(None, 0.1)
     assert np.all(rough < 0.5)
+
+
+@pytest.mark.parametrize("sd", [-0.2, np.inf, np.nan])
+def test_a_width_that_no_prior_has_is_refused(sd):
+    """Fails if a negative width passes for a positive one, or no width for a prior."""
+    with pytest.raises(ValueError, match="finite and not negative"):
+        settled(SKY, telescope(), [replace(SHARED[1], sd=sd)])

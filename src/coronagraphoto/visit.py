@@ -255,14 +255,21 @@ def settled(
     """
     shared, drift = tuple(shared), _drift_of(observatory.telescope)
     values, still = _values(sky, observatory, shared), drift.stationary()
+    names = _names_of(shared, values)
     widths = [
         jnp.broadcast_to(one.sd, value.shape).ravel()
         for one, value in zip(shared, values, strict=True)
     ]
+    widths = jnp.concatenate((jnp.zeros(0), *widths))
+    widths = refuse_if(
+        ~(jnp.isfinite(widths) & (widths >= 0)),
+        widths,
+        f"each of {names} needs a standard deviation that is finite and not negative",
+    )
     belief = Gaussian(
-        (*_names_of(shared, values), *drift.states),
+        (*names, *drift.states),
         jnp.concatenate((*(value.ravel() for value in values), still.mean)),
-        block_diag(jnp.diag(jnp.concatenate((jnp.zeros(0), *widths))), still.root),
+        block_diag(jnp.diag(widths), still.root),
     )
     past = observatory.telescope.history
     return State(clock_s, None, still, belief, shared, drift, past, jnp.array(False))
