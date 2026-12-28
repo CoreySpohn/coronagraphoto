@@ -511,6 +511,29 @@ def test_an_exposure_without_data_moves_nothing(parts, width, last):
             np.testing.assert_allclose(getattr(found, each), value, rtol=1e-9)
 
 
+@pytest.mark.medium(reason="two laws of four exposures")
+def test_a_pattern_of_any_size_takes_its_values_out_of_the_misfit():
+    """Fails if the chi square of frames counts values that such a pattern fits.
+
+    Four frames are what the law expects, so each value adds one to the chi square that
+    noise would give. A pattern that follows a number of each exposure with any size
+    fits one of the four values of a pixel, whatever it is.
+    """
+    exposures = dithered()[:4]
+    names = [each.identity for each in exposures]
+    warmth = Follows(dict(zip(names, (0.0, 1.0, 3.0, 2.0), strict=True)))
+    for follows, left in (((), 4), (warmth, 3)):
+        image = Leftover(names, NEVER, follows=follows)
+        joint = law(SKY, telescope(n=5), exposures, image=image)
+        frames = [
+            Frame(name, mean, 0)
+            for name, mean in zip(names, joint.pixels.center, strict=True)
+        ]
+        score, _ = joint.given(frames)
+        # The light that the drift scatters changes the noise by a thousandth.
+        np.testing.assert_allclose(score.chi_square_mean, left * 25, rtol=0.01)
+
+
 def test_one_pattern_has_one_color():
     """Fails if two filters of one camera share a pattern, whatever their order.
 
