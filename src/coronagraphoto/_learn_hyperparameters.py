@@ -29,6 +29,7 @@ _NOTHING = 12.0  # tol: algorithm, a size over that of the light left, as a loga
 _NUDGE = 0.05  # tol: algorithm, step of a logarithm for the change of a slope
 _SIZES = "path", "amplitude"  # the errors of a mirror, in the order of its ripples
 _ROUNDED = 1e-9  # tol: algorithm, rounding of a prior that is one
+_BEYOND = 10  # tol: physical, waves beyond the window whose light still counts
 _SAME = 0.1  # tol: physical, lambda/D within which two places are one
 _ROUNDS = 4
 """Climbs from places that are better than the end of the last one."""
@@ -192,7 +193,30 @@ def _mirror_of(joint) -> "_Mirror | None":
             "and their statistic gives no power to one of them, which no factor "
             "changes. Start from some, or lay the ripples with path_only=True"
         )
+    _warn_of_waves_left_out(errors, case)
     return _Mirror(errors, tuple(mine.tolist()))
+
+
+def _warn_of_waves_left_out(errors, case) -> None:
+    """Say it if errors that have no ripple send light into the window."""
+    ready = case.ready(case.here())
+    beyond = jnp.array((errors.waves + 0.5) / errors.diameter_m)
+    power = jnp.stack(errors.statistic.at(beyond)[: len(errors.ripples)])
+    grid, lod = ready.detector.charge_grid, _lod_arcsec(ready)
+    if not is_concrete((power, lod)) or not np.any(np.asarray(power)):
+        return
+    with jax.ensure_compile_time_eval():
+        reach = max(float(jnp.max(jnp.abs(x))) for x in grid.coordinates()) / float(lod)
+    if errors.waves + 1 <= reach + _BEYOND:
+        warnings.warn(
+            f"the ripples of the mirror end at {errors.waves} waves, its statistic "
+            f"goes on, and the window reaches {reach:.1f} lambda/D from the star. "
+            "Errors a little beyond the window still send light into it, which nothing "
+            "in this law holds. Then the error of a planet comes out too small, and "
+            f"the misfits need not show it. Take waves={math.ceil(reach) + _BEYOND}, "
+            "or end the statistic (cycles_per_m) where the errors end",
+            stacklevel=4,
+        )
 
 
 class _Mirror(eqx.Module):

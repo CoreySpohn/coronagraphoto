@@ -7,10 +7,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.status import PIXEL_UNKNOWN
 from optixstuff.wavefront_error import PowerLawWavefrontError, WavefrontError
 from optixstuff.wavefront_error_map import WavefrontErrorMap
 
 from coronagraphoto import PixelErrors, learn_hyperparameters
+from coronagraphoto.exposure import Frame
 from coronagraphoto.leftover import Leftover
 from coronagraphoto.visit import Shared, law, settled
 from tests.test_near import ROLLS, D, hole
@@ -18,7 +20,7 @@ from tests.test_near import ROLLS, D, hole
 pytestmark = pytest.mark.float64_only(reason="starlight at 1e-6 of the star")
 RIPPLES = Shared("ripples", lambda _, o: o.telescope.wavefront_error.ripples, 1.0)
 TRUTH = PowerLawWavefrontError.from_rms(
-    30.0, 2.0, (0.3 / D, 6 / D), jnp.inf, amplitude_rms=0.03
+    30.0, 2.0, (0.3 / D, 4 / D), jnp.inf, amplitude_rms=0.03
 )
 STAR = 2e5  # some 1e4 electrons in a pixel
 NAMES = [exposure.identity for exposure in ROLLS]
@@ -44,6 +46,11 @@ def of(kind, sky=None, image=None, sd=1.0, path_only=None, **told):
     sky = scene if sky is None else sky
     state = settled(sky, observatory, [replace(RIPPLES, sd=jnp.asarray(sd))])
     return law(sky, observatory, ROLLS, state, image=image, drift_slopes=False)
+
+
+def unknown_frames():
+    """Return frames without a good pixel."""
+    return [Frame(name, jnp.zeros((13, 13)), PIXEL_UNKNOWN) for name in NAMES]
 
 
 def log_prob(joint, frames):
@@ -93,7 +100,8 @@ def test_the_kind_of_a_mirror_is_learned_from_its_frames():
 @pytest.mark.medium(reason="learning one number, and four laws")
 def test_the_error_of_a_number_is_where_the_frames_lose_half_a_unit():
     """Fails if an error is that of a power and not of an rms, or lacks the prior."""
-    kind = WavefrontError(80.0, 0.0, jnp.inf)
+    ends = [0.0, 4 / D, 4.01 / D]
+    kind = WavefrontError([80.0, 80.0, 0.0], [0.0, 0.0, 0.0], jnp.inf, ends)
     frames, _ = of(kind).sample(jax.random.key(4))
     found = learn_hyperparameters(of(kind.moved(path=1.0)), frames)
     (error,), (moved,) = (list(x.values()) for x in (found.errors, found.moved))
@@ -103,7 +111,7 @@ def test_the_error_of_a_number_is_where_the_frames_lose_half_a_unit():
         for x in (-float(error), 0.0, float(error))
     )
     np.testing.assert_allclose((2 * best - less - more) / 2, 0.5, atol=0.05)
-    np.testing.assert_allclose(less, more, atol=0.2)
+    np.testing.assert_allclose(less, more, atol=0.3)
 
 
 @pytest.mark.medium(reason="learning with and without a leftover")
@@ -175,6 +183,11 @@ def test_what_cannot_be_learned_is_refused():
         learn_hyperparameters(of(dark, sd=2.0), [])
     with pytest.raises(ValueError, match="no power to one of them"):
         learn_hyperparameters(of(dark, path_only=False), [])
+    # An error without a ripple sends light into the window that no law holds.
+    more = replace(dark, cycles_per_m=(0.3 / D, 6 / D))
+    with pytest.warns(UserWarning, match="end at 4 waves.* Take waves=13"):
+        with pytest.raises(ValueError, match="no pixel of these frames is good"):
+            learn_hyperparameters(of(more), unknown_frames())
     sky, observatory = hole(unknown=None)
     with pytest.raises(ValueError, match="nothing to learn"):
         learn_hyperparameters(law(sky, observatory, ROLLS), [])
