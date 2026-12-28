@@ -377,9 +377,15 @@ def test_a_backdrop_of_another_point_is_refused():
     """Fails if the light of another drift, or of another visit, is taken as this one's.
 
     The slopes of the backdrop hold near the point where it was drawn, and nowhere else.
+    Its status words are those of the law.
     """
     observatory = telescope(n=2)
     behind = law(SKY, observatory, FOUR[3:]).backdrop()
+    words = behind[0].status.at[1, 0].set(REJECTED)
+    marked = law(
+        SKY, observatory, FOUR[3:], backdrop=[replace(behind[0], status=words)]
+    )
+    np.testing.assert_array_equal(marked.pixels.status[0] != 0, [[0, 0], [1, 0]])
     with pytest.raises(ValueError, match="one for each of 2 exposures, not 1"):
         law(SKY, observatory, FOUR[2:], backdrop=behind)
     with pytest.raises(ValueError, match="for a law without squares"):

@@ -1371,8 +1371,12 @@ def law(
             many unknowns. The drift has to be settled: no slews, no state that has seen
             frames, and no ``about``.
         backdrop: What :meth:`FrameLaw.backdrop` of the law of another sky returned,
-            or None. That sky and all else of the call may differ from these in the
-            planets and the noise alone. Then only the planets are drawn.
+            or None to draw all light here. With it only the planets are drawn, which
+            saves the image of the star, most of the work under a drift. **Planets are
+            the only light that may differ between the two skies.** A backdrop of
+            another drift, of other shared values or of other exposures is refused. That
+            the star, the dust and the background are the same is not checked, and nor
+            are ``nodes`` and ``time_bins``: other ones give a wrong law in silence.
     """
     exposures = tuple(exposures)
     names = tuple(exposure.identity for exposure in exposures)
