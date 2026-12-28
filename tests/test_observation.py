@@ -35,7 +35,7 @@ from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import FlatStar, Planet, PrecomputedZodi, Scene
 
 from coronagraphoto.exposure import Exposure, prepare
-from coronagraphoto.leftover import Leftover
+from coronagraphoto.leftover import EvenLight, Leftover
 from coronagraphoto.observation import (
     COMPONENTS,
     collect,
@@ -1048,7 +1048,7 @@ def test_leftover_light_is_coupled_once_and_falls_on_pixels_only(cropped):
     if cropped:
         chip = replace(obs.detectors["array"], shape=(1, 1))
         obs = replace(obs, detectors={"array": chip})
-    image = Leftover(("one",), floor=1e-3)
+    image = Leftover(("one",), EvenLight(1e-3))
     pixels = law({"a": system()}, obs, [visit()], image=image).pixels
     power = 0.2**2 + (0.4**2 if cropped else 0.0)
     extra = pixels.variance - pixels.noise.variance

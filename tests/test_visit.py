@@ -355,7 +355,7 @@ def test_light_drawn_once_gives_the_law_of_the_whole_sky(rule):
     if rule in ("still", "squares"):
         four = [replace(exposure, slew_kick_nm=None) for exposure in FOUR]
     rules = dict(
-        image=Leftover(("one", "two", "three"), floor=3e-9, common=1),
+        image=Leftover(("one", "two", "three"), EvenLight(3e-9), common=1),
         drift_slopes=rule != "held",
         squares=rule == "squares",
     )
