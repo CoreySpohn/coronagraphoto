@@ -568,7 +568,7 @@ class FrameLaw(eqx.Module):
         asked = np.array([name in asked for name in self.exposures], bool)
         seen = np.ones(len(self.exposures), bool) if seen is None else seen
         each = [view.turned(asked, seen) for view in self.views]
-        return jnp.min(jnp.stack(each)) if each else jnp.array(jnp.inf)
+        return jnp.min(jnp.stack(each)) if each else jnp.array(jnp.inf, float_dtype())
 
     @property
     def belief(self) -> Gaussian:
@@ -1796,8 +1796,12 @@ def _depth(light, noise) -> Array:
     """
     links = np.array([part.correlation is not None for part in light.leftover.parts])
     power = jnp.sum(light.power[~links], axis=0) * light.response_per_electron**2
-    lit = (power > 0) & (noise.variance > 0)
-    depth = jnp.where(lit, power / jnp.where(lit, noise.variance, 1.0), jnp.nan)
+    variance = noise.variance
+    # Light falls on a rim around the record too, where pixels are coupled.
+    rim = (power.shape[-1] - variance.shape[-1]) // 2
+    power = power[:, rim : power.shape[1] - rim, rim : power.shape[2] - rim]
+    lit = (power > 0) & (variance > 0)
+    depth = jnp.where(lit, power / jnp.where(lit, variance, 1.0), jnp.nan)
     return jnp.nan_to_num(jnp.nanmedian(depth, axis=(1, 2)))
 
 
