@@ -36,6 +36,8 @@ from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, Transmission
 from optixstuff.toy_optics import ToyCoronagraph
 from optixstuff.warm_surface import WarmSurface
+from optixstuff.wavefront_error import WavefrontError
+from optixstuff.wavefront_error_map import WavefrontErrorMap
 from priorities import Gaussian, Process
 from skyscapes.disk import AYOExozodi, ExovistaDisk
 from skyscapes.light import background, sources
@@ -1132,18 +1134,21 @@ def moving_optics(stop=0.4):
     )
 
 
-@pytest.mark.parametrize("differs", ["stop", "drift", "lattice", "area", "flat"])
+@pytest.mark.parametrize(
+    "differs", ["stop", "drift", "lattice", "area", "flat", "mirror"]
+)
 def test_a_table_and_its_observatory_say_the_same(differs):
     """Fails if a fact that another part states differently is taken."""
     optics = moving_optics()
     area = optics.open_area_m2()
     detector = chip(13)
 
-    def made(optics=optics, area=area, drift=None, detector=detector):
+    def made(optics=optics, area=area, drift=None, detector=detector, errors=None):
         part = Instrument(
             optics, "chip", RULE, Transmission([500.0, 550.0], [0.4, 0.6])
         )
-        return Observatory(Telescope(area, drift), {"chip": detector}, {"cam": part})
+        telescope = Telescope(area, drift, wavefront_error=errors)
+        return Observatory(telescope, {"chip": detector}, {"cam": part})
 
     if differs == "area":
         for wrong in (0.5, 2.0):
@@ -1162,8 +1167,10 @@ def test_a_table_and_its_observatory_say_the_same(differs):
             reduce_to_apertures(ready_for(made()), CIRCLE, wrong)
         return
     table = reduce_to_apertures(ready_for(made()), CIRCLE, lattice())
+    mirror = WavefrontErrorMap.zeros(WavefrontError(1.0, 1e-4, jnp.inf), 6.5, 4)
     other = {
         "flat": lambda: made(detector=chip(13, flat=uneven(13, 0))),
+        "mirror": lambda: made(errors=mirror.draw(jax.random.key(17))),
         "stop": lambda: made(optics=moving_optics(0.3)),
         "drift": lambda: made(drift=Process(("tip",), [5.0], [100.0])),
     }[differs]()

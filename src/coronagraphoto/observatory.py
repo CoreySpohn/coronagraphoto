@@ -711,6 +711,30 @@ def _require_pupils(telescope, instruments) -> None:
                 f"{errors.diameter_m:g} m, and the instrument {name!r} has one of "
                 f"{float(width):g} m: make them with diameter_m={float(width):g}"
             )
+        _require_samples_of(errors, name, part.optics, float(width))
+
+
+def _require_samples_of(errors, name, optics, width_m) -> None:
+    """Refuse waves that a pupil draws as others, since it has too few samples."""
+    with jax.ensure_compile_time_eval():
+        axes_m = [np.asarray(axis) for axis in optics.pupil_axes_m()]
+        sizes = errors.deviations
+    if not is_concrete(sizes):
+        return
+    drawn = np.max(np.asarray(sizes), axis=0) > 0
+    size = width_m / float(optics.diameter_m)
+    for axis, waves in zip(axes_m, errors.cycles_per_m.T, strict=True):
+        step_m, most = size * np.ptp(axis) / (len(axis) - 1), np.max(abs(waves[drawn]))
+        if most * step_m >= 0.5:
+            need = int(2 * most * width_m) + 1
+            raise ValueError(
+                f"the errors in Telescope.wavefront_error have ripples of "
+                f"{most * width_m:g} waves over the mirror, and the pupil of the "
+                f"instrument {name!r} has {width_m / step_m:.0f} samples over it, "
+                f"which show less than {width_m / step_m / 2:g} and take any other for "
+                f"one of these. Draw the pupil with {need} samples or more, or make "
+                "the errors with fewer waves"
+            )
 
 
 class _Slot:

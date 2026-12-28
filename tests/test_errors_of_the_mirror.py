@@ -89,6 +89,7 @@ def test_all_that_draws_light_sees_the_errors_of_the_mirror(diameter_m, look):
             assert np.max(np.abs(a - c)) > 1e-3 * size, name
 
 
+@pytest.mark.medium(reason="four images of a star")
 def test_path_and_amplitude_together_light_one_side_of_the_star():
     """A sine of path and a cosine of amplitude are one wave, which leans one way.
 
@@ -117,22 +118,23 @@ def test_path_and_amplitude_together_light_one_side_of_the_star():
     np.testing.assert_allclose(mirrored, (down, up), atol=0.02 * max(up, down))
 
 
-@pytest.mark.medium(reason="512 slopes in two exposures")
+@pytest.mark.medium(reason="584 slopes of an exposure")
 def test_the_law_of_the_frames_knows_what_each_ripple_does():
     """A law with the ripples as unknowns has the slopes of the camera itself.
 
-    Fails if some of 512 slopes are lost or change places, which are drawn 32 at a time.
+    Fails if some of 584 slopes are lost or change places, which are drawn 32 at a time,
+    or the last few that are left over.
     """
     kind = PowerLawWavefrontError.from_rms(
-        9.0, 1.0, (0.1, 0.7), np.inf, amplitude_rms=0
+        9.0, 1.0, (0.1, 1.5), np.inf, amplitude_rms=0
     )
     kind = replace(kind, amplitude=kind.path_nm2 * 3e-6)
-    errors = WavefrontErrorMap.zeros(kind, D, 4).draw(jax.random.key(4))
+    errors = WavefrontErrorMap.zeros(kind, D, 5).draw(jax.random.key(4))
     sky, mirror, _ = with_errors(errors)
     ripples = Shared("ripples", lambda _, o: o.telescope.wavefront_error.ripples, 1.0)
     state = settled(sky, mirror, [ripples])
-    joint = law(sky, mirror, ROLLS, state, drift_slopes=False)
-    assert joint.pixels.response.shape[-1] == 512
+    joint = law(sky, mirror, ROLLS[1:], state, drift_slopes=False)
+    assert joint.pixels.response.shape[-1] == 584
     way = jax.random.normal(jax.random.key(5), errors.ripples.shape)
 
     def record(ripples):
@@ -143,7 +145,7 @@ def test_the_law_of_the_frames_knows_what_each_ripple_does():
 
     ends = [record(errors.ripples + side * 1e-3 * way) for side in (1, -1)]
     wanted = (ends[0] - ends[1]) / 2e-3
-    found = joint.pixels.response[1] @ way.ravel()
+    found = joint.pixels.response[0] @ way.ravel()
     np.testing.assert_allclose(found, wanted, atol=1e-5 * np.max(np.abs(wanted)))
 
 
@@ -175,6 +177,35 @@ def test_drawn_mirrors_have_the_light_that_their_statistic_says():
     error = found.std() / np.sqrt(len(found))
     assert error < 0.05 * wanted
     np.testing.assert_allclose(found.mean(), wanted, atol=3 * error)
+
+
+def test_waves_that_the_pupil_cannot_show_are_refused():
+    """A pupil of 24 samples draws 24.5 waves as half a wave.
+
+    Fails if such errors go through, on the drawing or on a larger mirror, or if ripples
+    without any power are counted.
+    """
+    _, plain = hole()
+    even = WavefrontError(1.0, 0.0, jnp.inf)
+    short = PowerLawWavefrontError.from_rms(
+        1.0, 2.0, (1 / D, 9 / D), jnp.inf, amplitude_rms=0
+    )
+
+    def made(kind, waves, size=1.0):
+        errors = WavefrontErrorMap.zeros(kind, size * D, waves)
+        mirror = replace(
+            plain.telescope,
+            area_m2=None,
+            diameter_m=size * D,
+            wavefront_error=errors,
+        )
+        return replace(plain, telescope=mirror)
+
+    for size in (1.0, 2.0):
+        made(even, 12, size)
+        with pytest.raises(ValueError, match=r"12.5 waves .* 24 samples .* with 26"):
+            made(even, 13, size)
+    made(short, 30)
 
 
 def test_a_mirror_of_another_size_and_optics_without_a_pupil_are_refused():
