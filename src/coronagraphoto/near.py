@@ -144,7 +144,9 @@ class NearLaw(eqx.Module):
                 out, so two laws are compared on the same records only.
 
         Returns:
-            The updated belief, and the log density of the records.
+            The updated belief, and the log density of the records. That is minus
+            infinity if the law does not predict a pixel that is recorded, or a model
+            could win by predicting less. The belief is then that of the others.
         """
         ordered = _in_order(frames, self.exposures)
         return self.score(
@@ -248,7 +250,9 @@ def _whiten(near, data, status, stretch):
 def _score(near: NearLaw, data, status) -> tuple[Gaussian, Array]:
     rows, misfit, constant = _whiten(near, data, status, 1.0)
     factor = Factor(near.belief.names, near.point, rows, misfit, constant)
-    return near.belief.given(factor)
+    belief, log_prob = near.belief.given(factor)
+    lost = jnp.any(is_unknown(near.status) & ~is_unknown(status))
+    return belief, jnp.where(lost, -jnp.inf, log_prob)
 
 
 @eqx.filter_jit
@@ -721,6 +725,8 @@ def law_near(
             at = patch.rows, patch.columns
             edge = (noise.before.shape[1] - detector.grid.shape[0]) // 2
             before = noise.before[k][patch.from_y + edge, patch.from_x + edge]
+            # A full pixel has no variance. ``status`` marks the records that hold it.
+            before = jnp.where(jnp.isfinite(before), before, 0.0)
             blurred = (patch.coupling * before) @ patch.coupling.T
             # What one electron in every pixel adds to a record away from an edge.
             even = jnp.ones(charges[k].shape)
