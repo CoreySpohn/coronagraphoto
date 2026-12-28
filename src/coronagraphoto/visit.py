@@ -365,8 +365,9 @@ class FrameScore(eqx.Module):
             drift that were found, averaged over what is not known of the drift, less
             the line there. Zero where there is no data. As ``FrameLaw.pixels`` takes
             data.
-        one_view: Whether one roll alone sees leftover light that links no pixels, in a
-            law that has no error of the mirror as an unknown (``FrameLaw.turned``). An
+        one_view: Whether one roll alone sees leftover light that links no pixels, or
+            sees it so much deeper than the others that they add little, in a law that
+            has no error of the mirror as an unknown (``FrameLaw.turned_of``). An
             exposure without a good pixel sees nothing. An unknown error of only a few
             shapes spoils an error as much, with any rolls, and nothing here sees it:
             see :class:`~coronagraphoto.leftover.Leftover`.
@@ -444,8 +445,9 @@ class FrameScore(eqx.Module):
         if self.one_view:
             why.append(
                 "one roll alone sees leftover light, which cannot tell a planet from a "
-                "speckle as wide as it. Add another roll or a reference star, or say "
-                "how near pixels go together: with Speckles as a part of the leftover, "
+                "speckle as wide as it, or the others are too short to tell. Add a "
+                "roll or a reference star that is about as deep, or say how near "
+                "pixels go together: with Speckles as a part of the leftover, "
                 "with unknown errors of the mirror whose ripples reach the edge of the "
                 "window, learned from these frames, or with near.law_near. An error of "
                 "a few known shapes is no leftover: make them modes of the drift with "
