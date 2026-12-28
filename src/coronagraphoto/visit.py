@@ -44,7 +44,12 @@ and its own unknown per pixel. Such a group shares nothing with the others but t
 values and the drift, so ``pixels`` of the law is then a ``priorities.GroupedLaw``.
 
 **A known history** of the wavefront (``Telescope.history``) is no unknown. It moves
-``m``, and ``J`` with it, and ``w`` is what is left: the drift about the history.
+``m``, and ``J`` with it, and ``w`` is what is left: the drift about the history. No law
+here holds the product of the two inside an exposure, of how far the history is from its
+mean there and how far the drift is. It counts where a history crosses the wavefront at
+which a bright star is dark. The light has no slope there, and it has one before and
+after. :attr:`FrameScore.moving` says how much that can be. No frames are needed for it,
+so it holds for a forecast too.
 
 A sequence may be scored in parts. A :class:`State` carries over what is needed, and
 then two calls give what one gives::
@@ -122,7 +127,7 @@ for 10,000 and 47 for 100,000, and a map for one more source shows it at an S/N 
 """
 
 SHIFT_LIMIT = 1.0  # tol: statistical, quoted errors
-"""``FrameScore.shift`` above which the quoted error of a value does not hold."""
+"""``FrameScore.shift`` or ``moving`` above which a quoted error does not hold."""
 
 _ONE_VIEW = 1e-6  # tol: algorithm, two rolls that are one but for rounding
 _ROUNDED = 1e-9  # tol: algorithm, a relative difference that only rounding makes
@@ -281,7 +286,8 @@ class FrameScore(eqx.Module):
     The law takes light as a line in the drift, about a point that was chosen before the
     frames. Two numbers say whether that was good enough, and neither does it alone.
     ``shift`` needs a drift that the frames can find. Behind perfect optics the line has
-    no slope, and ``misfit`` alone tells.
+    no slope, and ``misfit`` alone tells. For a history of the wavefront that moves
+    inside an exposure a third one, ``moving``, says what the frames may not show.
 
     **What the marks cost and miss.** Four exposures behind a live vortex, with three
     drifting modes and a planet of S/N 23, 200 visits for each size of the drift:
@@ -326,6 +332,12 @@ class FrameScore(eqx.Module):
             it is what the light beyond them would do. Infinite where the camera has no
             light at that drift. The means of the modes in each window move by more, and
             are not here.
+        moving: The scatter that each of these values has beside its quoted error,
+            because the history of the wavefront moves inside an exposure and multiplies
+            the drift there. In quoted errors and by name, as ``shift``. It is the most
+            that it can be for modes that share no noise. A history that moves steadily
+            in an exposure much shorter than the memory adds 0.8 of it. Zero without a
+            history. Beyond :data:`SHIFT_LIMIT` it is in ``status`` as well.
         left_out: What the line leaves out: the mean record at the drift that was found,
             averaged over what is not known of it, less the line there. Zero where there
             is no data. As ``FrameLaw.pixels`` takes data.
@@ -344,6 +356,7 @@ class FrameScore(eqx.Module):
     chi_square_mean: Array
     chi_square_variance: Array
     shift: dict[str, Array]
+    moving: dict[str, Array]
     left_out: Array | tuple[Array, ...]
     one_view: Array
     squares: bool = eqx.field(static=True)
@@ -384,6 +397,15 @@ class FrameScore(eqx.Module):
                     "the law with squares=True, or again with about=belief of this "
                     "score until it stays"
                 )
+            )
+        added = {k: float(x) for k, x in self.moving.items() if not _is_small(x)}
+        if added:
+            far = max(added, key=lambda name: added[name])
+            why.append(
+                "the history moves inside an exposure, and with the drift that adds "
+                f"up to {added[far]:.2g} of its quoted errors to the scatter of "
+                f"{far!r}. No law here holds that: divide the exposures into shorter "
+                "ones, or take the error from visits that frames.simulate draws"
             )
         if not self.misfit <= MISFIT_LIMIT:
             why.append(
@@ -648,13 +670,16 @@ class FrameLaw(eqx.Module):
         words = map(self.by_exposure, (status, self.pixels.status))
         good = [~is_unknown(own | known) for own, known in zip(*words, strict=True)]
         one_view = self._turned(jnp.stack([jnp.any(x) for x in good])) < _ONE_VIEW
-        camera = self.camera
-        chi_square, shift, left_out = _judge(
-            self.pixels, scored, data, status, again, camera.point, camera.gain
+        camera, onward = self.camera, state.belief.names
+        past = camera.cases[0].parts[1].history
+        ask = 0 if past is None or not self.before.drift.names else len(onward)
+        chi_square, shift, left_out, weights = _judge(
+            self.pixels, scored, data, status, again, camera.point, camera.gain, ask
         )
-        shift = dict(zip(state.belief.names, shift, strict=False))
+        moving = self._moving(weights, scored) if ask else jnp.zeros(len(onward))
+        shift, moving = (dict(zip(onward, x, strict=False)) for x in (shift, moving))
         holds = chi_square_sd(*chi_square) <= MISFIT_LIMIT
-        for each in shift.values():
+        for each in (*shift.values(), *moving.values()):
             holds = holds & _is_small(each)
         mark = jnp.where(refused | (holds & ~one_view), 0, MISFIT_LEFT_OUT)
         judged = FrameScore(
@@ -666,12 +691,27 @@ class FrameLaw(eqx.Module):
             chi_square_mean=chi_square[1],
             chi_square_variance=chi_square[2],
             shift=shift,
+            moving=moving,
             left_out=left_out,
             one_view=one_view,
             squares=camera.squares,
             _scored=scored,
         )
         return judged, state
+
+    def _moving(self, weights, scored) -> Array:
+        """Return what a moving history adds to some values, in their quoted errors.
+
+        ``weights`` are what each of them takes from the record, on the last axis.
+        """
+        camera = self.camera
+        items = list(zip(camera.cases, self.by_exposure(weights), strict=True))
+        added, _ = _on_each_detector(
+            _cross, items, camera.detectors, dict(camera.options)
+        )
+        variance = sum(jnp.sum(x, axis=0) for x in added.values())
+        width = jnp.linalg.norm(scored.belief.root[: variance.size], axis=1)
+        return jnp.sqrt(variance) / jnp.where(width > 0, width, 1.0)
 
     def _look_again(self, found: Gaussian):
         """Return the mean records at a belief about the drift, and their status.
@@ -706,7 +746,7 @@ def _score(pixels: SetLaw | GroupedLaw, data, status) -> Scored:
 
 
 @eqx.filter_jit
-def _judge(pixels, scored, data, status, again, point, gain) -> tuple:
+def _judge(pixels, scored, data, status, again, point, gain, ask=0) -> tuple:
     """Compare frames with their law, and the camera with the line of the law.
 
     Args:
@@ -718,10 +758,12 @@ def _judge(pixels, scored, data, status, again, point, gain) -> tuple:
             data, and the unknowns there. None for a law without a drift.
         point: The shared values that stand in the model.
         gain: What an electron adds to the record of each exposure.
+        ask: For how many of the first unknowns the weights are wanted.
 
     Returns:
         The chi square with its mean and variance, the shift of each unknown and what
-        the line leaves out, as in :class:`FrameScore`.
+        the line leaves out, as in :class:`FrameScore`. Then the weight of each pixel in
+        the unknowns asked for, on the last axis.
     """
     several = isinstance(pixels, GroupedLaw)
     laws = pixels.groups if several else (pixels,)
@@ -744,8 +786,14 @@ def _judge(pixels, scored, data, status, again, point, gain) -> tuple:
         seen = good & ~is_unknown(lines[1][k])
         missed.append(jnp.where(seen, lines[0][k] - line, 0.0))
         lost.append(good.any(axis=(1, 2)) & ~seen.any(axis=(1, 2)))
-    both = tuple(jnp.stack(x, axis=-1) for x in zip(rest, missed, strict=True))
-    solved = scored.solve(both if several else both[0])
+    both = [jnp.stack(x, axis=-1) for x in zip(rest, missed, strict=True)]
+    prior = belief.root @ belief.root[:ask].T
+    for k, each in enumerate(laws):
+        along = prior[jnp.array(each.reads, dtype=jnp.int32)]
+        wants = jnp.einsum("eyxk,ekv->eyxv", each.response, along)
+        wants = jnp.where(known[k][..., None], wants, 0.0)
+        both[k] = jnp.concatenate((both[k], wants), axis=-1)
+    solved = scored.solve(tuple(both) if several else both[0])
     solved = solved if several else (solved,)
 
     chi = count = spread = 0.0
@@ -778,7 +826,9 @@ def _judge(pixels, scored, data, status, again, point, gain) -> tuple:
     away = -(belief.root @ (belief.root.T @ moved)) / jnp.where(width > 0, width, 1.0)
     if lost:
         away = jnp.where(jnp.any(jnp.concatenate(lost)), jnp.inf, away)
-    return (chi, count, spread), away, tuple(missed) if several else missed[0]
+    weights = tuple(own[..., 2:] for own in solved)
+    missed, weights = (tuple(x) if several else x[0] for x in (missed, weights))
+    return (chi, count, spread), away, missed, weights
 
 
 @eqx.filter_jit
@@ -906,7 +956,8 @@ def _forecast(
 
     Returns:
         The wavefront of each window for the camera: the point of expansion, and a root
-        of the scatter about it. Then the modes at the end without data, the belief
+        of the scatter about it. With each a root of the scatter that the drift has
+        about its own mean there. Then the modes at the end without data, the belief
         about the shared values, the modes and the window means, and the end.
     """
     states, kept = drift.states, belief.names
@@ -932,7 +983,11 @@ def _forecast(
             here = first = _rename(point, [f"{i}:{name}" for name in states], states)
             if about is None:
                 first = start if opens == 0 else wait(start, start_s - edges_s[0], None)
-            wavefronts[i] = _over_window(drift, here, first, stop_s - start_s)
+            length_s = stop_s - start_s
+            wavefronts[i] = (
+                _over_window(drift, here, first, length_s),
+                drift.spread(first, length_s),
+            )
     places = range(len(windows))
     means = tuple(f"{i}:{name}" for i in places for name in states)
     belief = belief.select((*kept, *means))
@@ -945,6 +1000,7 @@ class _Case(eqx.Module):
     parts: tuple  # scene, telescope, detector, instrument
     exposure: Exposure  # without names
     drift: Wavefront | None
+    inside_nm: Array | None  # a root of the scatter of the drift within the window
     moved: tuple[int, ...] = eqx.field(static=True)  # the shared leaves of parts
 
     def here(self) -> Array:
@@ -1007,6 +1063,37 @@ def _look(item, drift: Process, squares: bool, options: dict):
         window = _over_window(drift, found, found, ready.stop_s - ready.start_s)
     record = read(ready, collect(ready, window, **options).total())
     return record.data, record.status, products
+
+
+def _cross(item, options: dict) -> Array:
+    """Bound the variance that history and drift together add to sums of a record.
+
+    With the departures ``h`` and ``d`` of the two from their means over the window,
+    starlight holds the mean of ``2 h(t) Q d(t)``. For roots ``H`` and ``D`` of their
+    scatter in the window its variance is at most the sum of the squares of
+    ``2 H' Q D``, if each mode of the drift has a path of its own.
+    """
+    case, weights = item
+    ready = case.ready(case.here())
+    past, drift = ready.known_wavefront(), case.drift
+    steady = replace(ready.telescope, history=None)
+
+    def sums(past_nm, drift_nm):
+        still = replace(ready, telescope=steady, command=Wavefront(past.names, past_nm))
+        moved = Wavefront(drift.names, drift_nm)
+        light = collect(still, moved, components=("star",), **options)
+        return jnp.einsum("yx,yxv->v", read(still, light.total()).data, weights)
+
+    def bend(h, d):
+        def slope(nm):
+            return jax.jvp(lambda x: sums(x, nm), (past.mean_nm,), (h,))[1]
+
+        return jax.jvp(slope, (drift.mean_nm,), (d,))[1]
+
+    def along(h):
+        return jax.vmap(lambda d: bend(h, d))(case.inside_nm.T)
+
+    return jnp.sum(jax.lax.map(along, past.spread_nm.T) ** 2, axis=(0, 1))
 
 
 def _pairs(count: int) -> tuple[np.ndarray, np.ndarray]:
@@ -1483,8 +1570,8 @@ def law(
             plan=exposure.plan,
             command=exposure.command,
         )
-        window = wavefronts[i] if modes else None
-        cases.append(_Case(parts, numbers, window, tuple(at for at, _ in found)))
+        window = wavefronts[i] if modes else (None, None)
+        cases.append(_Case(parts, numbers, *window, tuple(at for at, _ in found)))
         idle = widest[len(reads[i]) :]  # their columns are zero
         first = len(kept) + i * len(states)
         own = range(first, first + len(modes))  # the camera sees no lead of a drive
