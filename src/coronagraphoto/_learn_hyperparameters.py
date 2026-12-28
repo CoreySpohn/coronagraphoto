@@ -16,7 +16,12 @@ from optixstuff.wavefront_error_map import WavefrontErrorMap
 from priorities import Gaussian
 from skyscapes.light import sources
 
-from coronagraphoto._leftover_light import LeftoverLight, _lod_arcsec
+from coronagraphoto._leftover_light import (
+    LeftoverLight,
+    _lod_arcsec,
+    fills,
+    reach_lod,
+)
 from coronagraphoto.leftover import AbstractPart, Follows, Leftover, as_place
 from coronagraphoto.observation import _response
 
@@ -90,7 +95,7 @@ def learn_hyperparameters(
     **The errors of the mirror are a line** about those that stand in the model. So find
     the most likely mirror first and learn about it, and find it again with the numbers
     that were learned, until neither moves:
-    ``photomancy.learn_hyperparameters`` does all of this for a fit.
+    ``photomancy.records.learn_hyperparameters`` does all of this for a fit.
 
     **Whose frames.** The star's own say how large these errors are, if the light of its
     planets is no part of them. A planet of the scene gets any brightness here, and any
@@ -200,12 +205,23 @@ def _warn_of_waves_left_out(errors, case) -> None:
     beyond = errors.waves + 0.25 * (np.arange(4 * _BEYOND) + 0.5)
     power = errors.statistic.at(jnp.asarray(beyond / errors.diameter_m))
     power = jnp.stack(power[: len(errors.ripples)])
-    grid, lod = ready.detector.charge_grid, _lod_arcsec(ready)
-    if not is_concrete((power, lod)) or not np.any(np.asarray(power)):
+    sizes = jnp.broadcast_to(errors.deviations[:, None], errors.ripples.shape)
+    if not is_concrete((power, sizes, _lod_arcsec(ready))):
         return
     with jax.ensure_compile_time_eval():
-        reach = max(float(jnp.max(jnp.abs(x))) for x in grid.coordinates()) / float(lod)
-    if errors.waves + 1 <= reach + _BEYOND:
+        reach = float(reach_lod(ready))
+        whole = bool(fills(errors, sizes, reach))
+    if not np.any(np.asarray(power)):
+        if not whole:
+            warnings.warn(
+                "the statistic of the mirror has errors that end inside the window, "
+                f"which reaches {reach:.1f} lambda/D from the star. Farther out "
+                "the law takes every speckle for something else, and errors of single "
+                "pixels can hide it. End the statistic (cycles_per_m) beyond the "
+                "window, unless this mirror has no such errors",
+                stacklevel=4,
+            )
+    elif errors.waves + 1 <= reach + _BEYOND:
         warnings.warn(
             f"the ripples of the mirror end at {errors.waves} waves, its statistic "
             f"goes on, and the window reaches {reach:.1f} lambda/D from the star. "

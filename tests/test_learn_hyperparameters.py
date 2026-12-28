@@ -11,7 +11,7 @@ from hwoutils.status import MISFIT_LEFT_OUT, PIXEL_UNKNOWN
 from optixstuff.wavefront_error import PowerLawWavefrontError, WavefrontError
 from optixstuff.wavefront_error_map import WavefrontErrorMap
 
-from coronagraphoto import PixelErrors, learn_hyperparameters
+from coronagraphoto import PixelErrors, Speckles, learn_hyperparameters
 from coronagraphoto.exposure import Frame
 from coronagraphoto.frames import simulate
 from coronagraphoto.leftover import Leftover
@@ -142,13 +142,43 @@ def test_mirror_and_leftover_are_learned_together():
     assert alone.moved[path] > found.moved[path] + 0.1
 
 
-@pytest.mark.medium(reason="two laws")
+def _turned(kind, parts, **told):
+    """How far apart the least linked light of a law of two rolls is, in degrees."""
+    return float(of(kind, image=Leftover(NAMES, parts), **told).turned)
+
+
+@pytest.mark.medium(reason="six laws")
 def test_a_law_that_has_the_speckles_as_unknowns_needs_no_second_roll():
-    """Fails if errors of each pixel alone put a mark on a law that knows the mirror."""
-    image = Leftover(NAMES, PixelErrors(0.01))
-    known, free = (of(TRUTH, image=image, free=free) for free in (False, True))
-    assert 0 < known.turned < 2
-    assert free.turned == np.inf
+    """Fails if errors of each pixel alone put a mark on a law that knows the mirror.
+
+    Or if the mark goes where ripples are there and hold no speckle: with no width, with
+    next to no size, or up to a part of the window alone, which is 2.7 lambda/D wide to
+    each side here. A size that frames gave may be as small as it is. A statistic that
+    ends inside the window is told when it is learned.
+    """
+    small = TRUTH.moved(path=-9.0, amplitude=-9.0)
+    short = replace(TRUTH, cycles_per_m=(0.3 / D, 2 / D))
+    pixels, whose = PixelErrors(0.01), dict(learned_from=("another night",))
+    assert _turned(TRUTH, pixels) == _turned(small, pixels, **whose) == np.inf
+    apart = _turned(TRUTH, pixels, free=False)
+    assert 0 < apart < 2
+    assert _turned(TRUTH, pixels, sd=0.0) == _turned(small, pixels) == apart
+    joint = of(short, image=Leftover(NAMES, pixels), **whose)
+    assert joint.turned == apart
+    with pytest.warns(UserWarning, match="errors that end inside the window"):
+        with pytest.raises(ValueError, match="no pixel of these frames is good"):
+            learn_hyperparameters(joint, unknown_frames())
+
+
+@pytest.mark.medium(reason="two laws")
+def test_a_part_that_links_pixels_answers_for_errors_of_each_alone_if_it_is_as_large():
+    """Fails if a part a ten thousandth as large takes the mark of one roll away."""
+    pixels = PixelErrors(0.01)
+    small, large = (
+        _turned(TRUTH, (Speckles(share), pixels), free=False) for share in (1e-4, 0.1)
+    )
+    assert 0 < small < 2
+    assert large == np.inf
 
 
 @pytest.mark.medium(reason="frames of a mirror, and three laws")

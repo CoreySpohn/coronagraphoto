@@ -394,7 +394,9 @@ class Leftover(eqx.Module):
 
     **A speckle is as wide as a planet.** Where no part links near pixels, this light
     cannot say how much of a planet is a speckle: another roll or a reference star has
-    to. A score of one roll without any link carries ``MISFIT_LEFT_OUT``.
+    to. A score of one roll without any link, or with one far weaker than the errors of
+    single pixels, carries ``MISFIT_LEFT_OUT``
+    (:attr:`~coronagraphoto.visit.FrameLaw.turned`).
 
     **Two cameras that see the same speckles** get independent patterns, since the law
     does not know that link, and one pattern then counts as two. Score such a pair

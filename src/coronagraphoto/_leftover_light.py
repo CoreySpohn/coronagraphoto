@@ -101,18 +101,22 @@ class LeftoverLight(eqx.Module):
         ratio = jnp.where(lit, self.around / jnp.where(lit, around, 1.0), 0.0)
         return replace(self, starlight=whole * ratio)
 
+    @property
+    def power(self) -> Array:
+        """The variance of each part in each pixel, in electrons, ``(P, E, ny, nx)``."""
+        sees = jnp.array(self.stars)[:, None, None] >= 0
+        light, frame = self.of_one_pattern(), self.starlight.shape
+        each = [jnp.broadcast_to(x.size(light), frame) for x in self.leftover.parts]
+        return jnp.where(sees, jnp.stack(each), 0.0) ** 2
+
     def patterns(self) -> Patterns:
         """Return the unknown patterns of these exposures."""
-        one, frame = self.leftover, self.starlight.shape
-        sees = jnp.array(self.stars)[:, None, None] >= 0
-        light = self.of_one_pattern()
-        each = [jnp.broadcast_to(part.size(light), frame) for part in one.parts]
-        power = jnp.where(sees, jnp.stack(each), 0.0) ** 2
+        one, power = self.leftover, self.power
         size = safe_sqrt(jnp.sum(power, axis=0)) * self.response_per_electron
         parts = ()
         if one.linked:
             # One pattern serves all exposures, so its links are those of their mean.
-            sees = sees[:, 0, 0]
+            sees = jnp.array(self.stars) >= 0
             some = sees & (self.live_time_s > 0)
             some = jnp.where(jnp.any(some), some, sees)[:, None, None]
             sizes = safe_sqrt(jnp.sum(jnp.where(some, power, 0.0), axis=1))
@@ -262,6 +266,25 @@ def _lod_arcsec(ready) -> Array | float:
     if diameter is None:
         diameter = 2 * jnp.sqrt(instrument.collecting_area_m2(telescope) / jnp.pi)
     return lambda_d_to_arcsec(1.0, instrument.rule.band.center_nm, diameter)
+
+
+def reach_lod(ready) -> Array:
+    """Return how far the window of an exposure goes along its axes, in lambda/D."""
+    axes = ready.detector.charge_grid.coordinates()
+    return jnp.max(jnp.stack([jnp.max(jnp.abs(x)) for x in axes])) / _lod_arcsec(ready)
+
+
+def fills(errors, sizes, reach) -> Array:
+    """Say whether a mirror has a ripple at each wave whose light falls into a window.
+
+    Args:
+        errors: The errors of the mirror.
+        sizes: Standard deviation of each ripple, in the shape of ``errors.ripples``.
+        reach: How far the window goes, in lambda/D.
+    """
+    waves = np.hypot(*(errors.cycles_per_m * errors.diameter_m).T)
+    some = jnp.any(sizes > 0, axis=(0, 1))
+    return (errors.waves >= reach) & jnp.all(some | (waves > reach))
 
 
 def light_of(

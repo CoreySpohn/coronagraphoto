@@ -97,8 +97,10 @@ from skyscapes.scene import Scene
 
 from coronagraphoto._leftover_light import (
     LeftoverLight,
+    fills,
     light_of,
     limit_moments,
+    reach_lod,
     refuse_own,
 )
 from coronagraphoto.exposure import (
@@ -442,9 +444,10 @@ class FrameScore(eqx.Module):
                 "one roll alone sees leftover light, which cannot tell a planet from a "
                 "speckle as wide as it. Add another roll or a reference star, or say "
                 "how near pixels go together: with Speckles as a part of the leftover, "
-                "or with near.law_near. An error of a few known shapes is no leftover: "
-                "make them modes of the drift with tau_s=inf, in a law with "
-                "squares=True"
+                "with unknown errors of the mirror whose ripples reach the edge of the "
+                "window, learned from these frames, or with near.law_near. An error of "
+                "a few known shapes is no leftover: make them modes of the drift with "
+                "tau_s=inf, in a law with squares=True"
             )
         return ". And ".join(why) or "nothing says that the quoted errors do not hold"
 
@@ -482,9 +485,9 @@ class FrameLaw(eqx.Module):
         apart: How far a place on the detector moves between two exposures, over its
             distance from the star, shape ``(leftovers, E, E)``. Infinite between two
             stars that show the whole pattern (``common=1``), zero between others, and
-            minus infinity for an exposure that a leftover does not have. A leftover
-            that links near pixels is not here, nor one beside unknown ripples of
-            ``Telescope.wavefront_error``, because those are the speckles.
+            minus infinity for an exposure that a leftover does not have. All others are
+            infinite where the law tells a speckle from errors of single pixels, as
+            :attr:`turned` says.
         leftover: For each group what its leftover is made of, or None.
         camera: What draws the exposures again at another drift.
     """
@@ -535,10 +538,15 @@ class FrameLaw(eqx.Module):
         """How far a place on the detector moves between two exposures of one leftover.
 
         Over its distance from the star. It is that of the two farthest rolls of one
-        star, and the least of all leftovers. Infinite where all of them link near
-        pixels, where the errors of the mirror are unknowns of the law, which tell a
-        speckle from a planet, and where a reference star shows the whole pattern
-        without the target.
+        star, and the least of all leftovers. Infinite where a reference star shows the
+        whole pattern without the target.
+
+        It is infinite too where the law tells light as wide as a speckle from errors of
+        single pixels, so that one roll is enough. Parts of a leftover that link near
+        pixels do that, and so do unknown errors of the mirror
+        (``Telescope.wavefront_error``) with ripples up to the edge of the window. Being
+        there is not enough: such light has to be at least as strong as what links no
+        pixels, or its size has to come from frames, which know the two apart.
         """
         return self._turned(np.ones(len(self.exposures), bool))
 
@@ -1689,7 +1697,7 @@ def law(
         raise ValueError(f"noise_charge needs one image for each of {list(names)}")
 
     groups = _groups_of(names, detectors, images)
-    laws, gains, lights = [], [], []
+    laws, gains, lights, apart = [], [], [], []
     for places, one in groups:
         line = lines[detectors[places[0]]]
         if len(places) < len(line[0]):  # the detector has other groups too
@@ -1709,6 +1717,10 @@ def law(
         lights.append(light)
         unknown = None if light is None else light.patterns()
         mine = [reads[i] for i in places]
+        if one is not None:
+            seen = [(cases[i], prepared[i]) for i in places]
+            tells = _tells_speckles(light, seen, response, mine, belief)
+            apart.append(_apart(one, exposures, prepared, tells))
         laws.append(SetLaw(mean, words, noise, unknown, response, belief, mine))
     pixels = laws[0] if len(laws) == 1 else GroupedLaw(laws, belief)
     alike = len({charge.shape for charge in charges}) == 1
@@ -1720,7 +1732,7 @@ def law(
         (*kept, *means),
         before,
         after,
-        _apart(images, exposures, prepared, cases),
+        jnp.stack(apart) if apart else jnp.zeros((0, len(names), len(names))),
         tuple(lights),
         _Camera(
             tuple(cases),
@@ -1732,26 +1744,47 @@ def law(
     )
 
 
-def _apart(images, exposures, prepared, cases) -> Array:
-    """Return ``FrameLaw.apart`` of a call."""
-    alone = {
-        exposure.identity
-        for exposure, case in zip(exposures, cases, strict=True)
-        if case.ripples() is None
-    }
+def _tells_speckles(light, seen, response, reads, belief) -> Array:
+    """Say whether a law knows light as wide as a speckle from errors of single pixels.
+
+    Args:
+        light: The leftover of some exposures.
+        seen: Each of these exposures, as :class:`_Case` and as numbers.
+        response: Their slopes in the unknowns that they read, ``(E, ny, nx, K)``.
+        reads: Which unknowns those are.
+        belief: What is believed of all unknowns.
+    """
+    power = light.power * light.response_per_electron**2
+    links = np.array([part.correlation is not None for part in light.leftover.parts])
+    linked, alone = jnp.sum(power[links]), jnp.sum(power[~links])
+    known = bool(light.leftover.learned_from)
+    tells = links.any() & (known | (linked >= alone))
+    power, whole, known = 0.0, True, True
+    for i, (case, ready) in enumerate(seen):
+        if light.stars[i] < 0:
+            continue
+        if (at := case.ripples()) is None:
+            return tells
+        errors = case.parts[1].wavefront_error
+        widths = jnp.linalg.norm(belief.root[np.array(reads[i])[at]], axis=1)
+        power += jnp.sum(response[i, ..., at.start : at.stop] ** 2 @ widths**2)
+        sizes = widths.reshape(errors.ripples.shape) * errors.deviations[:, None]
+        whole = whole & fills(errors, sizes, reach_lod(ready))
+        known = known and bool(errors.learned_from)
+    return tells | (whole & (known | (power >= alone)))
+
+
+def _apart(one, exposures, prepared, tells) -> Array:
+    """Return ``FrameLaw.apart`` of one leftover."""
     targets = np.array([e.target for e in exposures])
     alike = targets[:, None] == targets
     rolls = jnp.stack([one.pointing.at(0.5).roll_deg for one in prepared])
     moved = 2 * jnp.abs(jnp.sin(jnp.radians(rolls[:, None] - rolls) / 2))
-    apart = []
-    for one in images:
-        if not one.linked and alone & set(one.exposures):
-            mine = np.array([e.identity in one.exposures for e in exposures])
-            # A reference star with a pattern of its own is no other view of the target.
-            other = jnp.inf if one.common == 1 else 0.0
-            both = jnp.where(alike, moved, other)
-            apart.append(jnp.where(mine[:, None] & mine, both, -jnp.inf))
-    return jnp.stack(apart) if apart else jnp.zeros((0, *alike.shape))
+    mine = np.array([e.identity in one.exposures for e in exposures])
+    # A reference star with a pattern of its own is no other view of the target.
+    other = jnp.inf if one.common == 1 else 0.0
+    both = jnp.where(tells, jnp.inf, jnp.where(alike, moved, other))
+    return jnp.where(mine[:, None] & mine, both, -jnp.inf)
 
 
 def _images_of(image, exposures) -> tuple[Leftover, ...]:
