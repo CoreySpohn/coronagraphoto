@@ -34,6 +34,7 @@ from hwoutils.status import as_status, nonfinite_status
 from jaxtyping import Array, ArrayLike
 from optixstuff import FramePlan, Pointing
 from optixstuff.light import Passband, Wavefront
+from optixstuff.optics import AbstractOptics
 from priorities import Gaussian, Process
 
 from coronagraphoto.observatory import (
@@ -220,6 +221,18 @@ class PreparedExposure(eqx.Module):
         if diameter is None:
             return None
         return diameter / self.instrument.optics.diameter_m
+
+    @property
+    def optics(self) -> AbstractOptics:
+        """The optics of the instrument with the errors of the telescope's mirror.
+
+        All light of an exposure goes through these. ``instrument.optics`` is the
+        design, which says how wide the mirror is drawn and which points hold a sky.
+        """
+        errors, design = self.telescope.wavefront_error, self.instrument.optics
+        if errors is None:
+            return design
+        return design.with_errors(*errors.on(self.pupil_axes_m()))
 
     @property
     def passband(self) -> Passband:

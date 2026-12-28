@@ -429,7 +429,7 @@ def collect(
 @eqx.filter_jit(inline=jax.Inline.XLA_LATE)
 def _collect(ready, wavefront, nodes, time_bins, components) -> Collected:
     scene, instrument, detector = ready.scene, ready.instrument, ready.detector
-    optics, rule = instrument.optics, instrument.rule
+    optics, rule = ready.optics, instrument.rule
     if type(time_bins) is not int or time_bins < 1:
         raise ValueError("time_bins must be a positive integer")
     if time_bins > 1 and not detector.gaussian_reads:
@@ -889,7 +889,7 @@ def _response(ready, offset, moved_arcsec, wavefront, components, among_light):
     ``among_light`` takes them on top of all the light of the scene, else alone.
     """
     instrument, detector, plan = ready.instrument, ready.detector, ready.plan
-    rule, camera = instrument.rule, instrument.camera
+    optics, rule, camera = ready.optics, instrument.rule, instrument.camera
     grid = detector.cells() if camera is None else camera.cells()
     rest = grid, _wavefront(ready, wavefront), instrument.pose
     each = instrument.response(ready.telescope, detector) * rule.weights_nm
@@ -917,7 +917,7 @@ def _response(ready, offset, moved_arcsec, wavefront, components, among_light):
         nm, value = node[0], node[1] / len(places)
 
         def at(place):
-            draw, _ = instrument.optics.drawing(place, None, *rest)
+            draw, _ = optics.drawing(place, None, *rest)
             return _draw(draw, nm[None], value[None], path)
 
         image, _ = _sum(at, jnp.stack(places))

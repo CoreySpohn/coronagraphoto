@@ -41,7 +41,8 @@ from optixstuff.optics import AbstractOptics
 from optixstuff.placement import Placement
 from optixstuff.spectral import Band, Transmission, within_band
 from optixstuff.warm_surface import WarmSurface
-from optixstuff.wavefront_error import WavefrontError
+from optixstuff.wavefront_error import AbstractWavefrontError
+from optixstuff.wavefront_error_map import WavefrontErrorMap
 from orbix.observatory import AbstractObserver
 from priorities import Process
 
@@ -109,6 +110,11 @@ class Telescope(eqx.Module):
         unknown: Errors of the wavefront that no mode names, by name, as spectra on the
             entrance pupil. Instruments that name one of them see the same errors, in
             every filter and at every command of a mirror, which is known.
+        wavefront_error: The errors of this one mirror, or None. Every image of every
+            instrument is drawn with them, so a truth takes a draw of them, and a fit
+            frees their ``ripples`` and finds them from the light of the star. The other
+            fields that hold errors say how large they may be, and these say what they
+            are. Their ``diameter_m`` is the width of the mirror.
         warm_surfaces: What is warm ahead of the coronagraph, by name: the mirrors, and
             anything else that shines into the beam. Its light passes mask and stops as
             an even sky does, and then all losses of an instrument, so its emissivity is
@@ -124,8 +130,8 @@ class Telescope(eqx.Module):
             sky, and a pixel of a mirror s times as wide sees 1/s of the drawn angle.
             Pixels of a fixed angle, a mask of a fixed size in um at another focal
             ratio, and segments and gaps of a fixed size are another drawing: another
-            optic. Errors in ``unknown`` keep their spectrum in cycles per meter, so
-            a wider mirror has more ripples across it.
+            optic. Errors in ``unknown`` and in ``wavefront_error`` keep their spectrum
+            in cycles per meter, so a wider mirror has more ripples across it.
 
             The area is then made: the ``open_share`` of the optics times pi/4 D^2,
             and ``area_m2`` is None. Only for optics that do not say their open share
@@ -149,9 +155,10 @@ class Telescope(eqx.Module):
     pointing_error_mas: Array = eqx.field(
         default=(0.0, 0.0), converter=as_float_leaf, kw_only=True
     )
-    unknown: dict[str, WavefrontError] = eqx.field(
+    unknown: dict[str, AbstractWavefrontError] = eqx.field(
         default_factory=dict, converter=dict, kw_only=True
     )
+    wavefront_error: WavefrontErrorMap | None = eqx.field(default=None, kw_only=True)
     warm_surfaces: dict[str, WarmSurface] = eqx.field(
         default_factory=dict, converter=dict, kw_only=True
     )
@@ -167,7 +174,9 @@ class Telescope(eqx.Module):
         _require_type("observer", self.observer, (AbstractObserver, type(None)))
         _require_type("history", self.history, (WavefrontHistory, type(None)))
         for name, one in self.unknown.items():
-            _require_type(f"unknown[{name!r}]", one, WavefrontError)
+            _require_type(f"unknown[{name!r}]", one, AbstractWavefrontError)
+        errors = self.wavefront_error
+        _require_type("wavefront_error", errors, (WavefrontErrorMap, type(None)))
         for name, one in self.warm_surfaces.items():
             _require_type(f"warm_surfaces[{name!r}]", one, WarmSurface)
         if self.area_m2 is None and self.diameter_m is None:
@@ -192,6 +201,7 @@ class Telescope(eqx.Module):
             self.warm_surfaces,
             self.observer,
             self.history,
+            self.wavefront_error,
         )
 
 
@@ -678,6 +688,31 @@ def _require_sizes(telescope, instruments) -> None:
         )
 
 
+def _require_pupils(telescope, instruments) -> None:
+    """Refuse errors of the mirror that optics cannot draw, or of a smaller mirror."""
+    errors = telescope.wavefront_error
+    if errors is None:
+        return
+    for name, part in instruments.items():
+        if type(part.optics).with_errors is AbstractOptics.with_errors:
+            raise ValueError(
+                f"Telescope.wavefront_error holds errors of the mirror, and the optics "
+                f"of the instrument {name!r} ({type(part.optics).__name__}) have no "
+                "pupil to put them on. Take optics that propagate the field, or give "
+                "their errors as modes with names, in Telescope.drift"
+            )
+        width = telescope.diameter_m
+        width = part.optics.diameter_m if width is None else width
+        if width is None or not is_concrete(width):
+            continue
+        if float(width) > (1 + _SIZE_ROOM) * errors.diameter_m:
+            raise ValueError(
+                f"the errors in Telescope.wavefront_error are laid for a mirror of "
+                f"{errors.diameter_m:g} m, and the instrument {name!r} has one of "
+                f"{float(width):g} m: make them with diameter_m={float(width):g}"
+            )
+
+
 class _Slot:
     """Stands for one array of an observatory while a setting picks what it changes."""
 
@@ -754,6 +789,7 @@ class Observatory(eqx.Module):
                 with jax.ensure_compile_time_eval():
                     instrument.camera.check_detector(detector.array_grid)
         _require_sizes(self.telescope, self.instruments)
+        _require_pupils(self.telescope, self.instruments)
         for name, instrument in self.instruments.items():
             _require_area(name, self.telescope, instrument)
         for name, changed in self.settings.items():
@@ -931,6 +967,8 @@ class Observatory(eqx.Module):
         moves = f"drift in {', '.join(drift.names)}" if drift else "no drift"
         if (history := self.telescope.history) is not None:
             moves += f", a known history of {len(history.names)} modes"
+        if (errors := self.telescope.wavefront_error) is not None:
+            moves += f", errors of the mirror in {errors.ripples.size} ripples"
         lines = [f"telescope: {area}, {moves}{_warm(self.telescope)}"]
         for name, detector in self.detectors.items():
             ny, nx = detector.grid.shape

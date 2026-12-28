@@ -591,7 +591,8 @@ def reduce_to_apertures(
     if ready.instrument.camera is not None:
         raise ValueError("a circle on the frame of a spectrograph is no aperture")
     instrument, detector, frame = ready.instrument, ready.detector, offsets.frame
-    _require_diameter(instrument.optics, frame)
+    optics = ready.optics
+    _require_diameter(optics, frame)
     nodes_nm, grid = instrument.rule.nodes_nm, detector.cells()
     added = _wavefront(ready, wavefront)
     rest = jnp.asarray(nodes_nm), grid, added, instrument.pose
@@ -599,7 +600,7 @@ def reduce_to_apertures(
     shift = 0.0 if instrument.pose is None else instrument.pose.shift_arcsec
 
     def at_place(place):
-        image = instrument.optics.columns(place, None, *rest)
+        image = optics.columns(place, None, *rest)
         charge = detector.gather(image)
         at, on, leaked = _weigh_pixels(aperture, frame, detector, place + shift)
         if ideal:
@@ -655,7 +656,8 @@ def _made_of(ready, wavefront) -> tuple:
     arrays stand as :func:`_sum_parts`.
     """
     detector, instrument = ready.detector, ready.instrument
-    added = instrument.optics.point_wavefront(_wavefront(ready, wavefront))
+    optics = ready.optics
+    added = optics.point_wavefront(_wavefront(ready, wavefront))
     if added is not None and added.names:
         spread = added.spread_nm
         covariance = None if spread is None else spread @ spread.T
@@ -677,7 +679,7 @@ def _made_of(ready, wavefront) -> tuple:
         else as_float_leaf(hardware.pixel_pitch_um),
         hardware.ipc,
     )
-    made_of = instrument.optics, added, pixels, instrument.pose
+    made_of = optics, added, pixels, instrument.pose
     return jax.tree.map(_sum_parts, made_of)
 
 

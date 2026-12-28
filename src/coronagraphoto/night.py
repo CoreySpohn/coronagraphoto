@@ -20,6 +20,7 @@ from hwoutils.leaves import is_concrete
 from jax import Array
 from optixstuff.grids import PixelGrid
 from optixstuff.light import Pose, Wavefront
+from optixstuff.optics import AbstractOptics
 from skyscapes.light import sources
 from skyscapes.scene import Scene
 
@@ -39,7 +40,7 @@ from coronagraphoto.frames import (
     _slew,
 )
 from coronagraphoto.observation import positive_light
-from coronagraphoto.observatory import Instrument, Observatory
+from coronagraphoto.observatory import Observatory
 from coronagraphoto.visit import _drift_of
 
 __all__ = ["read_keys", "star_field", "take"]
@@ -121,7 +122,8 @@ class _StarFieldOf(eqx.Module):
     """What :func:`star_field` returns: a function that a file can hold."""
 
     names: tuple[str, ...] = eqx.field(static=True)
-    instrument: Instrument
+    optics: AbstractOptics
+    nodes_nm: Array
     at: Array
     diameter_arcsec: Array
     grid: PixelGrid
@@ -135,10 +137,10 @@ class _StarFieldOf(eqx.Module):
             wavefront = wavefront + self.rest
 
         def at_place(shift):
-            return self.instrument.optics.fields(
+            return self.optics.fields(
                 self.at,
                 self.diameter_arcsec,
-                self.instrument.rule.nodes_nm,
+                self.nodes_nm,
                 self.grid,
                 wavefront,
                 Pose(shift),
@@ -180,6 +182,7 @@ def star_field(
     """
     names, instrument, grid = tuple(names), ready.instrument, ready.detector.grid
     rule, rest = instrument.rule, None
+    optics, nodes_nm = ready.optics, jnp.asarray(rule.nodes_nm)
     if (held := ready.known_wavefront()) is not None:
         rows = [i for i, name in enumerate(held.names) if name not in names]
         others = [held.names[i] for i in rows]
@@ -198,5 +201,5 @@ def star_field(
     if instrument.pose is not None:
         places = places + instrument.pose.shift_arcsec
     return _StarFieldOf(
-        names, instrument, at, diameter_arcsec, grid, rest, root, places
+        names, optics, nodes_nm, at, diameter_arcsec, grid, rest, root, places
     )

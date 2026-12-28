@@ -551,7 +551,7 @@ def _view_stars(exposures, ready, patches, drift):
         zip(exposures, ready, patches, strict=True)
     ):
         instrument = one.instrument
-        optics, nodes_nm = instrument.optics, jnp.asarray(instrument.rule.nodes_nm)
+        optics, nodes_nm = one.optics, jnp.asarray(instrument.rule.nodes_nm)
         where = one.telescope.observer, one.pointing
         place, diameter, flux = _find_star(
             one.scene, one.passband, one.start_s, one.stop_s, *where
