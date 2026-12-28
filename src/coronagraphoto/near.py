@@ -38,7 +38,7 @@ from jax.scipy.linalg import block_diag, solve_triangular
 from jax.typing import ArrayLike
 from optixstuff.light import Lattice, Wavefront
 from optixstuff.starlight import Ripples, Starlight, spread_power, wave_axis
-from priorities import Factor, Gaussian, product_correlation
+from priorities import Factor, Gaussian, Process, product_correlation
 from skyscapes.light import sources
 from skyscapes.scene import Scene
 
@@ -592,8 +592,8 @@ def _view_stars(exposures, ready, patches, drift):
     return views, view
 
 
-def _check(exposures, ready, state, drift) -> None:
-    """Refuse what this law does not hold."""
+def _check(exposures, ready, state, drift) -> Process:
+    """Refuse what this law does not hold, and return the drift."""
     for one, exposure in zip(ready, exposures, strict=True):
         if one.instrument.unknown is None:
             raise ValueError(
@@ -619,7 +619,7 @@ def _check(exposures, ready, state, drift) -> None:
             "this law takes a drift whose pieces are pushed apart from each other, and "
             "the drift of this telescope has noise that they share (Process.stir)"
         )
-    _require_settled(state, drift)
+    return _require_settled(state, drift)
 
 
 def law_near(
@@ -668,8 +668,7 @@ def law_near(
     if state is None:
         state = settled(sky, observatory)
     ready = prepare_all(sky, observatory, exposures)
-    drift = _drift_of(observatory.telescope)
-    _check(exposures, ready, state, drift)
+    drift = _check(exposures, ready, state, _drift_of(observatory.telescope))
     joint = law(
         sky, observatory, exposures, state,
         nodes=nodes, time_bins=time_bins, drift_slopes=False,

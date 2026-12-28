@@ -343,8 +343,16 @@ def test_squares_need_a_drift_that_has_settled():
     pair = visit("a", 0.0, 70), visit("b", 1500.0, 110)
     first = law_of(observatory, pair[:1])
     score, state = first.given(frames_of(first.pixels.center, pair[:1]))
-    with pytest.raises(ValueError, match="has seen frames"):
-        law(SKY, observatory, pair[1:], state, squares=True)
+    # A score may tell the square of a mode, and leave its mean and width.
+    seen = replace(settled(SKY, observatory), learned=jnp.array(True))
+    for known in (state, seen):
+        with pytest.raises(ValueError, match="has seen frames"):
+            law(SKY, observatory, pair[1:], known, squares=True)
+    traced = eqx.filter_jit(
+        lambda known: law(SKY, observatory, pair[1:], known, squares=True).charge
+    )
+    with pytest.raises(RuntimeError, match="has seen frames"):
+        traced(state)
     with pytest.raises(ValueError, match="leave out about"):
         law_of(observatory, pair[:1], about=score.belief, squares=True)
     kick = Gaussian(("defocus",), [1.0], [[0.5]])

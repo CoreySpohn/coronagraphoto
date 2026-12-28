@@ -1216,18 +1216,23 @@ def _believe_products(names, drift: Process, starts_s, stops_s) -> Gaussian:
     return Gaussian.from_covariance(names, jnp.zeros(len(names)), covariance)
 
 
-def _require_settled(state: State, drift: Process) -> None:
-    """Refuse a state in which the drift is not as it is when nobody has looked."""
-    modes = state.belief.select(drift.names)
-    if is_concrete((modes, drift)):
-        width = np.sqrt(np.sum(np.asarray(modes.root) ** 2, axis=1))
-        if np.any(np.asarray(modes.mean)) or not np.allclose(
-            width, drift.sigma, rtol=_ROUNDED, atol=0
-        ):
-            raise ValueError(
-                "this law takes a settled drift, and the state has seen frames. Score "
-                "all exposures in one call"
-            )
+def _require_settled(state: State, drift: Process) -> Process:
+    """Return the drift, and refuse a state in which it is not as nobody has seen it.
+
+    A score can tell the square of a mode and leave its mean and width as they were, so
+    the moments alone do not say whether there was one.
+    """
+    with jax.ensure_compile_time_eval():
+        modes = state.belief.select(drift.names)
+        width = jnp.linalg.norm(modes.root, axis=1)
+        settled = jnp.isclose(width, drift.sigma, rtol=_ROUNDED, atol=0)
+        settled = settled & (modes.mean == 0) & ~state.learned
+    return refuse_if(
+        ~settled,
+        drift,
+        "this law takes a settled drift, and the state has seen frames. Score all "
+        "exposures in one call",
+    )
 
 
 def _copy_shared(sky, observatory, shared):
@@ -1403,7 +1408,7 @@ def law(
                 "squares take a drift that has settled, about its own mean: leave out "
                 "about, and score exposures after a slew without squares"
             )
-        _require_settled(state, drift)
+        drift = _require_settled(state, drift)
     head = timeline[0].members[0]
     first_s = prepared[head].start_s
     clock_s = first_s if state.clock_s is None else state.clock_s
