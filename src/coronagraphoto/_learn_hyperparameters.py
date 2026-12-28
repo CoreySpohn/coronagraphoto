@@ -51,8 +51,8 @@ class Learned(eqx.Module):
             rms of the path.
         errors: Standard deviation of each of these, by the same names. For a size it is
             about its relative error. A size is the most probable one, and that lies low
-            on average, by a third of this error in trials with one frame of 121 pixels.
-            The error covers it. **Infinite for a number that the frames do not
+            on average, by 0.4 of this error over 1500 frames of 121 pixels each. The
+            error covers it. **Infinite for a number that the frames do not
             tell**: none of it, or a far larger one, is as likely within two standard
             deviations, or another number can take its place.
     """
