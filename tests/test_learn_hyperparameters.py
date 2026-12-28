@@ -33,7 +33,7 @@ def drop_programs():
     jax.clear_caches()
 
 
-def of(kind, sky=None, image=None, sd=1.0, path_only=None, **told):
+def of(kind, sky=None, image=None, sd=1.0, path_only=None, free=True, **told):
     """Return the law of two rolls for mirrors of a kind, about one without errors."""
     scene, observatory = hole(unknown=None, sigma_nm=1e-6, star=STAR)
     path_only = not np.any(kind.amplitude) if path_only is None else path_only
@@ -44,7 +44,8 @@ def of(kind, sky=None, image=None, sd=1.0, path_only=None, **told):
     camera = replace(camera, optics=replace(camera.optics, point_star_arcsec=0.01))
     observatory = replace(observatory, telescope=mirror, instruments={"band": camera})
     sky = scene if sky is None else sky
-    state = settled(sky, observatory, [replace(RIPPLES, sd=jnp.asarray(sd))])
+    unknown = [replace(RIPPLES, sd=jnp.asarray(sd))] if free else []
+    state = settled(sky, observatory, unknown)
     return law(sky, observatory, ROLLS, state, image=image, drift_slopes=False)
 
 
@@ -133,6 +134,15 @@ def test_mirror_and_leftover_are_learned_together():
     # What nobody states goes into what is stated.
     path = "wavefront_error.path"
     assert alone.moved[path] > found.moved[path] + 0.1
+
+
+@pytest.mark.medium(reason="two laws")
+def test_a_law_that_has_the_speckles_as_unknowns_needs_no_second_roll():
+    """Fails if errors of each pixel alone put a mark on a law that knows the mirror."""
+    image = Leftover(NAMES, PixelErrors(0.01))
+    known, free = (of(TRUTH, image=image, free=free) for free in (False, True))
+    assert 0 < known.turned < 2
+    assert free.turned == np.inf
 
 
 @pytest.mark.medium(reason="learning from three visits")

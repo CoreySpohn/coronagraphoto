@@ -162,17 +162,10 @@ def learn_hyperparameters(
 def _mirror_of(joint) -> "_Mirror | None":
     """Return the errors of the mirror, if they are an unknown of the law."""
     case = joint.camera.cases[0]
+    if (at := case.ripples()) is None:
+        return None
     errors = case.parts[1].wavefront_error
-    if errors is None:
-        return None
-    leaves, first = jax.tree.leaves(case.parts), 0
-    for at in case.moved:
-        if leaves[at] is errors.ripples:
-            break
-        first += leaves[at].size
-    else:
-        return None
-    mine = np.array(joint.pixels.reads[0][first : first + errors.ripples.size])
+    mine = np.array(joint.pixels.reads[0])[at]
     prior = joint.pixels.belief
     if is_concrete(prior):
         root = np.asarray(prior.root)

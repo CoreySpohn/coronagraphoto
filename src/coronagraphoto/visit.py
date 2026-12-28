@@ -328,10 +328,11 @@ class FrameScore(eqx.Module):
         left_out: What the line leaves out: the mean record at the drift that was found,
             averaged over what is not known of it, less the line there. Zero where there
             is no data. As ``FrameLaw.pixels`` takes data.
-        one_view: Whether one roll alone sees leftover light that links no pixels, and
-            an exposure without a good pixel sees nothing. An unknown error of only a
-            few shapes spoils an error as much, with any rolls, and nothing here sees
-            it: see :class:`~coronagraphoto.leftover.Leftover`.
+        one_view: Whether one roll alone sees leftover light that links no pixels, in a
+            law that has no error of the mirror as an unknown (``FrameLaw.turned``). An
+            exposure without a good pixel sees nothing. An unknown error of only a few
+            shapes spoils an error as much, with any rolls, and nothing here sees it:
+            see :class:`~coronagraphoto.leftover.Leftover`.
         squares: Whether the law held the squares of the drift.
     """
 
@@ -437,7 +438,8 @@ class FrameLaw(eqx.Module):
             distance from the star, shape ``(leftovers, E, E)``. Infinite between two
             stars that show the whole pattern (``common=1``), zero between others, and
             minus infinity for an exposure that a leftover does not have. A leftover
-            that links near pixels is not here.
+            that links near pixels is not here, nor one beside unknown ripples of
+            ``Telescope.wavefront_error``, because those are the speckles.
         leftover: For each group what its leftover is made of, or None.
         camera: What draws the exposures again at another drift.
     """
@@ -464,7 +466,9 @@ class FrameLaw(eqx.Module):
 
         Over its distance from the star. It is that of the two farthest rolls of one
         star, and the least of all leftovers. Infinite where all of them link near
-        pixels, and where a reference star shows the whole pattern without the target.
+        pixels, where the errors of the mirror are unknowns of the law, which tell a
+        speckle from a planet, and where a reference star shows the whole pattern
+        without the target.
         """
         return self._turned(np.ones(len(self.exposures), bool))
 
@@ -944,6 +948,16 @@ class _Case(eqx.Module):
         leaves = jax.tree.leaves(self.parts)
         return jnp.concatenate((jnp.zeros(0), *(leaves[i].ravel() for i in self.moved)))
 
+    def ripples(self) -> range | None:
+        """Return which shared values are the errors of the mirror, if any are."""
+        leaves, first = jax.tree.leaves(self.parts), 0
+        errors = self.parts[1].wavefront_error
+        for i in self.moved:
+            if errors is not None and leaves[i] is errors.ripples:
+                return range(first, first + leaves[i].size)
+            first += leaves[i].size
+        return None
+
     def ready(self, values) -> PreparedExposure:
         """Return the exposure with other shared values."""
         leaves, structure = jax.tree.flatten(self.parts)
@@ -1419,7 +1433,7 @@ def law(
         (*kept, *means),
         before,
         after,
-        _apart(images, exposures, prepared),
+        _apart(images, exposures, prepared, cases),
         tuple(lights),
         _Camera(
             tuple(cases),
@@ -1432,15 +1446,20 @@ def law(
     )
 
 
-def _apart(images, exposures, prepared) -> Array:
+def _apart(images, exposures, prepared, cases) -> Array:
     """Return ``FrameLaw.apart`` of a call."""
+    alone = {
+        exposure.identity
+        for exposure, case in zip(exposures, cases, strict=True)
+        if case.ripples() is None
+    }
     targets = np.array([e.target for e in exposures])
     alike = targets[:, None] == targets
     rolls = jnp.stack([one.pointing.at(0.5).roll_deg for one in prepared])
     moved = 2 * jnp.abs(jnp.sin(jnp.radians(rolls[:, None] - rolls) / 2))
     apart = []
     for one in images:
-        if not one.linked:
+        if not one.linked and alone & set(one.exposures):
             mine = np.array([e.identity in one.exposures for e in exposures])
             # A reference star with a pattern of its own is no other view of the target.
             other = jnp.inf if one.common == 1 else 0.0
