@@ -725,6 +725,8 @@ def law_near(
             at = patch.rows, patch.columns
             edge = (noise.before.shape[1] - detector.grid.shape[0]) // 2
             before = noise.before[k][patch.from_y + edge, patch.from_x + edge]
+            # A full pixel has no variance. ``status`` marks the records that hold it.
+            before = jnp.where(jnp.isfinite(before), before, 0.0)
             blurred = (patch.coupling * before) @ patch.coupling.T
             # What one electron in every pixel adds to a record away from an edge.
             even = jnp.ones(charges[k].shape)

@@ -13,7 +13,7 @@ from chargedup import InterpixelCapacitance
 from chargedup.counting import CountingDetector
 from chargedup.integration import IntegratingDetector
 from hwoutils.conversions import lambda_d_to_arcsec
-from hwoutils.status import PIXEL_UNKNOWN
+from hwoutils.status import PIXEL_UNKNOWN, is_unknown
 from optixstuff import FramePlan
 from optixstuff.grids import PixelGrid
 from optixstuff.light import BandRule, Pose, Wavefront
@@ -434,6 +434,34 @@ def test_a_bad_pixel_and_frames_of_another_visit():
     for given in (frames[:1], [*frames, frames[0]], [*frames, stranger]):
         with pytest.raises(ValueError, match="one frame of each"):
             near.given(given)
+
+
+@pytest.mark.medium(reason="four laws near a planet")
+@pytest.mark.parametrize("coupled", [0, 1])
+def test_a_full_pixel_costs_no_more_than_the_records_that_hold_it(coupled):
+    """Fails if a pixel that fills up takes the noise of all the others with it.
+
+    A pixel beside the planet holds next to nothing. It is lost, and so is a neighbor
+    that holds some of its charge. The other records are those of a chip on which it is
+    not full, with the same errors and the same chance.
+    """
+    ipc = InterpixelCapacitance([[0.02, 0, 0.01]]) if coupled else None
+    whole = near_planet(*hole(unknown={}, ipc=ipc, full_well_e=1e9), reach_lod=0.7)
+    rows, columns = (part[part.size // 2] for part in whole.pixels[0])
+    wells = np.full((13, 13), 1e9)
+    wells[rows, columns] = 1e-3
+    full = near_planet(*hole(unknown={}, ipc=ipc, full_well_e=wells), reach_lod=0.7)
+    lost = np.concatenate(
+        [(y == rows) & (abs(x - columns) <= coupled) for y, x in whole.pixels]
+    )
+    np.testing.assert_array_equal(is_unknown(full.status), lost)
+    rest = np.ix_(~lost, ~lost)
+    np.testing.assert_allclose(full.covariance()[rest], whole.covariance()[rest])
+    data = whole.mean + 3.0
+    found, expected = (one.score(data, full.status)[1] for one in (full, whole))
+    np.testing.assert_allclose(found, expected)
+    (name,) = whole.belief.names
+    assert whole.width(name) < full.width(name) < jnp.inf
 
 
 @pytest.mark.medium(reason="two laws near a planet")
