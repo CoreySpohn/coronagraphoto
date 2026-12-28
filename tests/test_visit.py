@@ -102,7 +102,8 @@ def telescope(
     else:
         chip = IntegratingDetector(Hardware(shape=(n, n), **pixels), offset_e=3.0)
     memory_s = jnp.array([1500.0, 3000.0])[-len(modes) :]
-    drift = Process(modes, jnp.full(len(modes), sigma_nm), memory_s)
+    sigma = jnp.full(len(modes), sigma_nm)
+    drift = Process(modes, sigma, memory_s) if modes else None
     rule = BandRule.from_band(BAND, order=1)
     gain = Transmission([3300, 3303, 3306, 3310], [0.2, 0.9, 0.3, 0.6])
     observatory = Observatory(
@@ -334,6 +335,66 @@ def test_the_law_is_a_dense_normal_law(pixels):
         atol=tol * 10,
     )
     assert not np.any(solved[~used])
+
+
+@vv.case("joint-likelihood", "code-verification")
+@pytest.mark.medium(reason="two pixel laws and the light behind the planets")
+@pytest.mark.parametrize("rule", ["slopes", "held", "squares", "still"])
+def test_light_drawn_once_gives_the_law_of_the_whole_sky(rule):
+    """Fails if a law beside a backdrop misses light, a slope, a status or the star.
+
+    The backdrop comes from a sky whose planet is dark, and stands beside a planet that
+    shines. A shared value is the brightness of that planet, and the others change the
+    light of both parts. Star and planet together fill a pixel that neither fills alone.
+    ``still`` has no drift, and ``squares`` no slews.
+    """
+    modes, four = () if rule == "still" else MODES, FOUR
+    observatory = telescope(modes, n=4, full_well_e=1250.0)
+    if rule in ("still", "squares"):
+        four = [replace(exposure, slew_kick_nm=None) for exposure in FOUR]
+    rules = dict(
+        image=Leftover(("one", "two", "three"), floor=3e-9, common=1),
+        drift_slopes=rule != "held",
+        squares=rule == "squares",
+    )
+    sky, dark = (SKY | {"a": system(contrast=c)} for c in (2e-3, 0.0))
+    before = settled(sky, observatory, SHARED)
+    alone = law(dark, observatory, four, before, **rules)
+    whole = law(sky, observatory, four, before, **rules)
+    parts = law(sky, observatory, four, before, backdrop=alone.backdrop(), **rules)
+    full = whole.pixels.status[0] != alone.pixels.status[0]
+    assert np.any(full) and np.max(whole.charge[0] - alone.charge[0]) < 1250
+
+    def numbers(joint):
+        return jax.tree.leaves(eqx.filter(replace(joint, camera=None), eqx.is_array))
+
+    for one, other in zip(numbers(whole), numbers(parts), strict=True):
+        size = np.max(np.abs(one), initial=0, where=np.isfinite(one))
+        np.testing.assert_allclose(other, one, atol=1e-11 * size, rtol=0)
+
+
+def test_a_backdrop_of_another_point_is_refused():
+    """Fails if the light of another drift, or of another visit, is taken as this one's.
+
+    The slopes of the backdrop hold near the point where it was drawn, and nowhere else.
+    Its status words are those of the law.
+    """
+    observatory = telescope(n=2)
+    behind = law(SKY, observatory, FOUR[3:]).backdrop()
+    words = behind[0].status.at[1, 0].set(REJECTED)
+    marked = law(
+        SKY, observatory, FOUR[3:], backdrop=[replace(behind[0], status=words)]
+    )
+    np.testing.assert_array_equal(marked.pixels.status[0] != 0, [[0, 0], [1, 0]])
+    with pytest.raises(ValueError, match="one for each of 2 exposures, not 1"):
+        law(SKY, observatory, FOUR[2:], backdrop=behind)
+    with pytest.raises(ValueError, match="for a law without squares"):
+        law(SKY, observatory, FOUR[3:], backdrop=behind, squares=True)
+    drift = observatory.telescope.drift
+    wild = replace(drift, sigma=2 * drift.sigma)
+    other = eqx.tree_at(lambda o: o.telescope.drift, observatory, wild)
+    with pytest.raises(RuntimeError, match="about another drift"):
+        law(SKY, other, FOUR[3:], backdrop=behind)
 
 
 @vv.case("joint-likelihood", "code-verification")
