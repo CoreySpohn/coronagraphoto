@@ -72,7 +72,7 @@ from jax import Array
 from jax.scipy.linalg import block_diag
 from jax.typing import ArrayLike
 from optixstuff.history import WavefrontHistory
-from optixstuff.light import Wavefront
+from optixstuff.light import Image, Wavefront
 from priorities import (
     Gaussian,
     GridNoise,
@@ -104,6 +104,7 @@ from coronagraphoto.observatory import Observatory
 __all__ = [
     "MISFIT_LIMIT",
     "SHIFT_LIMIT",
+    "Backdrop",
     "FrameLaw",
     "FrameScore",
     "Shared",
@@ -444,6 +445,31 @@ class FrameLaw(eqx.Module):
     apart: Array = eqx.field(converter=as_float_leaf)
     leftover: tuple[LeftoverLight | None, ...]
     camera: "_Camera"
+
+    def backdrop(self) -> "tuple[Backdrop, ...]":
+        """Draw all light but that of the planets once, for many laws beside this one.
+
+        A fit of an orbit makes a law for each trial, and only the planets differ. The
+        image of a star under a drift is most of the work, and it is the same in all::
+
+            behind = law(sky, observatory, exposures).backdrop()
+            for trial in skies:
+                law(trial, observatory, exposures, backdrop=behind)
+
+        Returns:
+            One for each exposure, in the order of the call.
+        """
+        camera = self.camera
+        sizes = [case.here().size for case in camera.cases]
+        rules = max(sizes, default=0), camera.squares, dict(camera.options)
+        drawn, row = _on_each_detector(_behind, camera.cases, camera.detectors, *rules)
+        behind = []
+        for name, i, size in zip(camera.detectors, row, sizes, strict=True):
+            one = jax.tree.map(lambda x, i=i: x[i], drawn[name])
+            here, *there = one.point
+            shared = one.shared[..., :size]
+            behind.append(replace(one, point=(here[:size], *there), shared=shared))
+        return tuple(behind)
 
     def _state(self, belief: Gaussian) -> State:
         """Return the state at the end for a belief about the unknowns of ``pixels``."""
@@ -981,24 +1007,150 @@ def _pairs(count: int) -> tuple[np.ndarray, np.ndarray]:
     return np.triu_indices(count)
 
 
-def _expand(case: _Case, width: int, slopes: bool, squares: bool, options: dict):
+def _slopes(function, point):
+    """Return values, slopes along the last axis, and the rest of the output."""
+
+    def along(tangent):
+        value, slope, rest = jax.jvp(function, (point,), (tangent,), has_aux=True)
+        return value, slope, rest
+
+    axes = (None, -1, None)  # the values are the same along every tangent
+    return jax.vmap(along, out_axes=axes)(jnp.eye(point.size))
+
+
+def _bends(function, point) -> Array:
+    """Return what each product of two unknowns adds to an image, on the last axis."""
+    i, j = _pairs(point.size)
+
+    def bend(pair):
+        """Return the second derivative along two unknowns."""
+        one, other = pair
+
+        def slope(x):
+            return jax.jvp(function, (x,), (one,))[1]
+
+        return jax.jvp(slope, (point,), (other,))[1]
+
+    unit = jnp.eye(point.size)
+    bends = jax.lax.map(bend, (unit[i], unit[j]))
+    return jnp.moveaxis(bends, 0, -1) * np.where(i == j, 0.5, 1.0)
+
+
+class Backdrop(eqx.Module):
+    """All light of an exposure but that of the planets, near the point of its law.
+
+    :meth:`FrameLaw.backdrop` draws it. A law that is given it draws the planets alone
+    and has the same numbers.
+
+    Attributes:
+        point: Where it was drawn: the shared values, and with a drift the mean
+            wavefront of the window and the covariance of its scatter.
+        charge: Mean charge, ``(ny, nx)``.
+        status: Its status words.
+        still: The charge without the scatter of the drift.
+        shared: Slopes of the charge in the shared values, ``(ny, nx, S)``.
+        modes: Slopes of ``still`` in the modes, ``(ny, nx, M)``.
+        products: What each product of two modes adds to it, for a law with squares.
+        star: Charge of the star alone, and its electrons in all, for leftover light.
+    """
+
+    point: tuple[Array, ...]
+    charge: Array
+    status: Array
+    still: Array
+    shared: Array
+    modes: Array
+    products: Array | None
+    star: tuple[Array, Array]
+
+    def beside(self, planets: Image, values, mean_nm, scatter: bool) -> Image:
+        """Return the charge of all light, near the point.
+
+        Args:
+            planets: Charge of the planets.
+            values: The shared values.
+            mean_nm: Mean wavefront of the window.
+            scatter: Whether the wavefront scatters in the window.
+        """
+        if scatter:
+            charge = self.charge + self.shared @ (values - self.point[0])
+        else:
+            away = mean_nm - self.point[1]
+            charge = self.still + self.modes @ away
+            if self.products is not None:
+                i, j = _pairs(away.size)
+                charge = charge + self.products @ (away[i] * away[j])
+        words = planets.status | self.status
+        return replace(planets, data=planets.data + charge, status=words)
+
+
+def _point(case: _Case) -> tuple[Array, ...]:
+    """Return where the light of an exposure is drawn, as in :class:`Backdrop`."""
+    if case.drift is None:
+        return (case.here(),)
+    spread = case.drift.spread_nm
+    return case.here(), case.drift.mean_nm, spread @ spread.T
+
+
+def _behind(case: _Case, width: int, squares: bool, options: dict) -> Backdrop:
+    """Draw all light of an exposure but that of the planets.
+
+    What belongs to the shared values is filled up to ``width`` of them.
+    """
+    drift, here = case.drift, case.here()
+    fill = (0, width - here.size)
+    point = jnp.pad(here, fill), *_point(case)[1:]
+    names = tuple(name for name in COMPONENTS if name != "planets")
+
+    def draw(values, mean_nm, spread_nm):
+        wavefront = None
+        if drift is not None:
+            wavefront = Wavefront(drift.names, mean_nm, spread_nm)
+        light = collect(case.ready(values), wavefront, components=names, **options)
+        star = light.charge.data[COMPONENTS.index("star")], light.starlight_e
+        charge = light.total()
+        return charge.data, (charge.status, star)
+
+    if drift is None:
+        charge, shared, (status, star) = _slopes(lambda x: draw(x, None, None), here)
+        shared = jnp.pad(shared, ((0, 0), (0, 0), fill))
+        none = jnp.zeros((*charge.shape, 0))
+        return Backdrop(point, charge, status, charge, shared, none, None, star)
+    there, spread = drift.mean_nm, drift.spread_nm
+    charge, shared, rest = _slopes(lambda x: draw(x, there, spread), here)
+    shared = jnp.pad(shared, ((0, 0), (0, 0), fill))
+    still, modes, _ = _slopes(lambda nm: draw(here, nm, None), there)
+    products = _bends(lambda nm: draw(here, nm, None)[0], there) if squares else None
+    status, star = rest
+    return Backdrop(point, charge, status, still, shared, modes, products, star)
+
+
+def _expand(item, width: int, slopes: bool, squares: bool, options: dict):
     """Return the line that stands for the record of an exposure, and its light.
 
     The line is its value where all unknowns are zero, and its slopes: first those in
     the shared values, filled up to ``width`` columns, then those in the modes. Without
     ``slopes`` it stays at the predicted modes, and has no columns for them. With
     ``squares`` those in the products of two modes follow.
+
+    An item is the exposure, and its :class:`Backdrop` or None.
     """
+    case, behind = item
     drift, here = case.drift, case.here()
     there = jnp.zeros(0) if drift is None else drift.mean_nm
+    names = COMPONENTS if behind is None else ("planets",)
 
     def predict(values, mean_nm, spread_nm):
         wavefront = None
         if drift is not None:
             wavefront = Wavefront(drift.names, mean_nm, spread_nm)
         ready = case.ready(values)
-        light = collect(ready, wavefront, **options)
+        light = collect(ready, wavefront, components=names, **options)
         charge = light.total()
+        starlight = light.charge.data[COMPONENTS.index("star")], light.starlight_e
+        if behind is not None:
+            scatter, starlight = drift is None or spread_nm is not None, behind.star
+            charge = behind.beside(charge, values, mean_nm, scatter)
         record = read(ready, charge)
         # What one electron in every pixel adds, away from an edge that loses charge.
         even = jnp.ones(charge.data.shape)
@@ -1006,48 +1158,49 @@ def _expand(case: _Case, width: int, slopes: bool, squares: bool, options: dict)
         gain = jnp.max(each)
         # A pixel that counts, and couples to no other, adds less the fuller it is.
         adds = gain[None, None] if ready.detector.gaussian_reads else each
-        starlight = light.charge.data[COMPONENTS.index("star")], light.starlight_e, adds
-        rest = record.status, charge.data, starlight, gain
+        rest = record.status, charge.data, (*starlight, adds), gain
         return record.data, rest
 
-    def line(function, point):
-        """Return values, slopes along the last axis, and the rest of the output."""
-
-        def along(tangent):
-            value, slope, rest = jax.jvp(function, (point,), (tangent,), has_aux=True)
-            return value, slope, rest
-
-        axes = (None, -1, None)  # the values are the same along every tangent
-        return jax.vmap(along, out_axes=axes)(jnp.eye(point.size))
-
     spread = None if drift is None else drift.spread_nm
-    mean, shared, rest = line(lambda values: predict(values, there, spread), here)
+    mean, shared, rest = _slopes(lambda values: predict(values, there, spread), here)
     # The scatter is of second order already. It changes a slope at third order, and
     # would make each of these images as dear as the mean.
     modes = jnp.zeros((*mean.shape, 0))
     if slopes:
-        _, modes, _ = line(lambda nm: predict(here, nm, None), there)
+        _, modes, _ = _slopes(lambda nm: predict(here, nm, None), there)
         mean = mean - modes @ there
     mean = mean - shared @ here
     idle = jnp.zeros((*mean.shape, width - here.size))
     products = jnp.zeros((*mean.shape, 0))
     if squares:
-        i, j = _pairs(there.size)
-
-        def bend(pair):
-            """Return the second derivative of the record along two modes."""
-            one, other = pair
-
-            def slope(nm):
-                return jax.jvp(lambda x: predict(here, x, None)[0], (nm,), (one,))[1]
-
-            return jax.jvp(slope, (there,), (other,))[1]
-
-        unit = jnp.eye(there.size)
-        bends = jax.lax.map(bend, (unit[i], unit[j]))
-        products = jnp.moveaxis(bends, 0, -1) * np.where(i == j, 0.5, 1.0)
+        products = _bends(lambda nm: predict(here, nm, None)[0], there)
     response = jnp.concatenate((shared, idle, modes, products), axis=-1)
     return mean, response, *rest
+
+
+def _require_drawn_here(backdrop, cases, squares: bool) -> tuple:
+    """Return the backdrops of a call, or refuse those of another one."""
+    if backdrop is None:
+        return (None,) * len(cases)
+    backdrop = tuple(backdrop)
+    if len(backdrop) != len(cases):
+        raise ValueError(
+            f"backdrop needs one for each of {len(cases)} exposures, not "
+            f"{len(backdrop)}"
+        )
+    if squares and any(one.products is None for one in backdrop):
+        raise ValueError("the backdrop was drawn for a law without squares")
+    known = []
+    for one, case in zip(backdrop, cases, strict=True):
+        same = eqx.tree_equal(one.point, _point(case), rtol=_ROUNDED, atol=_ROUNDED)
+        charge = eqx.error_if(
+            one.charge,
+            ~jnp.asarray(same),
+            "the backdrop was drawn at other shared values, or about another drift, "
+            "than this law stands at. Draw it anew",
+        )
+        known.append(replace(one, charge=charge))
+    return tuple(known)
 
 
 @eqx.filter_jit
@@ -1161,6 +1314,7 @@ def law(
     time_bins: int = 1,
     drift_slopes: bool = True,
     squares: bool = False,
+    backdrop: "Iterable[Backdrop] | None" = None,
 ) -> FrameLaw:
     """Return the joint law of the records of some exposures.
 
@@ -1216,6 +1370,9 @@ def law(
             ``M (M + 1) / 2`` more images of each exposure, which stay in memory, and as
             many unknowns. The drift has to be settled: no slews, no state that has seen
             frames, and no ``about``.
+        backdrop: What :meth:`FrameLaw.backdrop` of the law of another sky returned,
+            or None. That sky and all else of the call may differ from these in the
+            planets and the noise alone. Then only the planets are drawn.
     """
     exposures = tuple(exposures)
     names = tuple(exposure.identity for exposure in exposures)
@@ -1325,8 +1482,9 @@ def law(
         reads[i] += [*idle, *(own if drift_slopes else ()), *products]
 
     options = dict(nodes=nodes, time_bins=time_bins)
+    items = list(zip(cases, _require_drawn_here(backdrop, cases, squares), strict=True))
     lines, row = _on_each_detector(
-        _expand, cases, detectors, len(widest), drift_slopes, squares, options
+        _expand, items, detectors, len(widest), drift_slopes, squares, options
     )
     after = replace(
         before, clock_s=end_s, predicted=predicted, belief=belief.select(kept)
