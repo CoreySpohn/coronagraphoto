@@ -12,6 +12,7 @@ import pytest
 from chargedup import IntegratingDetector as Hardware
 from chargedup import InterpixelCapacitance
 from chargedup.integration import IntegratingDetector
+from coronachrome import LensletSpectrograph, RoundSpots, SpotPlaces
 from hwoutils.status import REJECTED
 from optixstuff import FramePlan, Pointing
 from optixstuff.light import BandRule, Wavefront
@@ -102,7 +103,8 @@ def telescope(
     else:
         chip = IntegratingDetector(Hardware(shape=(n, n), **pixels), offset_e=3.0)
     memory_s = jnp.array([1500.0, 3000.0])[-len(modes) :]
-    drift = Process(modes, jnp.full(len(modes), sigma_nm), memory_s)
+    sigma = jnp.full(len(modes), sigma_nm)
+    drift = Process(modes, sigma, memory_s) if modes else None
     rule = BandRule.from_band(BAND, order=1)
     gain = Transmission([3300, 3303, 3306, 3310], [0.2, 0.9, 0.3, 0.6])
     observatory = Observatory(
@@ -335,6 +337,66 @@ def test_the_law_is_a_dense_normal_law(pixels):
         atol=tol * 10,
     )
     assert not np.any(solved[~used])
+
+
+@vv.case("joint-likelihood", "code-verification")
+@pytest.mark.medium(reason="two pixel laws and the light behind the planets")
+@pytest.mark.parametrize("rule", ["slopes", "held", "squares", "still"])
+def test_light_drawn_once_gives_the_law_of_the_whole_sky(rule):
+    """Fails if a law beside a backdrop misses light, a slope, a status or the star.
+
+    The backdrop comes from a sky whose planet is dark, and stands beside a planet that
+    shines. A shared value is the brightness of that planet, and the others change the
+    light of both parts. Star and planet together fill a pixel that neither fills alone.
+    ``still`` has no drift, and ``squares`` no slews.
+    """
+    modes, four = () if rule == "still" else MODES, FOUR
+    observatory = telescope(modes, n=4, full_well_e=1250.0)
+    if rule in ("still", "squares"):
+        four = [replace(exposure, slew_kick_nm=None) for exposure in FOUR]
+    rules = dict(
+        image=Leftover(("one", "two", "three"), floor=3e-9, common=1),
+        drift_slopes=rule != "held",
+        squares=rule == "squares",
+    )
+    sky, dark = (SKY | {"a": system(contrast=c)} for c in (2e-3, 0.0))
+    before = settled(sky, observatory, SHARED)
+    alone = law(dark, observatory, four, before, **rules)
+    whole = law(sky, observatory, four, before, **rules)
+    parts = law(sky, observatory, four, before, backdrop=alone.backdrop(), **rules)
+    full = whole.pixels.status[0] != alone.pixels.status[0]
+    assert np.any(full) and np.max(whole.charge[0] - alone.charge[0]) < 1250
+
+    def numbers(joint):
+        return jax.tree.leaves(eqx.filter(replace(joint, camera=None), eqx.is_array))
+
+    for one, other in zip(numbers(whole), numbers(parts), strict=True):
+        size = np.max(np.abs(one), initial=0, where=np.isfinite(one))
+        np.testing.assert_allclose(other, one, atol=1e-11 * size, rtol=0)
+
+
+def test_a_backdrop_of_another_point_is_refused():
+    """Fails if the light of another drift, or of another visit, is taken as this one's.
+
+    The slopes of the backdrop hold near the point where it was drawn, and nowhere else.
+    Its status words are those of the law.
+    """
+    observatory = telescope(n=2)
+    behind = law(SKY, observatory, FOUR[3:]).backdrop()
+    words = behind[0].status.at[1, 0].set(REJECTED)
+    marked = law(
+        SKY, observatory, FOUR[3:], backdrop=[replace(behind[0], status=words)]
+    )
+    np.testing.assert_array_equal(marked.pixels.status[0] != 0, [[0, 0], [1, 0]])
+    with pytest.raises(ValueError, match="one for each of 2 exposures, not 1"):
+        law(SKY, observatory, FOUR[2:], backdrop=behind)
+    with pytest.raises(ValueError, match="for a law without squares"):
+        law(SKY, observatory, FOUR[3:], backdrop=behind, squares=True)
+    drift = observatory.telescope.drift
+    wild = replace(drift, sigma=2 * drift.sigma)
+    other = eqx.tree_at(lambda o: o.telescope.drift, observatory, wild)
+    with pytest.raises(RuntimeError, match="about another drift"):
+        law(SKY, other, FOUR[3:], backdrop=behind)
 
 
 @vv.case("joint-likelihood", "code-verification")
@@ -606,3 +668,44 @@ def test_a_smooth_drift_is_predicted_as_well_as_quoted(monkeypatch):
     np.testing.assert_allclose(own, 1.0, atol=4 / 800**0.5)
     rough, _ = predicted_over_quoted(None, 0.1)
     assert np.all(rough < 0.5)
+
+
+@pytest.mark.parametrize("sd", [-0.2, np.inf, np.nan])
+def test_a_width_that_no_prior_has_is_refused(sd):
+    """Fails if a negative width passes for a positive one, or no width for a prior."""
+    with pytest.raises(ValueError, match="finite and not negative"):
+        settled(SKY, telescope(), [replace(SHARED[1], sd=sd)])
+
+
+@pytest.mark.medium(reason="a law and an image through a spectrograph")
+def test_near_a_place_are_the_spectra_of_its_light():
+    """Fails if a circle on the sky is laid on the pixels of a dispersed frame.
+
+    The pixels near a planet hold the share of its light that the circle holds at the
+    entrance of the spectrograph, which an instrument without one shows. The rim of the
+    circle cuts lenslets of half its radius, for some percent of the light. The spectra
+    begin 18 pixels beside the places of their lenslets, more than the circle is wide.
+    """
+    places = SpotPlaces.straight(8.0, (0.0, 3000.0), 3280.0)
+    spots = RoundSpots(0.85, 3305.0)
+    turn_rad = np.arctan(0.5)
+    lenses = LensletSpectrograph(BAND, 16, 0.05, turn_rad, places, spots)
+    cells, plain = lenses.cells(), telescope().instruments["band"]
+
+    def share(instrument, pixel_arcsec, shape):
+        """Return what the pixels near the planet hold of its light, and how many."""
+        chip = Hardware(shape=shape, pixel_scale_arcsec=pixel_arcsec)
+        chip = IntegratingDetector(chip, oversample=2)
+        there = Observatory(Telescope(25.4), {"array": chip}, {"band": instrument})
+        one = visit("one", 0.0, 70.0)
+        near = law(SKY, there, [one]).near([(0.0, 0.22, 0.1)])[0]
+        light = collect(prepare(SKY, there, one), components=("planets",)).total().data
+        return jnp.sum(jnp.where(near, light, 0.0)) / jnp.sum(light), jnp.sum(near)
+
+    held, _ = share(plain, cells.step, cells.shape)
+    spread = replace(plain, camera=lenses, rule=lenses.rule(BAND))
+    seen, count = share(spread, lenses.pixel_arcsec, (240, 240))
+    assert held > 0.3
+    np.testing.assert_allclose(seen, held, atol=0.05)
+    # A spectrum is 9 pixels long, and the circle holds 13 lenslets of 64 pixels each.
+    assert 13 * 9 < count < 13 * 64

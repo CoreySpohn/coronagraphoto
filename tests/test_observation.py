@@ -35,6 +35,7 @@ from skyscapes.physical_model import GridPhysicalModel
 from skyscapes.scene import FlatStar, Planet, PrecomputedZodi, Scene
 
 from coronagraphoto.exposure import Exposure, prepare
+from coronagraphoto.leftover import Leftover
 from coronagraphoto.observation import (
     COMPONENTS,
     collect,
@@ -45,6 +46,7 @@ from coronagraphoto.observation import (
     source_response,
 )
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
+from coronagraphoto.visit import law
 
 pytestmark = pytest.mark.float64_only(reason="coadded light and window derivatives")
 BAND = Band(3300.0, 3310.0)
@@ -1030,3 +1032,24 @@ def test_a_detector_has_to_hold_the_spectra():
     obs.with_setting("longer", way, 150.0)
     with pytest.raises(ValueError, match=r"the setting 'too long', .* entrances end"):
         obs.with_setting("too long", way, 400.0)
+
+
+@pytest.mark.medium(reason="two laws of one exposure with coupled pixels")
+@pytest.mark.parametrize("cropped", [False, True])
+def test_leftover_light_is_coupled_once_and_falls_on_pixels_only(cropped):
+    """Fails if an edge takes its share twice, or light comes from beyond the array.
+
+    A pixel gives 0.4 of its charge to each side and keeps 0.2. The star has 203200
+    electrons. The one pixel that is read is the whole array, or the corner of one that
+    has a neighbor on its right alone.
+    """
+    ipc = InterpixelCapacitance([[0, 0, 0], [0.4, 0, 0.4], [0, 0, 0]])
+    obs = camera(shape=(3, 3) if cropped else (1, 1), ipc=ipc)
+    if cropped:
+        chip = replace(obs.detectors["array"], shape=(1, 1))
+        obs = replace(obs, detectors={"array": chip})
+    image = Leftover(("one",), floor=1e-3)
+    pixels = law({"a": system()}, obs, [visit()], image=image).pixels
+    power = 0.2**2 + (0.4**2 if cropped else 0.0)
+    extra = pixels.variance - pixels.noise.variance
+    np.testing.assert_allclose(extra, power * 203.2**2)

@@ -83,7 +83,11 @@ class Exposure(eqx.Module):
         pointing: Roll, at the start and the stop if it changes, and where the
             telescope puts the target relative to the mask. It moves the star on the
             mask. An instrument's pose moves the image only.
-        plan: Frames taken, one after the other. A ramp is one frame.
+        plan: Frames taken, one after the other. A ramp is one frame. What changes
+            meanwhile, such as the wavefront, the roll or the place of a planet, enters
+            as its mean from the start of the first frame to the end of the last, so the
+            reads between them count as much as the light, though nothing is collected
+            then.
         settings: Names of the settings of the observatory that hold.
         command: Known wavefront that a mirror adds during this exposure, by mode, or
             None. It is the whole of it: it does not add to that of earlier exposures.

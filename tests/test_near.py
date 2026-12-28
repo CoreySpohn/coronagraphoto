@@ -675,6 +675,11 @@ def test_a_state_that_has_seen_frames_is_refused():
     state = dataclasses.replace(state, belief=moved)
     with pytest.raises(ValueError, match="has seen frames"):
         law_near(sky, observatory, ROLLS, PLACE, state)
+    traced = eqx.filter_jit(
+        lambda state: law_near(sky, observatory, ROLLS, PLACE, state).starlight()
+    )
+    with pytest.raises(RuntimeError, match="has seen frames"):
+        traced(state)
 
 
 def test_modes_that_share_noise_are_refused():

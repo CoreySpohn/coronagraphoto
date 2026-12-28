@@ -257,6 +257,11 @@ modes it takes 21 more images of every exposure. In 60 visits with a drift of 20
 error was 0.97 times the quoted one. Without the squares it was 11 times as large, and the score
 of each of these visits said so.
 
+The history moves inside an exposure too, and there it multiplies the drift. No law holds that
+product. `score.moving` says how much scatter it can add, in quoted errors: here it is less than
+0.2 for the planet. A bright star whose light passes a zero in the middle of an exposure can have
+more than one, and then the score says that its errors do not hold.
+
 A run may also be wrong as a whole. A history has three numbers for that, `scale`, `offset_nm`
 and `shift_s`, and a fit can free them like any other value:
 

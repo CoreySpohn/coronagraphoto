@@ -13,6 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from hwoutils.status import MISFIT_LEFT_OUT, PIXEL_UNKNOWN
+from optixstuff.history import WavefrontHistory
 from optixstuff.light import Wavefront
 from priorities import Gaussian, Process
 from scipy.stats import chi2, norm
@@ -23,7 +24,7 @@ from coronagraphoto.leftover import EvenLight, Leftover
 from coronagraphoto.observation import collect, read
 from coronagraphoto.observatory import Observatory, Telescope
 from coronagraphoto.visit import Shared, _judge, law, settled
-from tests.test_visit import MODES, SKY, frames_of, telescope, visit
+from tests.test_visit import MODES, SKY, frames_of, system, telescope, visit
 
 pytestmark = pytest.mark.float64_only(reason="starlight of thousands of electrons")
 PLANET = Shared("planet", lambda sky, _: sky["a"].planets[0].flux_scale, 100.0)
@@ -337,18 +338,82 @@ def test_the_reason_says_what_to_do():
     assert np.all(np.isinf(shift))
 
 
-@pytest.mark.medium(reason="two laws that are refused")
+@pytest.mark.medium(reason="laws that are refused, one of them compiled")
 def test_squares_need_a_drift_that_has_settled():
     """Fails if a slew or an earlier score is lost from the squares without a word."""
     observatory = telescope(MODES, n=3, sigma_nm=2.0)
     pair = visit("a", 0.0, 70), visit("b", 1500.0, 110)
     first = law_of(observatory, pair[:1])
     score, state = first.given(frames_of(first.pixels.center, pair[:1]))
-    with pytest.raises(ValueError, match="has seen frames"):
-        law(SKY, observatory, pair[1:], state, squares=True)
+    # A score may tell the square of a mode, and leave its mean and width.
+    seen = replace(settled(SKY, observatory), learned=jnp.array(True))
+    for known in (state, seen):
+        with pytest.raises(ValueError, match="has seen frames"):
+            law(SKY, observatory, pair[1:], known, squares=True)
+    traced = eqx.filter_jit(
+        lambda known: law(SKY, observatory, pair[1:], known, squares=True).charge
+    )
+    with pytest.raises(RuntimeError, match="has seen frames"):
+        traced(state)
     with pytest.raises(ValueError, match="leave out about"):
         law_of(observatory, pair[:1], about=score.belief, squares=True)
     kick = Gaussian(("defocus",), [1.0], [[0.5]])
     slewed = replace(pair[0], slew_kick_nm=kick)
     with pytest.raises(ValueError, match="after a slew"):
         law_of(observatory, (slewed,), squares=True)
+
+
+@vv.case("joint-likelihood", "code-verification")
+@pytest.mark.medium(reason="two laws, each with four scores")
+@pytest.mark.parametrize("squares", [False, True])
+def test_a_history_that_moves_with_a_drift_is_marked_in_a_forecast(squares):
+    """Fails if a law that lacks their product quotes an error and says nothing.
+
+    A known astigmatism steps from 6 to -6 nm in the middle of an exposure, through the
+    wavefront at which the star is dark. Light of ``c`` electrons per square nm then
+    holds ``2 c mean(h d)``, with the history ``h`` and a drift ``d`` of 0.3 nm. What
+    that does to the planet is seen by adding ``2 c`` to the frame, and how large it is
+    follows from the memory of the drift. A history that stands still has none of it.
+    """
+    size, sigma, tau_s, long_s = 6.0, 0.3, 200.0, 1000.0
+    names, one = ("astigmatism",), visit("x", 0.0, 70.0, seconds=long_s)
+    sky = {"a": system(star=6e7), "reference": SKY["reference"]}
+    observatory = telescope()
+    optic = replace(observatory.instruments["band"].optics, wavefront_nm=jnp.zeros(3))
+    band = replace(observatory.instruments["band"], optics=optic)
+
+    def look(edges_s, *rows):
+        """Return a law, a frame that it draws, and the score of that frame."""
+        past = WavefrontHistory(names, edges_s, [[x] for x in rows], held="bins")
+        drift = Process(names, [sigma], [tau_s])
+        scope = replace(observatory.telescope, history=past, drift=drift)
+        there = Observatory(scope, observatory.detectors, {"band": band})
+        joint = law(sky, there, [one], settled(sky, there, [PLANET]), squares=squares)
+        frames, _ = joint.sample(jax.random.key(1))
+        return joint, frames, joint.given(frames)[0]
+
+    calm = look([0.0, long_s], size)[2]
+    assert calm.status == 0 and calm.moving["planet[0]"] == 0
+
+    joint, frames, score = look([0.0, long_s / 2, long_s], size, -size)
+    steady = replace(observatory.telescope, history=None, drift=None)
+    plain = Observatory(steady, observatory.detectors, {"band": band})
+    ready = prepare(sky, plain, one)
+
+    def light(nm):
+        image = collect(ready, Wavefront(names, jnp.array([nm]))).total()
+        return read(ready, image).data
+
+    bend = (light(1.0) + light(-1.0) - 2 * light(0.0)) / 2
+    pushed, _ = joint.given([replace(frames[0], data=frames[0].data + 2 * bend)])
+    push = abs(pushed.belief.mean[0] - score.belief.mean[0])
+    push /= jnp.linalg.norm(score.belief.root[0])  # quoted errors per square nm
+    ages = np.abs(np.subtract.outer(*2 * [(np.arange(1000) + 0.5) * long_s / 1000]))
+    alike = np.exp(-ages / tau_s)
+    step = np.where(np.arange(1000) < 500, size, -size) / 1000
+    true = push * sigma * np.sqrt(step @ alike @ step)
+    most = push * sigma * size * np.sqrt(1 - alike.mean())
+    np.testing.assert_allclose(score.moving["planet[0]"], most, rtol=1e-3)
+    assert 1 < true < most
+    assert score.status == MISFIT_LEFT_OUT
+    assert "divide the exposures" in score.reason
