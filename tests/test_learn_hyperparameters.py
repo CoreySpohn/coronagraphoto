@@ -251,6 +251,48 @@ def test_a_planet_of_the_scene_is_in_no_number_and_a_new_one_is_refused():
     assert joint.learned_without == whose.left_out
 
 
+@pytest.mark.medium(reason="three laws of 256 ripples")
+def test_a_law_with_a_backdrop_scores_errors_of_the_mirror_as_the_whole_law():
+    """Fails if a backdrop misses the light of the ripples, or a word of the report.
+
+    One roll, a mirror that has errors at the point of the law, errors of single
+    pixels, and a planet that only the law beside the backdrop draws. The frame has twice
+    the light of that planet and other errors, so that a misfit is there to compare.
+    """
+    dark, sky = (hole(None, planet=size, star=STAR)[0] for size in (0.0, 1e-5))
+    _, observatory = scene_of(TRUTH)
+    drawn = [
+        observatory.telescope.wavefront_error.draw(jax.random.key(k)).ripples
+        for k in (0, 1)
+    ]
+
+    def at(ripples):
+        return eqx.tree_at(
+            lambda o: o.telescope.wavefront_error.ripples, observatory, ripples
+        )
+
+    roll, there = ROLLS[:1], at(drawn[0])
+    rules = dict(image=Leftover(NAMES[:1], PixelErrors(1.0)), drift_slopes=False)
+    state = settled(sky, there, [RIPPLES])
+    alone = law(dark, there, roll, state, **rules)
+    whole = law(sky, there, roll, state, **rules)
+    parts = law(sky, there, roll, state, backdrop=alone.backdrop(), **rules)
+    other = law(sky, at(drawn[1]), roll, state, **rules)
+    more = 2 * whole.pixels.mean - alone.pixels.mean
+    more = more + other.pixels.mean - whole.pixels.mean
+    frames = [Frame(roll[0].identity, more[0], 0)]
+
+    def numbers(joint):
+        found = replace(joint, camera=None), joint.given(frames)
+        return jax.tree.leaves(eqx.filter(found, eqx.is_array))
+
+    score = whole.given(frames)[0]
+    assert score.one_view and np.any(score.left_out)
+    for one, two in zip(numbers(whole), numbers(parts), strict=True):
+        size = np.max(np.abs(one), initial=0, where=np.isfinite(one))
+        np.testing.assert_allclose(two, one, atol=1e-9 * size, rtol=0)
+
+
 @pytest.mark.medium(reason="three laws of up to 512 slopes")
 def test_what_cannot_be_learned_is_refused():
     """Fails if ripples in other units go through, or a law without any errors.
