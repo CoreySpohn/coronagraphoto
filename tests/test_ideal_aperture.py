@@ -4,6 +4,9 @@ import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from chargedup import DetectorHardware, RampReadout
+from chargedup.integration import IntegratingDetector
+from chargedup.readout import FlaggedPlan
 from hwoutils.status import is_unknown
 from optixstuff import FramePlan
 from optixstuff.aperture_table import IdealCircle
@@ -25,6 +28,45 @@ from tests.test_aperture_counts import (
     scene,
     to_sky,
 )
+
+
+def test_middle_offset_of_a_window():
+    """The offset map is local to the recorded window."""
+    detector = IntegratingDetector(
+        DetectorHardware(shape=(6, 6), pixel_scale_arcsec=1.0),
+        origin_yx=(1, 2),
+        shape=(3, 3),
+        offset_e=jnp.arange(9.0).reshape(3, 3),
+    )
+    result = ideal_counts(
+        detector,
+        FramePlan(1.0, 1),
+        jnp.zeros(6),
+        2.0,
+        jnp.ones(1),
+        jnp.ones(1),
+        1.0,
+        PERFECT,
+    )
+    assert result.read[0] == 8.0
+
+
+def test_middle_ramp_of_a_window():
+    """Two pixels each add the noise of the difference of two reads."""
+    detector = IntegratingDetector(
+        DetectorHardware(
+            shape=(3, 3),
+            pixel_scale_arcsec=1.0,
+            readout=RampReadout(2),
+            read_noise_e_rms=1.0,
+        )
+    )
+    bad = jnp.ones((1, 2, 3, 3), bool).at[:, :, 1, 1].set(False)
+    plan = FlaggedPlan(2.0, bad, jnp.zeros_like(bad))
+    result = ideal_counts(
+        detector, plan, jnp.zeros(6), 2.0, jnp.ones(1), jnp.ones(1), 1.0, PERFECT
+    )
+    assert result.read[1] == 4.0
 
 
 @pytest.mark.parametrize("kind", ["plain", "counting"])

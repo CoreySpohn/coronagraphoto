@@ -4,7 +4,12 @@ from dataclasses import replace
 
 import equinox as eqx
 import jax.numpy as jnp
-from chargedup.integration import AbstractDetector, AbstractPixelArray
+from chargedup.integration import (
+    AbstractDetector,
+    AbstractPixelArray,
+    IntegratingDetector,
+)
+from chargedup.readout import FlaggedPlan
 from hwoutils.status import as_status
 from jax.typing import ArrayLike
 from optixstuff import FramePlan
@@ -26,7 +31,11 @@ def _middle_of(detector: AbstractDetector) -> AbstractDetector:
         return detector
     row, column = detector.origin_yx
     first = row + ny // 2 - reach, column + nx // 2 - reach
-    return replace(detector, shape=(size, size), origin_yx=first)
+    window = dict(shape=(size, size), origin_yx=first)
+    if isinstance(detector, IntegratingDetector) and detector.offset_e.ndim:
+        y, x = ny // 2 - reach, nx // 2 - reach
+        window["offset_e"] = detector.offset_e[y : y + size, x : x + size]
+    return replace(detector, **window)
 
 
 @eqx.filter_jit
@@ -62,7 +71,15 @@ def ideal_counts(
         subtraction: How the light around the planet is taken away.
         status: One word of ``hwoutils.status`` for what the light does not know.
     """
+    # Ramp flags are defined on the same window as the offset map.
+    original = detector.grid.shape
     detector = _middle_of(detector)
+    if isinstance(plan, FlaggedPlan) and plan.kept.shape[-2:] == original:
+        ny, nx = detector.grid.shape
+        y, x = original[0] // 2 - ny // 2, original[1] // 2 - nx // 2
+        plan = eqx.tree_at(
+            lambda p: p.kept, plan, plan.kept[..., y : y + ny, x : x + nx]
+        )
     grid = detector.charge_grid.shape
     row, column = grid[0] // 2, grid[1] // 2
     # What the pixel takes of even light: its flat, as an image would have it.
