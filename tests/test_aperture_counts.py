@@ -724,6 +724,13 @@ def test_a_planet_that_is_not_seen_says_why():
         answer = sums.visit_time_s(flux * faintness, snr)
         np.testing.assert_allclose(answer, time, rtol=1e-12)
         assert sums.reason(flux * faintness, snr, longest_s) == word
+    # The largest ratio takes for ever, whatever the last digits of the numbers are.
+    brighter = jnp.linspace(1.0, 2.0, 50)
+    for below, ends in ((0.0, False), (1e-12, True)):
+        times = jax.vmap(
+            lambda a, low=below: got.visit_time_s(a * flux, 6 * a * (1 - low))
+        )(brighter)
+        assert jnp.all(jnp.isfinite(times) == ends)
     assert got.snr(flux, 0.0) == 0 and got.snr(flux, 1e12) < 6
     assert np.isnan(unknown.snr(flux, 10.0))
     for flux_of, snr in ((flux * jnp.nan, 5.0), (flux, jnp.nan), (flux, -7), (flux, 0)):

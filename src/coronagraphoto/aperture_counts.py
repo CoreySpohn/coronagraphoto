@@ -33,6 +33,7 @@ from hwoutils.leaves import (
     refuse_if,
     require_range,
 )
+from hwoutils.numerics import roundoff
 from hwoutils.status import (
     BLUR_LEFT_OUT,
     FLOOR_LEFT_OUT,
@@ -230,13 +231,15 @@ class Counts(eqx.Module):
         """Return the time of the whole visit that reaches a signal to noise ratio.
 
         The inverse of :meth:`snr`: time that collects light, of which the star gets
-        ``1 - reference_share``. It is infinite if no time does, see :meth:`reason`, and
-        NaN if the sum is unknown or ``snr`` is not above 0. Where it is infinite
-        its slope is zero, so an optimizer starts from :meth:`snr` at a fixed time.
+        ``1 - reference_share``. It is infinite if no time does, or only one that
+        rounding hides, see :meth:`reason`. It is NaN if the sum is unknown or ``snr``
+        is not above 0. Where it is infinite its slope is zero, so an optimizer starts
+        from :meth:`snr` at a fixed time.
         """
         signal, noise, lasting = self._rates(flux)
         room = signal**2 - snr**2 * lasting
-        reached = (signal > 0) & (room > 0)
+        # At the largest ratio of all, what is left of the two sides is their rounding.
+        reached = (signal > 0) & (room > roundoff(signal**2, n_ops=16))
         time = snr**2 * noise / jnp.where(reached, room, 1.0)
         time = jnp.where(reached, time, jnp.inf)
         known = jnp.isfinite(signal + noise) & (snr > 0) & ~is_unknown(self.status)
