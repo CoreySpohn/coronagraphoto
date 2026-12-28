@@ -14,7 +14,8 @@ from coronagraphoto.disturbed import simulate_disturbed
 from coronagraphoto.exposure import prepare
 from coronagraphoto.near import law_near
 from coronagraphoto.night import star_field
-from coronagraphoto.observation import collect, place_responses
+from coronagraphoto.observation import collect, place_responses, read
+from coronagraphoto.visit import Shared, law, settled
 from tests.test_near import LOD, PLACE, ROLLS, D, hole
 
 pytestmark = pytest.mark.float64_only(reason="starlight at 1e-6 of the star")
@@ -114,6 +115,36 @@ def test_path_and_amplitude_together_light_one_side_of_the_star():
     assert min(up, down) < 0.02 * max(up, down)
     mirrored = sides(sizes * np.array([[[1.0]], [[-1.0]]]))
     np.testing.assert_allclose(mirrored, (down, up), atol=0.02 * max(up, down))
+
+
+@pytest.mark.medium(reason="512 slopes in two exposures")
+def test_the_law_of_the_frames_knows_what_each_ripple_does():
+    """A law with the ripples as unknowns has the slopes of the camera itself.
+
+    Fails if some of 512 slopes are lost or change places, which are drawn 32 at a time.
+    """
+    kind = PowerLawWavefrontError.from_rms(
+        9.0, 1.0, (0.1, 0.7), np.inf, amplitude_rms=0
+    )
+    kind = replace(kind, amplitude=kind.path_nm2 * 3e-6)
+    errors = WavefrontErrorMap.zeros(kind, D, 4).draw(jax.random.key(4))
+    sky, mirror, _ = with_errors(errors)
+    ripples = Shared("ripples", lambda _, o: o.telescope.wavefront_error.ripples, 1.0)
+    state = settled(sky, mirror, [ripples])
+    joint = law(sky, mirror, ROLLS, state, drift_slopes=False)
+    assert joint.pixels.response.shape[-1] == 512
+    way = jax.random.normal(jax.random.key(5), errors.ripples.shape)
+
+    def record(ripples):
+        there = replace(errors, ripples=ripples)
+        there = replace(mirror.telescope, wavefront_error=there)
+        ready = prepare(sky, replace(mirror, telescope=there), ROLLS[1])
+        return read(ready, collect(ready).total()).data
+
+    ends = [record(errors.ripples + side * 1e-3 * way) for side in (1, -1)]
+    wanted = (ends[0] - ends[1]) / 2e-3
+    found = joint.pixels.response[1] @ way.ravel()
+    np.testing.assert_allclose(found, wanted, atol=1e-5 * np.max(np.abs(wanted)))
 
 
 @pytest.mark.medium(reason="400 images")

@@ -126,6 +126,7 @@ SHIFT_LIMIT = 1.0  # tol: statistical, quoted errors
 
 _ONE_VIEW = 1e-6  # tol: algorithm, two rolls that are one but for rounding
 _ROUNDED = 1e-9  # tol: algorithm, a relative difference that only rounding makes
+_TOGETHER = 32  # tol: algorithm, images of slopes that are drawn side by side
 
 
 class Shared(eqx.Module):
@@ -1020,7 +1021,14 @@ def _expand(case: _Case, width: int, slopes: bool, squares: bool, options: dict)
             return value, slope, rest
 
         axes = (None, -1, None)  # the values are the same along every tangent
-        return jax.vmap(along, out_axes=axes)(jnp.eye(point.size))
+        unit = jnp.eye(point.size)
+        value, some, rest = jax.vmap(along, out_axes=axes)(unit[:_TOGETHER])
+        if point.size > _TOGETHER:  # such as the errors of a mirror
+            others = jax.lax.map(
+                lambda one: along(one)[1], unit[_TOGETHER:], batch_size=_TOGETHER
+            )
+            some = jnp.concatenate((some, jnp.moveaxis(others, 0, -1)), axis=-1)
+        return value, some, rest
 
     spread = None if drift is None else drift.spread_nm
     mean, shared, rest = line(lambda values: predict(values, there, spread), here)
