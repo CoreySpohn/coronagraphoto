@@ -7,12 +7,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from hwoutils.status import PIXEL_UNKNOWN
+from hwoutils.status import MISFIT_LEFT_OUT, PIXEL_UNKNOWN
 from optixstuff.wavefront_error import PowerLawWavefrontError, WavefrontError
 from optixstuff.wavefront_error_map import WavefrontErrorMap
 
 from coronagraphoto import PixelErrors, learn_hyperparameters
 from coronagraphoto.exposure import Frame
+from coronagraphoto.frames import simulate
 from coronagraphoto.leftover import Leftover
 from coronagraphoto.visit import Shared, law, settled
 from tests.test_near import ROLLS, D, hole
@@ -35,7 +36,15 @@ def drop_programs():
 
 def of(kind, sky=None, image=None, sd=1.0, path_only=None, free=True, **told):
     """Return the law of two rolls for mirrors of a kind, about one without errors."""
-    scene, observatory = hole(unknown=None, sigma_nm=1e-6, star=STAR)
+    sky, observatory = scene_of(kind, sky, path_only, **told)
+    unknown = [replace(RIPPLES, sd=jnp.asarray(sd))] if free else []
+    state = settled(sky, observatory, unknown)
+    return law(sky, observatory, ROLLS, state, image=image, drift_slopes=False)
+
+
+def scene_of(kind, sky=None, path_only=None, star=STAR, **told):
+    """Return a sky and a telescope whose mirror is of a kind, without errors."""
+    scene, observatory = hole(unknown=None, sigma_nm=1e-6, star=star)
     path_only = not np.any(kind.amplitude) if path_only is None else path_only
     errors = WavefrontErrorMap.zeros(kind, D, 4, path_only=path_only)
     mirror = replace(observatory.telescope, wavefront_error=replace(errors, **told))
@@ -43,10 +52,7 @@ def of(kind, sky=None, image=None, sd=1.0, path_only=None, free=True, **told):
     # A star without a size takes one image for each ripple, and not seven.
     camera = replace(camera, optics=replace(camera.optics, point_star_arcsec=0.01))
     observatory = replace(observatory, telescope=mirror, instruments={"band": camera})
-    sky = scene if sky is None else sky
-    unknown = [replace(RIPPLES, sd=jnp.asarray(sd))] if free else []
-    state = settled(sky, observatory, unknown)
-    return law(sky, observatory, ROLLS, state, image=image, drift_slopes=False)
+    return scene if sky is None else sky, observatory
 
 
 def unknown_frames():
@@ -145,6 +151,39 @@ def test_a_law_that_has_the_speckles_as_unknowns_needs_no_second_roll():
     assert free.turned == np.inf
 
 
+@pytest.mark.medium(reason="frames of a mirror, and three laws")
+def test_a_law_about_another_mirror_than_the_one_found_is_marked():
+    """Fails if light that is no line in the ripples is left out without a word.
+
+    The frames are those of a drawn mirror, by the camera. The light left out is that of
+    a law about the mirror that was found, less the line of the first one there.
+    """
+    sky, observatory = scene_of(TRUTH, star=5e6)
+    errors = observatory.telescope.wavefront_error.draw(jax.random.key(3))
+    real = replace(observatory.telescope, wavefront_error=errors)
+    real = replace(observatory, telescope=real)
+    frames = simulate(sky, real, ROLLS, jax.random.key(4), windows=1)
+
+    def about(ripples):
+        """Return the law about a mirror, its score of the frames, and its ripples."""
+        joint = of(TRUTH, star=5e6, ripples=ripples)
+        score, _ = joint.given(frames)
+        mean = score.belief.mean[: ripples.size]
+        return joint.pixels, score, mean.reshape(ripples.shape)
+
+    blank, score, found = about(jnp.zeros_like(errors.ripples))
+    assert score.status == MISFIT_LEFT_OUT and "ripples[" in score.reason
+    there, _, _ = about(found)
+    line = blank.mean + blank.response @ found.ravel()
+    left = there.mean + there.response @ found.ravel() - line
+    np.testing.assert_allclose(score.left_out, left, atol=1e-6 * np.abs(left).max())
+    found = errors.ripples  # a full step from no mirror does not come to rest
+    for _ in range(4):
+        _, score, found = about(found)
+    print("at the end", max(map(abs, score.shift.values())), score.misfit)
+    assert max(map(abs, score.shift.values())) < 0.01
+
+
 @pytest.mark.medium(reason="learning from three visits")
 def test_a_planet_of_the_scene_is_in_no_number_and_a_new_one_is_refused():
     """Fails if the light of a planet is taken for errors of the mirror.
@@ -194,7 +233,7 @@ def test_what_cannot_be_learned_is_refused():
     with pytest.raises(ValueError, match="no power to one of them"):
         learn_hyperparameters(of(dark, path_only=False), [])
     # An error without a ripple sends light into the window that no law holds.
-    more = replace(dark, cycles_per_m=(0.3 / D, 6 / D))
+    more = replace(dark, cycles_per_m=(0.3 / D, 4.2 / D))
     with pytest.warns(UserWarning, match="end at 4 waves.* Take waves=13"):
         with pytest.raises(ValueError, match="no pixel of these frames is good"):
             learn_hyperparameters(of(more), unknown_frames())

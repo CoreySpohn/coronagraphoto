@@ -27,6 +27,12 @@ What the frames say about it is in :attr:`FrameScore.misfit` and
 :attr:`FrameScore.shift`, and ``MISFIT_LEFT_OUT`` in its status says that a quoted error
 does not hold.
 
+It is the same with a shared value that the light is not a line in, such as the place of
+a planet or the errors of the mirror (``Telescope.wavefront_error``). The line is right
+near the values that stand in the model. So the camera is asked again at those that were
+found, and what it says beyond the line is in ``shift`` too. The cure is a law about the
+values that were found, which is what a fit ends with.
+
 **With** ``squares=True`` it does not fail there. The mean of each product of two modes
 over a window, less what is expected of it, is then one more unknown, with the images
 that go with it. Its covariance between windows follows from the drift, also where modes
@@ -320,14 +326,15 @@ class FrameScore(eqx.Module):
             limit on what follows the pointing, but where neighbors are coupled.
         chi_square_variance: Its variance, the skew of photon counts included.
         shift: How far each value that goes on from these exposures would move if the
-            light was expanded where the drift was found, in its quoted errors: the
-            shared ones and the modes at the end, by name. With ``squares`` in the law
-            it is what the light beyond them would do. Infinite where the camera has no
-            light at that drift. The means of the modes in each window move by more, and
-            are not here.
-        left_out: What the line leaves out: the mean record at the drift that was found,
-            averaged over what is not known of it, less the line there. Zero where there
-            is no data. As ``FrameLaw.pixels`` takes data.
+            light was expanded where the shared values and the drift were found, in its
+            quoted errors: the shared ones and the modes at the end, by name. With
+            ``squares`` in the law it is what the light beyond them would do. Infinite
+            where the camera has no light there. The means of the modes in each window
+            move by more, and are not here.
+        left_out: What the line leaves out: the mean record at the shared values and the
+            drift that were found, averaged over what is not known of the drift, less
+            the line there. Zero where there is no data. As ``FrameLaw.pixels`` takes
+            data.
         one_view: Whether one roll alone sees leftover light that links no pixels, in a
             law that has no error of the mirror as an unknown (``FrameLaw.turned``). An
             exposure without a good pixel sees nothing. An unknown error of only a few
@@ -380,7 +387,9 @@ class FrameScore(eqx.Module):
                     "No law here holds that: take the error from visits that "
                     "frames.simulate draws"
                     if self.squares
-                    else "if the light was expanded where the drift was found. Make "
+                    else "if the light was expanded at the values and the drift that "
+                    "were found. For values such as the errors of the mirror, fit "
+                    "them, and take the law about the end of the fit. For a drift make "
                     "the law with squares=True, or again with about=belief of this "
                     "score until it stays"
                 )
@@ -610,9 +619,9 @@ class FrameLaw(eqx.Module):
         """Score one record of every exposure, and learn from them.
 
         **Whether the errors hold** is in ``status`` of the score, and in its ``reason``
-        in words. With a drift that takes one more image of every exposure, about a
-        third of the time that a law without ``squares`` takes. A study that draws many
-        visits from one law gets the bare algebra from
+        in words. With anything unknown that takes one more image of every exposure,
+        about a third of the time that a law without ``squares`` takes. A study that
+        draws many visits from one law gets the bare algebra from
         ``pixels.given(arrange(data), status)``, after :meth:`for_status` where an
         exposure can have no good pixel.
 
@@ -646,7 +655,7 @@ class FrameLaw(eqx.Module):
         one_view = self._turned(jnp.stack([jnp.any(x) for x in good])) < _ONE_VIEW
         camera = self.camera
         chi_square, shift, left_out = _judge(
-            self.pixels, scored, data, status, again, camera.point, camera.gain
+            self.pixels, scored, data, status, again, camera.gain
         )
         shift = dict(zip(state.belief.names, shift, strict=False))
         holds = chi_square_sd(*chi_square) <= MISFIT_LIMIT
@@ -670,21 +679,30 @@ class FrameLaw(eqx.Module):
         return judged, state
 
     def _look_again(self, found: Gaussian):
-        """Return the mean records at a belief about the drift, and their status.
+        """Return the mean records at what was found, and their status.
 
-        The third output is the unknowns there. None for a law without a drift.
+        The third output is the unknowns there. None for a law without any.
         """
         camera, drift = self.camera, self.before.drift
-        if not drift.names:
+        if not found.mean.size:
             return None
         size = len(camera.cases) * len(_pairs(len(drift.names))[0]) * camera.squares
         first = found.mean.size - size
         products = found.mean[first:].reshape(len(camera.cases), -1)
+        several = isinstance(self.pixels, GroupedLaw)
+        laws = self.pixels.groups if several else (self.pixels,)
+        reads = {
+            i: row
+            for places, one in zip(self.groups, laws, strict=True)
+            for i, row in zip(places, one.reads, strict=True)
+        }
         items = []
         for i, (case, own) in enumerate(zip(camera.cases, products, strict=True)):
             # Only what is said about this exposure, or a program knows their number.
             mine = [f"{i}:{x}" for x in drift.states]
-            items.append((case, _rename(found.select(mine), mine, drift.states), own))
+            values = found.mean[np.array(reads[i][: case.here().size], dtype=int)]
+            window = _rename(found.select(mine), mine, drift.states)
+            items.append((case, values, window, own))
         seen, row = _on_each_detector(
             _look, items, camera.detectors, drift, camera.squares, dict(camera.options)
         )
@@ -702,7 +720,7 @@ def _score(pixels: SetLaw | GroupedLaw, data, status) -> Scored:
 
 
 @eqx.filter_jit
-def _judge(pixels, scored, data, status, again, point, gain) -> tuple:
+def _judge(pixels, scored, data, status, again, gain) -> tuple:
     """Compare frames with their law, and the camera with the line of the law.
 
     Args:
@@ -710,9 +728,8 @@ def _judge(pixels, scored, data, status, again, point, gain) -> tuple:
         scored: Its score of the data.
         data: The data.
         status: Their status words.
-        again: The mean records where the drift was found and their status, both as the
-            data, and the unknowns there. None for a law without a drift.
-        point: The shared values that stand in the model.
+        again: The mean records at the unknowns that were found and their status, both
+            as the data, and the unknowns there. None for a law without any.
         gain: What an electron adds to the record of each exposure.
 
     Returns:
@@ -726,7 +743,7 @@ def _judge(pixels, scored, data, status, again, point, gain) -> tuple:
     lines = None
     if again is not None:
         lines = again[:2] if several else tuple((x,) for x in again[:2])
-        there = again[2].at[: point.size].set(point)
+        there = again[2]
     known, rest, missed, lost = [], [], [], []
     for k, (each, x, words, center) in enumerate(zip(laws, *stacks, strict=True)):
         good = ~is_unknown(each.status | words)
@@ -976,7 +993,6 @@ class _Camera(eqx.Module):
         cases: The exposures.
         detectors: The name of the detector of each.
         options: What ``collect`` was told, by name.
-        point: The shared values that stand in the model.
         gain: What an electron adds to the record of each exposure, one array for each
             group of pixels.
         squares: Whether the law holds the squares of the drift.
@@ -985,21 +1001,22 @@ class _Camera(eqx.Module):
     cases: tuple[_Case, ...]
     detectors: tuple[str, ...] = eqx.field(static=True)
     options: tuple[tuple[str, int | None], ...] = eqx.field(static=True)
-    point: Array
     gain: tuple[Array, ...]
     squares: bool = eqx.field(static=True)
 
 
 def _look(item, drift: Process, squares: bool, options: dict):
-    """Return the mean record of an exposure at a belief about its drift, and marks.
+    """Return the mean record of an exposure at shared values and a drift, and marks.
 
     With ``squares`` the third output is the products of two modes for which the camera
     was asked, less those expected. They are the ones that were found, but for a scatter
     within the window that would be below zero.
     """
-    case, found, products = item
-    ready = case.ready(case.here())
-    if squares:
+    case, values, found, products = item
+    ready = case.ready(values)
+    if not drift.names:
+        window = None
+    elif squares:
         i, j = _pairs(len(drift.names))
         mean, expected = found.mean[: len(drift.names)], case.drift.spread_nm
         expected = expected @ expected.T
@@ -1424,7 +1441,6 @@ def law(
         laws.append(SetLaw(mean, words, noise, unknown, response, belief, mine))
     pixels = laws[0] if len(laws) == 1 else GroupedLaw(laws, belief)
     alike = len({charge.shape for charge in charges}) == 1
-    point = jnp.concatenate((jnp.zeros(0), *(value.ravel() for value in copies)))
     return FrameLaw(
         pixels,
         jnp.stack(charges) if alike else tuple(charges),
@@ -1439,7 +1455,6 @@ def law(
             tuple(cases),
             tuple(detectors),
             tuple(options.items()),
-            point,
             tuple(gains),
             squares,
         ),

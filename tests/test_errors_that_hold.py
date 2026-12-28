@@ -45,8 +45,8 @@ def test_the_two_numbers_are_those_of_a_dense_law():
 
     The chi square, its mean and its variance are compared with the dense covariance,
     and the number with the chance of such a chi square from SciPy. The light that is
-    left out is that of a second law, expanded where the first one found the drift. Data
-    without it move the values by the shift.
+    left out is that of a second law, expanded where the first one found the planet and
+    the drift. Data without it move the values by the shift.
     """
     observatory = telescope(MODES, n=5, sigma_nm=10.0)
     joint = law_of(observatory)
@@ -72,9 +72,10 @@ def test_the_two_numbers_are_those_of_a_dense_law():
     chance = chi2.sf(chi / unit, share.sum() / unit)
     np.testing.assert_allclose(score.misfit, norm.isf(chance), atol=0.05)
 
-    again = law_of(observatory, about=score.belief).pixels
-    there = np.asarray(score.belief.mean).copy()
-    there[0] = 1.0  # the flux of the planet that stands in the sky
+    there = np.asarray(score.belief.mean)
+    sky = eqx.tree_at(lambda sky: PLANET.where(sky, None), SKY, there[:1])
+    state = settled(sky, observatory, [PLANET])
+    again = law(sky, observatory, ROLLS, state, about=score.belief).pixels
     left = np.ravel(again.mean - pixels.mean) + (_rows(again) - lines) @ there
     peak = np.abs(left).max()
     assert peak > 100
@@ -331,8 +332,8 @@ def test_the_reason_says_what_to_do():
     # A camera without light in one exposure, at the drift that was found.
     data, words, there = joint._look_again(good._scored.belief)
     dark = data, words.at[1].set(PIXEL_UNKNOWN), there
-    camera = joint.camera.point, joint.camera.gain
-    shift = _judge(joint.pixels, good._scored, *joint.ordered(frames), dark, *camera)[1]
+    told = joint.pixels, good._scored, *joint.ordered(frames), dark, joint.camera.gain
+    shift = _judge(*told)[1]
     assert np.all(np.isinf(shift))
 
 
