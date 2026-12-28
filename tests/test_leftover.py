@@ -718,6 +718,46 @@ def test_learning_ends_at_the_most_likely_numbers():
     assert np.all(np.isinf(errors))
 
 
+@pytest.mark.medium(reason="learning from one exposure, twice")
+def test_a_size_that_the_frame_hardly_asks_for_has_no_error():
+    """Fails if a size has an error where none at all is nearly as likely.
+
+    The light beyond the model is made fainter until the best share is ``e`` times as
+    likely as none, and then ``exp(4)`` times. Two units are two standard deviations.
+    Both best shares are tops with a finite curvature, and only the second is known.
+    """
+    exposures, observatory = [visit("e0", 0.0, 70, seconds=3e5)], telescope(n=13)
+
+    def of(share):
+        image = Leftover(["e0"], ModelErrors(share))
+        return law(SKY, observatory, exposures, image=image)
+
+    frames, _ = of(0.05).sample(jax.random.key(1))
+    middle = of(0.05).pixels.mean[0]
+    shares = jnp.append(0.05 * jnp.exp(jnp.linspace(-4, 0, 81)), 1e-9)
+
+    @jax.jit
+    def of_factor(factor):
+        """Return the frame with this part of the light, and how likely each share."""
+        data = middle + factor * (frames[0].data - middle)
+        score = jax.lax.map(
+            lambda x: of(x).pixels.given(data[None], 0).log_prob, shares
+        )
+        return data, score
+
+    for wanted, known in ((1.0, False), (4.0, True)):
+        low, high = 0.0, 1.0
+        for _ in range(12):
+            half = (low + high) / 2
+            data, score = of_factor(half)
+            gain = score[:-1].max() - score[-1]
+            low, high = (low, half) if gain > wanted else (half, high)
+        told, (error,) = learned(of(0.02), [Frame("e0", data, 0)])
+        print(half, gain, told.parts[0].relative_rms.values, error)
+        np.testing.assert_allclose(gain, wanted, atol=0.1)
+        assert np.all(np.isfinite(error)) == known
+
+
 @pytest.mark.medium(reason="learning from one exposure, with a dip on the way")
 def test_learning_leaves_a_dip_in_the_log_density():
     """A size at which both a larger and a smaller one are more likely is no end.

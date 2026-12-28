@@ -247,17 +247,20 @@ def test_a_planet_of_the_scene_is_in_no_number_and_a_new_one_is_refused():
         of(without.statistic, sky, **told)
     whose = plain.wavefront_error
     told = dict(learned_from=whose.learned_from, left_out=whose.left_out)
-    joint = of(whose.statistic, sky, **told)
-    assert joint.learned_without == whose.left_out
+    # A place that only one of two lists leaves out is still in the other's numbers.
+    more = dict(learned_from=NAMES, left_out=[(0.3, 0.0, 0.05), *whose.left_out])
+    for image in (None, Leftover(NAMES, PixelErrors(0.05), **more)):
+        joint = of(whose.statistic, sky, image, **told)
+        assert joint.learned_without == whose.left_out
 
 
 @pytest.mark.medium(reason="three laws of 256 ripples")
 def test_a_law_with_a_backdrop_scores_errors_of_the_mirror_as_the_whole_law():
     """Fails if a backdrop misses the light of the ripples, or a word of the report.
 
-    One roll, a mirror that has errors at the point of the law, errors of single
-    pixels, and a planet that only the law beside the backdrop draws. The frame has twice
-    the light of that planet and other errors, so that a misfit is there to compare.
+    One roll, a mirror that has errors at the point of the law, errors of single pixels,
+    and a planet that only the law beside the backdrop draws. The frame has twice the
+    light of that planet and other errors, so that a misfit is there to compare.
     """
     dark, sky = (hole(None, planet=size, star=STAR)[0] for size in (0.0, 1e-5))
     _, observatory = scene_of(TRUTH)
