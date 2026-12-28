@@ -274,6 +274,12 @@ def reach_lod(ready) -> Array:
     return jnp.max(jnp.stack([jnp.max(jnp.abs(x)) for x in axes])) / _lod_arcsec(ready)
 
 
+def pixels_in_lod(ready) -> Array:
+    """Return how many pixels a square of one lambda/D has, or 1 if it has less."""
+    (a, b), (c, d) = ready.detector.charge_grid.basis
+    return jnp.maximum(_lod_arcsec(ready) ** 2 / jnp.abs(a * d - b * c), 1.0)
+
+
 def fills(errors, sizes, reach) -> Array:
     """Say whether a mirror has a ripple at each wave whose light falls into a window.
 

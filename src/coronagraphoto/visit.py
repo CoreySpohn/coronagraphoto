@@ -100,6 +100,7 @@ from coronagraphoto._leftover_light import (
     fills,
     light_of,
     limit_moments,
+    pixels_in_lod,
     reach_lod,
     refuse_own,
 )
@@ -150,6 +151,7 @@ SHIFT_LIMIT = 1.0  # tol: statistical, quoted errors
 """``FrameScore.shift`` or ``moving`` above which a quoted error does not hold."""
 
 _ONE_VIEW = 1e-6  # tol: algorithm, two rolls that are one but for rounding
+_ENOUGH = 1.2  # tol: statistical, real error over the quoted one, with other exposures
 _ROUNDED = 1e-9  # tol: algorithm, a relative difference that only rounding makes
 _TOGETHER = 32  # tol: algorithm, images of slopes that are drawn side by side
 
@@ -482,12 +484,8 @@ class FrameLaw(eqx.Module):
         before: The state that came in.
         after: The state at the end if nothing is learned from the records: the clock
             and the slews have gone on.
-        apart: How far a place on the detector moves between two exposures, over its
-            distance from the star, shape ``(leftovers, E, E)``. Infinite between two
-            stars that show the whole pattern (``common=1``), zero between others, and
-            minus infinity for an exposure that a leftover does not have. All others are
-            infinite where the law tells a speckle from errors of single pixels, as
-            :attr:`turned` says.
+        views: For each leftover what one of its exposures says about the pattern that
+            another one stands on, or an empty tuple.
         leftover: For each group what its leftover is made of, or None.
         camera: What draws the exposures again at another drift.
     """
@@ -499,7 +497,7 @@ class FrameLaw(eqx.Module):
     names: tuple[str, ...] = eqx.field(static=True)
     before: State
     after: State
-    apart: Array = eqx.field(converter=as_float_leaf)
+    views: tuple["_Views", ...]
     leftover: tuple[LeftoverLight | None, ...]
     camera: "_Camera"
 
@@ -535,11 +533,22 @@ class FrameLaw(eqx.Module):
 
     @property
     def turned(self) -> Array:
-        """How far a place on the detector moves between two exposures of one leftover.
+        """:meth:`turned_of` all exposures: the star with the best view counts."""
+        return self.turned_of()
 
-        Over its distance from the star. It is that of the two farthest rolls of one
-        star, and the least of all leftovers. Infinite where a reference star shows the
-        whole pattern without the target.
+    def turned_of(self, exposures: Iterable[str] | None = None, seen=None) -> Array:
+        """How far other exposures move a planet over the leftover light it stands on.
+
+        Over its distance from the star, and the least of all leftovers. A leftover may
+        link no pixels, as errors of single pixels do. Then a law takes a speckle for
+        smaller than it is, and only another view of the same light tells: another roll,
+        or a reference star that shows the whole pattern (``common=1``), for which this
+        is infinite. It is zero for a single view.
+
+        **A short exposure is no full view.** What another one adds is limited by its
+        noise. So this is the turn from which on the other exposures hold enough light
+        together: were all light that links no pixels in speckles, the real error of a
+        planet would be up to 1.2 times the quoted one.
 
         It is infinite too where the law tells light as wide as a speckle from errors of
         single pixels, so that one roll is enough. Parts of a leftover that link near
@@ -547,15 +556,17 @@ class FrameLaw(eqx.Module):
         (``Telescope.wavefront_error``) with ripples up to the edge of the window. Being
         there is not enough: such light has to be at least as strong as what links no
         pixels, or its size has to come from frames, which know the two apart.
-        """
-        return self._turned(np.ones(len(self.exposures), bool))
 
-    def _turned(self, seen) -> Array:
-        """Return :attr:`turned` between the exposures that were seen, ``(E,)``."""
-        pairs = jnp.where(seen[:, None] & seen, self.apart, -jnp.inf)
-        farthest = jnp.max(pairs, axis=(1, 2))
-        farthest = jnp.where(farthest == -jnp.inf, jnp.inf, farthest)
-        return jnp.min(farthest, initial=jnp.inf)
+        Args:
+            exposures: Those that see the planet, all of one star. None for all of the
+                law: of several stars that with the best view counts.
+            seen: Which exposures of the law have a good pixel, or None for all.
+        """
+        asked = self.exposures if exposures is None else tuple(exposures)
+        asked = np.array([name in asked for name in self.exposures], bool)
+        seen = np.ones(len(self.exposures), bool) if seen is None else seen
+        each = [view.turned(asked, seen) for view in self.views]
+        return jnp.min(jnp.stack(each)) if each else jnp.array(jnp.inf)
 
     @property
     def belief(self) -> Gaussian:
@@ -729,7 +740,8 @@ class FrameLaw(eqx.Module):
         again = self._look_again(unless_refused(self.pixels.belief, scored.belief))
         words = map(self.by_exposure, (status, self.pixels.status))
         good = [~is_unknown(own | known) for own, known in zip(*words, strict=True)]
-        one_view = self._turned(jnp.stack([jnp.any(x) for x in good])) < _ONE_VIEW
+        seen = jnp.stack([jnp.any(x) for x in good])
+        one_view = self.turned_of(seen=seen) < _ONE_VIEW
         camera, onward = self.camera, state.belief.names
         past = camera.cases[0].parts[1].history
         ask = 0 if past is None or not self.before.drift.names else len(onward)
@@ -1697,7 +1709,7 @@ def law(
         raise ValueError(f"noise_charge needs one image for each of {list(names)}")
 
     groups = _groups_of(names, detectors, images)
-    laws, gains, lights, apart = [], [], [], []
+    laws, gains, lights, views = [], [], [], []
     for places, one in groups:
         line = lines[detectors[places[0]]]
         if len(places) < len(line[0]):  # the detector has other groups too
@@ -1720,7 +1732,8 @@ def law(
         if one is not None:
             seen = [(cases[i], prepared[i]) for i in places]
             tells = _tells_speckles(light, seen, response, mine, belief)
-            apart.append(_apart(one, exposures, prepared, tells))
+            depth = jnp.where(tells, 0.0, _depth(light, noise))
+            views.append(_views(one, exposures, prepared, tells, depth, places))
         laws.append(SetLaw(mean, words, noise, unknown, response, belief, mine))
     pixels = laws[0] if len(laws) == 1 else GroupedLaw(laws, belief)
     alike = len({charge.shape for charge in charges}) == 1
@@ -1732,7 +1745,7 @@ def law(
         (*kept, *means),
         before,
         after,
-        jnp.stack(apart) if apart else jnp.zeros((0, len(names), len(names))),
+        tuple(views),
         tuple(lights),
         _Camera(
             tuple(cases),
@@ -1774,8 +1787,67 @@ def _tells_speckles(light, seen, response, reads, belief) -> Array:
     return tells | (whole & (known | (power >= alone)))
 
 
-def _apart(one, exposures, prepared, tells) -> Array:
-    """Return ``FrameLaw.apart`` of one leftover."""
+def _depth(light, noise) -> Array:
+    """Return how far light that links no pixels stands above the noise, ``(E,)``.
+
+    As a ratio of variances, in the middle one of the pixels that have such light.
+    """
+    links = np.array([part.correlation is not None for part in light.leftover.parts])
+    power = jnp.sum(light.power[~links], axis=0) * light.response_per_electron**2
+    lit = (power > 0) & (noise.variance > 0)
+    depth = jnp.where(lit, power / jnp.where(lit, noise.variance, 1.0), jnp.nan)
+    return jnp.nan_to_num(jnp.nanmedian(depth, axis=(1, 2)))
+
+
+class _Views(eqx.Module):
+    """What the exposures of one leftover say about the light under each other.
+
+    Attributes:
+        apart: How far a place on the detector moves between two exposures, over its
+            distance from the star, ``(E, E)``. Infinite between two stars that show the
+            whole pattern, zero between others, and minus infinity for an exposure that
+            the leftover does not have.
+        depth: Variance of the light that links no pixels over that of the noise,
+            ``(E,)``. Zero where the law tells such light from speckles.
+        crowd: Pixels in a square of one lambda/D, or 1 if they are larger.
+        targets: The star of each exposure.
+    """
+
+    apart: Array = eqx.field(converter=as_float_leaf)
+    depth: Array = eqx.field(converter=as_float_leaf)
+    crowd: Array = eqx.field(converter=as_float_leaf)
+    targets: tuple[str, ...] = eqx.field(static=True)
+
+    def turned(self, asked, seen) -> Array:
+        """Return :meth:`FrameLaw.turned_of` for this leftover."""
+        pairs = jnp.where(seen[:, None] & seen, self.apart, -jnp.inf)
+        order = jnp.argsort(-pairs, axis=1)
+        far = jnp.take_along_axis(pairs, order, axis=1)
+        others = jnp.cumsum(jnp.where(far > _ONE_VIEW, self.depth[order], 0.0), axis=1)
+        # The others tell the pattern to 1 / (1 + others) of its variance. That rest is
+        # in single pixels for the law, and may be in speckles.
+        depth = self.depth[:, None]
+        quoted = 1 + depth / (1 + others)
+        real = 1 + depth * (others + self.crowd) / (1 + others) ** 2
+        enough = (far > _ONE_VIEW) & (real <= _ENOUGH**2 * quoted)
+        best = jnp.max(jnp.where(enough, far, 0.0), axis=1)
+        mine = asked & seen & (jnp.diagonal(pairs) > -jnp.inf)
+        found = []
+        for star in dict.fromkeys(self.targets):
+            here = mine & np.array([target == star for target in self.targets])
+            # The deep exposures of a star carry its planet.
+            deep = here & (self.depth >= jnp.max(self.depth, where=here, initial=0) / 2)
+            worst = jnp.min(best, where=deep, initial=jnp.inf)
+            found.append(jnp.where(jnp.any(here), worst, -jnp.inf))
+        found = jnp.max(jnp.stack(found))
+        return jnp.where(found == -jnp.inf, jnp.inf, found)
+
+
+def _views(one, exposures, prepared, tells, depth, places) -> _Views:
+    """Return what the exposures of a call say about the light of one leftover.
+
+    ``depth`` is that of the exposures at some places of the call.
+    """
     targets = np.array([e.target for e in exposures])
     alike = targets[:, None] == targets
     rolls = jnp.stack([one.pointing.at(0.5).roll_deg for one in prepared])
@@ -1784,7 +1856,10 @@ def _apart(one, exposures, prepared, tells) -> Array:
     # A reference star with a pattern of its own is no other view of the target.
     other = jnp.inf if one.common == 1 else 0.0
     both = jnp.where(tells, jnp.inf, jnp.where(alike, moved, other))
-    return jnp.where(mine[:, None] & mine, both, -jnp.inf)
+    both = jnp.where(mine[:, None] & mine, both, -jnp.inf)
+    depth = jnp.zeros(len(targets)).at[np.array(places)].set(depth)
+    crowd = pixels_in_lod(prepared[places[0]])
+    return jax.lax.stop_gradient(_Views(both, depth, crowd, tuple(targets.tolist())))
 
 
 def _images_of(image, exposures) -> tuple[Leftover, ...]:

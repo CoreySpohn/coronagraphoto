@@ -24,6 +24,7 @@ from coronagraphoto._leftover_light import LeftoverLight, _slope, light_of
 from coronagraphoto.exposure import Frame, prepare
 from coronagraphoto.frames import simulate
 from coronagraphoto.leftover import (
+    PICTURE,
     EvenLight,
     Follows,
     Leftover,
@@ -411,7 +412,7 @@ def test_the_slope_of_the_light_is_that_of_its_waves():
 @pytest.mark.medium(reason="laws of one and of two exposures")
 def test_a_reference_that_shows_part_of_the_pattern_is_no_second_view():
     """Fails if a star that shares nothing takes the mark off one roll of the target."""
-    exposures = dithered("arrrr")[:2]
+    exposures = dithered("arrrr", seconds=1e5)[:2]
     names = [e.identity for e in exposures]
 
     def turned(common, exposures=exposures):
@@ -427,7 +428,7 @@ def test_a_reference_that_shows_part_of_the_pattern_is_no_second_view():
 @pytest.mark.medium(reason="a law of two exposures")
 def test_a_roll_without_data_is_no_second_view():
     """Fails if an exposure that was thrown away takes the mark off one roll."""
-    exposures = dithered()[:2]
+    exposures = dithered(seconds=1e5)[:2]
     exposures = exposures[0], replace(exposures[1], pointing=Pointing(130.0))
     joint = law(SKY, telescope(n=5), exposures, image=Leftover(["e0", "e1"], NEVER))
     frames, _ = joint.sample(jax.random.key(0))
@@ -435,6 +436,40 @@ def test_a_roll_without_data_is_no_second_view():
     lost = replace(frames[1], status=jnp.full((5, 5), REJECTED))
     score = joint.given((frames[0], lost))[0]
     assert score.one_view and score.status & MISFIT_LEFT_OUT
+
+
+@pytest.mark.medium(reason="laws of six pairs of exposures, twice")
+@pytest.mark.parametrize("second", ["a", "reference"])
+def test_a_short_view_leaves_the_mark_of_one_roll(second):
+    """Fails if a glance of another roll, or of a reference star, counts as a view.
+
+    The leftover has no links, and the frames have it in speckles. The real error of the
+    planet is that of the weights of this law under a law of such speckles, without a
+    draw. A mark goes where it is more than 1.2 times the quoted one, and nowhere else.
+    """
+    observatory, dark = telescope(n=13), SKY | {"a": system(contrast=0.0)}
+    marked, ratios = [], []
+    for seconds in (4e5, 4e4, 1e4, 4e3, 1e3, 1e2):
+        some = visit("e0", 0.0, 70, seconds=4e5), visit("e1", 5e5, 130, second, seconds)
+
+        def of(sky, links, some=some):
+            image = Leftover(["e0", "e1"], ModelErrors(0.05, links), common=1)
+            return law(sky, observatory, some, image=image)
+
+        lone, real = (of(dark, links) for links in (None, PICTURE))
+        planet = np.asarray(of(SKY, None).pixels.mean - lone.pixels.mean)[..., None]
+        shape = planet.shape[:-1]
+        every = jnp.eye(planet.size).reshape(*shape, -1)
+        frames = lone.pixels.mean, lone.pixels.status
+        inverse = real.pixels.given(*frames).solve(every).reshape(planet.size, -1)
+        weights = np.ravel(lone.pixels.given(*frames).solve(jnp.asarray(planet)))
+        quoted = weights @ planet.ravel()
+        ratios.append(np.sqrt(weights @ np.linalg.solve(inverse, weights) / quoted))
+        marked.append(float(lone.turned_of(["e0"])) == 0)
+        assert (lone.turned == 0) == (marked[-1] and second == "a")
+    print(np.round(ratios, 2), marked)
+    assert min(ratios) < 1.1 and max(ratios) > 2.5
+    np.testing.assert_array_equal(marked, np.array(ratios) > 1.2)
 
 
 MIXED = Speckles(SHARE), EvenLight(1e-9, NEAR), PixelErrors(0.05)
