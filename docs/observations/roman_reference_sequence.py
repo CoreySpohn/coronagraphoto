@@ -1,6 +1,6 @@
 """Roman: a bright reference star, the target, and the reference again."""
 
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from optixstuff import Band, FramePlan, Pointing
 from optixstuff.light import BandRule
@@ -18,7 +18,7 @@ observatory = Observatory(
     Telescope(area_m2=3.6, drift=Process(["defocus"], sigma=[0.1], tau_s=[3e4])),
     detectors={
         "camera": IntegratingDetector(
-            Hardware(
+            DetectorHardware(
                 pixel_scale_arcsec=0.0218,
                 shape=(100, 100),
                 qe=0.85,

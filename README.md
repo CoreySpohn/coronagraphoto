@@ -45,7 +45,7 @@ A Sun-like star at 10 pc with an Earth-like planet and dust, seen for an hour th
 # Downloads a public package on first use, so the docs test does not run it.
 import jax
 import numpy as np
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from hwoutils.constants import Mearth2kg, Msun2kg, d2s
 from optixstuff import Band, FramePlan, Pointing
@@ -58,7 +58,14 @@ from skyscapes.scene import BlackbodyStar, Planet
 from yippy import fetch_yip, open_yip
 from yippy.table import TableOptics
 
-from coronagraphoto import Exposure, Instrument, Observatory, Telescope, expected, simulate
+from coronagraphoto import (
+    Exposure,
+    Instrument,
+    Observatory,
+    Telescope,
+    expected,
+    simulate,
+)
 
 jax.config.update("jax_enable_x64", True)
 
@@ -82,7 +89,7 @@ sky = {
     )
 }
 band = Band(525.0, 575.0)
-chip = Hardware(pixel_scale_arcsec=0.007, shape=(64, 64), qe=0.9)
+chip = DetectorHardware(pixel_scale_arcsec=0.007, shape=(64, 64), qe=0.9)
 imager = Instrument(
     optics=TableOptics(open_yip(fetch_yip("eac1_aavc_2d")).prepare(), band=band),
     detector="visible",

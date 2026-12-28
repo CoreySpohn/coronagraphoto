@@ -8,8 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from chargedup import IntegratingDetector as Hardware
-from chargedup import InterpixelCapacitance
+from chargedup import DetectorHardware, InterpixelCapacitance
 from chargedup.counting import CountingDetector
 from chargedup.integration import IntegratingDetector
 from hwoutils.conversions import lambda_d_to_arcsec
@@ -105,7 +104,7 @@ def camera(n=13, **parts):
     parts = {"pixel_scale_arcsec": 0.45 * LOD, "qe": 0.8, **parts}
     parts = {"read_noise_e_rms": 1.0, **parts}
     return IntegratingDetector(
-        Hardware(
+        DetectorHardware(
             shape=(n, n),
             dark_current_e_per_pixel_s=1e-3,
             **parts,

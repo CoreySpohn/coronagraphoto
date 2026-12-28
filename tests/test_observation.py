@@ -9,8 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 import skyscapes.light
-from chargedup import IntegratingDetector as Hardware
-from chargedup import InterpixelCapacitance
+from chargedup import DetectorHardware, InterpixelCapacitance
 from chargedup.counting import CountingDetector
 from chargedup.integration import IntegratingDetector
 from hwoutils.constants import arcsec2rad, d2s
@@ -148,7 +147,7 @@ def camera(optic=None, shape=(3, 3), pitch=0.063, area=25.4, **parts):
     """Two integrations with detector backgrounds and an electronic offset."""
     if optic is None:
         optic = Relay(Support(0.03, "uniform exterior test density"))
-    hardware = Hardware(
+    hardware = DetectorHardware(
         pixel_scale_arcsec=pitch,
         shape=shape,
         qe=0.8,

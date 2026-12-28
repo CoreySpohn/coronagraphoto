@@ -1,6 +1,6 @@
 """HWO: 24 hours on one star while the dark hole drifts, with one correction."""
 
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from optixstuff import Band, FramePlan, Pointing
 from optixstuff.light import BandRule, Wavefront
@@ -26,7 +26,7 @@ observatory = Observatory(
     ),
     detectors={
         "visible": IntegratingDetector(
-            Hardware(
+            DetectorHardware(
                 pixel_scale_arcsec=0.007,
                 shape=(100, 100),
                 qe=0.9,

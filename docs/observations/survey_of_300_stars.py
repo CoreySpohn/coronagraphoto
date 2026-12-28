@@ -1,7 +1,7 @@
 """A survey: 300 stars, one telescope, one program for all of them."""
 
 import equinox as eqx
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from hwoutils.constants import d2s
 from optixstuff import Band, FramePlan, Pointing
@@ -20,7 +20,7 @@ observatory = Observatory(
     Telescope(area_m2=36.0),
     detectors={
         "visible": IntegratingDetector(
-            Hardware(pixel_scale_arcsec=0.007, shape=(100, 100), qe=0.9)
+            DetectorHardware(pixel_scale_arcsec=0.007, shape=(100, 100), qe=0.9)
         )
     },
     instruments={

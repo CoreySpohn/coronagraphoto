@@ -9,7 +9,7 @@ changes.
 from dataclasses import replace
 
 import numpy as np
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from hwoutils.constants import Mearth2kg, Msun2kg, arcsec2rad
 from hwoutils.conversions import lambda_d_to_arcsec
@@ -68,7 +68,7 @@ camera = Instrument(
     Transmission([1750.0, 1850.0], [0.3, 0.3]),
 )
 detector = IntegratingDetector(
-    Hardware(
+    DetectorHardware(
         pixel_scale_arcsec=0.48 * LOD,  # fine enough at 1750 nm too
         shape=(19, 19),
         qe=0.9,

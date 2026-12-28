@@ -8,8 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from chargedup import IntegratingDetector as Hardware
-from chargedup import InterpixelCapacitance
+from chargedup import DetectorHardware, InterpixelCapacitance
 from chargedup.counting import CountingDetector
 from chargedup.integration import IntegratingDetector
 from hwoutils.constants import arcsec2rad, c, h, k_B, nm2m
@@ -193,7 +192,7 @@ def chip(size=17, kind=IntegratingDetector, window=None, **parts):
         "excess_noise_factor_sq": 1.3,
         **parts,
     }
-    hardware = Hardware(pixel_scale_arcsec=PIXEL, shape=(size, size), **parts)
+    hardware = DetectorHardware(pixel_scale_arcsec=PIXEL, shape=(size, size), **parts)
     return kind(hardware, 2, **own)
 
 
@@ -938,7 +937,7 @@ def test_an_earth_twin_by_hand():
             return Image(data, words, grid, (), "density", 4 / (2 * np.pi * sigma))
 
     band = Band(450.0, 550.0)
-    hardware = Hardware(
+    hardware = DetectorHardware(
         pixel_scale_arcsec=0.00655, shape=(41, 41), qe=0.9, survival_fraction=0.75,
         dark_current_e_per_pixel_s=3e-5, clock_induced_charge_e_per_pixel_frame=1.3e-3,
     )  # fmt: skip
@@ -1318,7 +1317,7 @@ def test_a_pixel_gets_the_rate_of_pyedith():
     # Sixteen pixels, fine enough to sample the light, fill that solid angle.
     side_arcsec = 1.8e-6 / 6.0 / arcsec2rad
     detector = IntegratingDetector(
-        Hardware(pixel_scale_arcsec=side_arcsec / 4, shape=(4, 4), qe=1.0)
+        DetectorHardware(pixel_scale_arcsec=side_arcsec / 4, shape=(4, 4), qe=1.0)
     )
     rule = BandRule.from_band(band, order=2)
     gain = Transmission([band.low_nm, band.high_nm], [1.0, 1.0])

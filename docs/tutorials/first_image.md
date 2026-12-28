@@ -30,7 +30,7 @@ import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from hwoutils.constants import Mearth2kg, Msun2kg, d2s, rad2arcsec
 from optixstuff import Band, FramePlan, Pointing
@@ -226,10 +226,10 @@ An {class}`~coronagraphoto.Observatory` has three parts.
 The **telescope** is what all instruments share. Here that is the width of the mirror. The
 package says which share of the disk is open, so the collecting area follows.
 
-The **detector** is described in two steps. `chargedup.IntegratingDetector` is the data
+The **detector** is described in two steps. `chargedup.DetectorHardware` is the data
 sheet of the chip: the size and number of pixels, the share of photons that become
-electrons (the quantum efficiency), the dark current, and the noise. The class of the same
-name in `chargedup.integration` adds how light is gathered in its pixels. A pixel should
+electrons (the quantum efficiency), the dark current, and the noise. The reader
+`chargedup.integration.IntegratingDetector` gathers light over those pixels. A pixel should
 be no wider than half of $\lambda/D$, or the picture loses detail:
 
 ```{code-cell} ipython3
@@ -242,7 +242,7 @@ The **instrument** connects one coronagraph, one detector and one band. Its `gai
 share of photons that mirrors and filter pass. A constant 0.4 stands in for them.
 
 ```{code-cell} ipython3
-chip = Hardware(
+chip = DetectorHardware(
     pixel_scale_arcsec=0.007,
     shape=(64, 64),
     qe=0.9,

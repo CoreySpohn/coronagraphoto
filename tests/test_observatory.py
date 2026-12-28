@@ -13,7 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from astropy.io import fits
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from coronachrome import LensletSpectrograph, RoundSpots, SpotPlaces
 from hwoutils.conversions import jy_to_photons_per_nm_per_m2
@@ -101,7 +101,7 @@ def sensor(**changes):
         "read_noise_e_rms": 3.0,
         "read_time_s": 2.0,
     }
-    return IntegratingDetector(Hardware(**{**parts, **changes}))
+    return IntegratingDetector(DetectorHardware(**{**parts, **changes}))
 
 
 def camera(**changes):
@@ -614,7 +614,7 @@ def test_pixels_that_are_too_wide_are_refused_at_once(pixel_mas, needed):
     A wave of 500 nm on 6 m is 17.19 mas, so samples have to be closer than 8.59 mas.
     """
     toy = ToyCoronagraph(BAND, 6.0, 0.2, stop=0.6)
-    chip = Hardware(pixel_scale_arcsec=pixel_mas / 1e3, shape=(4, 4), qe=0.8)
+    chip = DetectorHardware(pixel_scale_arcsec=pixel_mas / 1e3, shape=(4, 4), qe=0.8)
 
     def observatory(samples):
         detector = {"chip": IntegratingDetector(chip, oversample=samples)}
@@ -627,7 +627,7 @@ def test_pixels_that_are_too_wide_are_refused_at_once(pixel_mas, needed):
         with pytest.raises(ValueError, match="oversample"):
             observatory(needed - 1)
     observatory(needed)
-    chip = Hardware(pixel_scale_arcsec=pixel_mas, shape=(4, 4), qe=0.8)
+    chip = DetectorHardware(pixel_scale_arcsec=pixel_mas, shape=(4, 4), qe=0.8)
     with pytest.raises(ValueError, match="in arcsec, not in mas"):
         observatory(1)
 

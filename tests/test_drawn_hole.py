@@ -5,7 +5,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from hwoutils.status import is_unknown
 from optixstuff.delivered_star import star_of
@@ -63,7 +63,7 @@ def images(process, exposure, times_s, count):
     The pixels are an eighth of a lambda/D wide, so each holds the light at its middle
     to 1 percent. Every second one lies on a sample of the linearized path.
     """
-    chip = Hardware(shape=(89, 89), pixel_scale_arcsec=STEP * LOD, qe=0.9)
+    chip = DetectorHardware(shape=(89, 89), pixel_scale_arcsec=STEP * LOD, qe=0.9)
     gain = Transmission([LINE.low_nm, LINE.high_nm], [0.3, 0.3])
     star = star_of(process.response, optic(), reach_nm=0.5, band=LINE)
     rule = BandRule.from_band(LINE, order=1)

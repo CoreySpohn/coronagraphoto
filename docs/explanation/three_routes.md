@@ -37,7 +37,7 @@ import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from hwoutils.constants import Mearth2kg, Msun2kg, arcsec2rad
 from hwoutils.conversions import lambda_d_to_arcsec
@@ -100,7 +100,7 @@ sky = {
     )
 }
 chip = IntegratingDetector(
-    Hardware(
+    DetectorHardware(
         pixel_scale_arcsec=0.45 * lod,
         shape=(61, 61),
         qe=0.9,

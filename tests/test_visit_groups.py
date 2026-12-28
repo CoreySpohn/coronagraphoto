@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from hwoutils.status import REJECTED
 from optixstuff.light import BandRule, Wavefront
@@ -42,7 +42,7 @@ def two_cameras(n=4, red_n=3, red_pixel_arcsec=None, **parts):
     observatory = telescope(MODES, n=n, **parts)
     band = observatory.instruments["band"]
     chip = observatory.detectors["array"].hardware
-    hardware = Hardware(
+    hardware = DetectorHardware(
         shape=(red_n, red_n),
         pixel_scale_arcsec=red_pixel_arcsec or chip.pixel_scale_arcsec,
         qe=0.6,

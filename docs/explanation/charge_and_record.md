@@ -30,7 +30,7 @@ import equinox as eqx
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
-from chargedup import IntegratingDetector
+from chargedup import DetectorHardware
 from chargedup.counting import CountingDetector
 from example_system import cmap, color, look, observatory, scene, sky
 from hwoutils.status import status_names
@@ -70,7 +70,7 @@ multiplies the electrons of a pixel in each frame and asks only whether there we
 electrons in one frame are one count. The more light, the more is missed:
 
 ```{code-cell} ipython3
-multiplying = IntegratingDetector(pixel_scale_arcsec=0.007, shape=(64, 64), qe=0.9, read_noise_e_rms=60.0)
+multiplying = DetectorHardware(pixel_scale_arcsec=0.007, shape=(64, 64), qe=0.9, read_noise_e_rms=60.0)
 counter = CountingDetector(multiplying, em_gain=1000.0, threshold_e=300.0)
 
 per_frame = np.linspace(0.0, 3.0, 40)
@@ -146,10 +146,10 @@ pixels ends at 17.8 $\lambda/D$, so its outer pixels look right past the last po
 ```{code-cell} ipython3
 from dataclasses import replace
 
-from chargedup.integration import IntegratingDetector as Camera
+from chargedup.integration import IntegratingDetector
 
-wide_chip = IntegratingDetector(pixel_scale_arcsec=0.007, shape=(80, 80), qe=0.9)
-wide = replace(observatory, detectors={"visible": Camera(wide_chip)})
+wide_chip = DetectorHardware(pixel_scale_arcsec=0.007, shape=(80, 80), qe=0.9)
+wide = replace(observatory, detectors={"visible": IntegratingDetector(wide_chip)})
 wide_record, wide_light = expected(sky, wide, look)
 
 disk = COMPONENTS.index("disk")
@@ -195,9 +195,9 @@ mask, as in a target acquisition or an unocculted calibration. A star of fifth m
 2e9 electrons into one pixel of a 7 m telescope in 100 s and 50 nm, and a pixel holds 1e5 or less:
 
 ```{code-cell} ipython3
-shallow = IntegratingDetector(pixel_scale_arcsec=0.007, shape=(64, 64), qe=0.9, full_well_e=6e4)
+shallow = DetectorHardware(pixel_scale_arcsec=0.007, shape=(64, 64), qe=0.9, full_well_e=6e4)
 bright = blank.at[32, 32].set(2e9 * frames)
-print("status of the full pixel:", status_names(int(Camera(shallow).status(bright, look.plan)[32, 32])))
+print("status of the full pixel:", status_names(int(IntegratingDetector(shallow).status(bright, look.plan)[32, 32])))
 ```
 
 ## An exposure is a window of time

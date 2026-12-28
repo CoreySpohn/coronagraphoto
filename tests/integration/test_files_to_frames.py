@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from astropy.io import fits
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from hwoutils.constants import AU2m, G_si, Msun2kg, arcsec2rad, yr2s
 from hwoutils.status import SOURCE_LEFT_OUT, is_unknown
@@ -117,7 +117,7 @@ def telescope(tmp_path_factory):
     """The delivered coronagraph before a detector of 14 by 14 pixels."""
     optics = write_coronagraph(tmp_path_factory.mktemp("yip") / "package")
     chip = IntegratingDetector(
-        Hardware(
+        DetectorHardware(
             pixel_scale_arcsec=PIXEL, shape=(14, 14), qe=0.5, read_noise_e_rms=1.0
         ),
         2,

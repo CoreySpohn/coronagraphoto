@@ -112,7 +112,7 @@ The table goes on the telescope. Its times are seconds from the epoch of the sce
 starts of the exposures are.
 
 ```{code-cell} ipython3
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from optixstuff import FramePlan, Pointing
 from optixstuff.light import BandRule
@@ -128,7 +128,7 @@ from coronagraphoto.observatory import Instrument, Observatory, Telescope
 
 history = WavefrontHistory(modes, run["times_s"], run["modes_nm"], held="linear")
 
-chip = Hardware(shape=(27, 27), pixel_scale_arcsec=0.4 * lod_arcsec, qe=0.9, dark_current_e_per_pixel_s=1e-4)
+chip = DetectorHardware(shape=(27, 27), pixel_scale_arcsec=0.4 * lod_arcsec, qe=0.9, dark_current_e_per_pixel_s=1e-4)
 camera = Instrument(star, "chip", BandRule.from_band(band), Transmission([525.0, 575.0], [0.3, 0.3]))
 observatory = Observatory(
     Telescope(area_m2=25.0, history=history),

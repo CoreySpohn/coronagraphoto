@@ -18,7 +18,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import AbstractDetector
 from hwoutils.conversions import arcsec_to_mas, jy_to_photons_per_nm_per_m2
 from hwoutils.leaves import (
@@ -784,7 +784,7 @@ class Observatory(eqx.Module):
         """Refuse parts of another kind, and names or settings that lead nowhere."""
         _require_type("telescope", self.telescope, Telescope)
         for name, detector in self.detectors.items():
-            if isinstance(detector, Hardware):
+            if isinstance(detector, DetectorHardware):
                 raise TypeError(
                     f"detectors[{name!r}] is the data sheet of a chip. Put it into its "
                     "reader, chargedup.integration.IntegratingDetector(hardware)"

@@ -11,7 +11,7 @@ import hwostyle
 import jax
 import matplotlib
 import numpy as np
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from hwoutils.constants import Mearth2kg, Msun2kg, d2s
 from optixstuff import Band, FramePlan, Pointing
@@ -51,7 +51,7 @@ sky = {"Sun twin": scene}
 band = Band(525.0, 575.0)
 package = open_yip(fetch_yip("eac1_aavc_2d")).prepare()
 coronagraph = TableOptics(package, band=band)
-chip = Hardware(
+chip = DetectorHardware(
     pixel_scale_arcsec=0.007,
     shape=(64, 64),
     qe=0.9,

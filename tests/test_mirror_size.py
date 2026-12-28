@@ -13,7 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from hwoutils.constants import arcsec2rad, c, h, k_B, nm2m
 from hwoutils.epoch import Epoch
@@ -64,7 +64,7 @@ QE, PASSED, SURVIVAL = 0.8, 0.5, 0.9
 
 def chip(scale=1.0, shape=33, **parts):
     """A detector whose pixels are ``scale`` times those of the drawing."""
-    hardware = Hardware(
+    hardware = DetectorHardware(
         pixel_scale_arcsec=PIXEL * scale,
         shape=(shape, shape),
         qe=QE,

@@ -5,7 +5,7 @@ detector and extracting the channels again is not part of them.
 """
 
 import numpy as np
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from hwoutils.constants import Mearth2kg, Msun2kg, d2s
 from optixstuff import Band, FramePlan, Pointing
@@ -49,7 +49,9 @@ observatory = Observatory(
     Telescope(area_m2=36.0),
     detectors={
         "red": IntegratingDetector(
-            Hardware(pixel_scale_arcsec=0.01, shape=(48, 48), qe=0.9, read_time_s=2.0)
+            DetectorHardware(
+                pixel_scale_arcsec=0.01, shape=(48, 48), qe=0.9, read_time_s=2.0
+            )
         )
     },
     instruments={

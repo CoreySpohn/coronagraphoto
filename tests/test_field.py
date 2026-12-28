@@ -9,7 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.counting import CountingDetector
 from chargedup.integration import IntegratingDetector
 from hwoutils.constants import arcsec2rad
@@ -151,10 +151,12 @@ def camera(
         spectrograph = ToySpectrograph(BAND, 15, 0.45 * LOD, 3.0, 3.0, 0.015)
         rule = spectrograph.rule(BAND)
         parts |= {"pixel_scale_arcsec": 0.01, "shape": (70, 70)}
-    detector = IntegratingDetector(Hardware(**parts))
+    detector = IntegratingDetector(DetectorHardware(**parts))
     if kind == "counting":
         parts["read_noise_e_rms"] = 60.0
-        detector = CountingDetector(Hardware(**parts), em_gain=1e3, threshold_e=300.0)
+        detector = CountingDetector(
+            DetectorHardware(**parts), em_gain=1e3, threshold_e=300.0
+        )
     gain = Transmission([500.0, 520.0], [GAIN, GAIN])
     process = None
     if drift:

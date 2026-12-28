@@ -5,7 +5,7 @@ the long-wavelength detector, so they take turns. The optics are a small model t
 stands in for the real relay.
 """
 
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from hwoutils.epoch import Epoch
 from optixstuff import Band, FramePlan, Pointing
@@ -46,10 +46,14 @@ observatory = Observatory(
     ),
     detectors={
         "short wave": IntegratingDetector(
-            Hardware(pixel_scale_arcsec=0.031, shape=(128, 128), read_noise_e_rms=12.0)
+            DetectorHardware(
+                pixel_scale_arcsec=0.031, shape=(128, 128), read_noise_e_rms=12.0
+            )
         ),
         "long wave": IntegratingDetector(
-            Hardware(pixel_scale_arcsec=0.063, shape=(64, 64), read_noise_e_rms=10.0),
+            DetectorHardware(
+                pixel_scale_arcsec=0.063, shape=(64, 64), read_noise_e_rms=10.0
+            ),
             oversample=2,  # a pixel is wider than half of lambda/D in F335M
         ),
     },

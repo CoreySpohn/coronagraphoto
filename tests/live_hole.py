@@ -12,7 +12,7 @@ from dataclasses import replace
 import jax
 import jax.numpy as jnp
 import numpy as np
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from hwoutils.conversions import lambda_d_to_arcsec
 from optixstuff import FramePlan, Pointing
@@ -201,7 +201,7 @@ def sky(planet=1e-8, star=1e6):
 
 def observatory(optics, history=None, drift=None, order=3):
     """A telescope with a camera behind these optics."""
-    chip = Hardware(
+    chip = DetectorHardware(
         shape=(27, 27),
         pixel_scale_arcsec=0.45 * LOD,
         qe=0.9,

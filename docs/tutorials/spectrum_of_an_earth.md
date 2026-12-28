@@ -29,7 +29,7 @@ import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from coronachrome import LensletSpectrograph, RoundSpots, SpotPlaces, measure_spectrum, viz
 from hwoutils.constants import Mearth2kg, Msun2kg, d2s
@@ -180,7 +180,7 @@ An instrument with a `camera=` spreads its light before the detector sees it. Th
 at which light is drawn follow from the spectrograph. A detector that is too small for all spectra is refused.
 
 ```{code-cell} ipython3
-chip = Hardware(
+chip = DetectorHardware(
     pixel_scale_arcsec=camera.pixel_arcsec,
     shape=(420, 440),
     qe=0.85,

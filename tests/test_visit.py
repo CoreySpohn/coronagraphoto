@@ -9,8 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from chargedup import IntegratingDetector as Hardware
-from chargedup import InterpixelCapacitance
+from chargedup import DetectorHardware, InterpixelCapacitance
 from chargedup.integration import IntegratingDetector
 from coronachrome import LensletSpectrograph, RoundSpots, SpotPlaces
 from hwoutils.status import REJECTED
@@ -98,10 +97,12 @@ def telescope(
     pixels = dict(pixel_scale_arcsec=0.05, qe=0.8, **noise, **pixels)
     if coupled:
         ipc = InterpixelCapacitance([[0.0, 0.01, 0.0], [0.02, 0, 0.01], [0, 0.01, 0]])
-        hardware = Hardware(shape=(n + 4, n + 4), ipc=ipc, **pixels)
+        hardware = DetectorHardware(shape=(n + 4, n + 4), ipc=ipc, **pixels)
         chip = CoupledDetector(hardware, origin_yx=(2, 2), shape=(n, n), offset_e=3.0)
     else:
-        chip = IntegratingDetector(Hardware(shape=(n, n), **pixels), offset_e=3.0)
+        chip = IntegratingDetector(
+            DetectorHardware(shape=(n, n), **pixels), offset_e=3.0
+        )
     memory_s = jnp.array([1500.0, 3000.0])[-len(modes) :]
     sigma = jnp.full(len(modes), sigma_nm)
     drift = Process(modes, sigma, memory_s) if modes else None
@@ -694,7 +695,7 @@ def test_near_a_place_are_the_spectra_of_its_light():
 
     def share(instrument, pixel_arcsec, shape):
         """Return what the pixels near the planet hold of its light, and how many."""
-        chip = Hardware(shape=shape, pixel_scale_arcsec=pixel_arcsec)
+        chip = DetectorHardware(shape=shape, pixel_scale_arcsec=pixel_arcsec)
         chip = IntegratingDetector(chip, oversample=2)
         there = Observatory(Telescope(25.4), {"array": chip}, {"band": instrument})
         one = visit("one", 0.0, 70.0)
