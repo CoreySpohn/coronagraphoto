@@ -16,11 +16,13 @@ what this light is made of::
     )
 
 The few numbers of the parts come from the frames of the star itself, by
-:func:`~coronagraphoto.learn_leftover`, with the place left out that is asked about::
+:func:`~coronagraphoto.learn_hyperparameters`, with the place left out that is asked
+about::
 
     near = law(sky, observatory, seen, state, image=start)
-    told, errors = learn_leftover(near, frames, without=[(east, north, radius)])
-    scored, _ = law(sky, observatory, seen, state, image=told).given(frames)
+    told = learn_hyperparameters(near, frames, without=[(east, north, radius)])
+    after = law(sky, observatory, seen, state, image=told.leftover)
+    scored, _ = after.given(frames)
 """
 
 from abc import abstractmethod

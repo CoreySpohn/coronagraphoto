@@ -1,0 +1,180 @@
+"""How large the errors of a mirror are, learned from the frames that they are in."""
+
+from dataclasses import replace
+
+import equinox as eqx
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from optixstuff.wavefront_error import PowerLawWavefrontError, WavefrontError
+from optixstuff.wavefront_error_map import WavefrontErrorMap
+
+from coronagraphoto import PixelErrors, learn_hyperparameters
+from coronagraphoto.leftover import Leftover
+from coronagraphoto.visit import Shared, law, settled
+from tests.test_near import ROLLS, D, hole
+
+pytestmark = pytest.mark.float64_only(reason="starlight at 1e-6 of the star")
+RIPPLES = Shared("ripples", lambda _, o: o.telescope.wavefront_error.ripples, 1.0)
+TRUTH = PowerLawWavefrontError.from_rms(
+    30.0, 2.0, (0.3 / D, 6 / D), jnp.inf, amplitude_rms=0.03
+)
+STAR = 2e5  # some 1e4 electrons in a pixel
+NAMES = [exposure.identity for exposure in ROLLS]
+
+
+@pytest.fixture(autouse=True, scope="module")
+def drop_programs():
+    """Let go of what the tests have compiled."""
+    yield
+    jax.clear_caches()
+
+
+def of(kind, sky=None, image=None, sd=1.0, path_only=None, **told):
+    """Return the law of two rolls for mirrors of a kind, about one without errors."""
+    scene, observatory = hole(unknown=None, sigma_nm=1e-6, star=STAR)
+    path_only = not np.any(kind.amplitude) if path_only is None else path_only
+    errors = WavefrontErrorMap.zeros(kind, D, 4, path_only=path_only)
+    mirror = replace(observatory.telescope, wavefront_error=replace(errors, **told))
+    camera = observatory.instruments["band"]
+    # A star without a size takes one image for each ripple, and not seven.
+    camera = replace(camera, optics=replace(camera.optics, point_star_arcsec=0.01))
+    observatory = replace(observatory, telescope=mirror, instruments={"band": camera})
+    sky = scene if sky is None else sky
+    state = settled(sky, observatory, [replace(RIPPLES, sd=jnp.asarray(sd))])
+    return law(sky, observatory, ROLLS, state, image=image, drift_slopes=False)
+
+
+def log_prob(joint, frames):
+    """Return how likely the frames are."""
+    return float(joint.pixels.given(*joint.ordered(frames)).log_prob)
+
+
+@pytest.mark.medium(
+    reason="learning three numbers from two rolls, twice, and seven laws"
+)
+def test_the_kind_of_a_mirror_is_learned_from_its_frames():
+    """The numbers are those that make the frames most likely, wherever it starts.
+
+    The frames are drawn from a law with errors of 30 nm and 3 percent, and learning
+    starts from a third and from twice as much with other slopes. A law that is made
+    anew with the numbers that were learned has to have the highest density there. Fails
+    if an unknown is scaled in the wrong place, if one number takes the slope of another
+    or if the mirror does not go along.
+    """
+    frames, _ = of(TRUTH).sample(jax.random.key(1))
+    ends = []
+    for path, amplitude, slope in ((-1.1, -1.1, -1.0), (0.7, 0.7, 0.5)):
+        start = TRUTH.moved(path=path, amplitude=amplitude, slope=slope)
+        found = learn_hyperparameters(of(start), frames)
+        assert found.leftover is None and list(found.errors) == [
+            "wavefront_error.path",
+            "wavefront_error.amplitude",
+            "wavefront_error.slope",
+        ]
+        assert found.wavefront_error.learned_from == tuple(NAMES)
+        ends.append((found.wavefront_error.statistic, found.errors))
+    (one, errors), (other, _) = ends
+    errors = {name.split(".")[1]: error for name, error in errors.items()}
+    size = lambda kind: 0.5 * np.log([kind.path_nm2, kind.amplitude])  # noqa: E731
+    known = np.array([errors["path"], errors["amplitude"]])
+    print("learned", size(one) - size(TRUTH), one.slope, "+-", errors)
+    assert np.all(np.abs(size(one) - size(TRUTH)) < 3 * known)
+    assert abs(one.slope - TRUTH.slope) < 3 * errors["slope"]
+    np.testing.assert_allclose(size(one), size(other), atol=0.2 * known.min())
+    best = log_prob(of(one), frames)
+    for name, error in errors.items():
+        for side in (-0.5, 0.5):
+            there = one.moved(**{name: side * float(error)})
+            assert log_prob(of(there), frames) < best
+
+
+@pytest.mark.medium(reason="learning one number, and four laws")
+def test_the_error_of_a_number_is_where_the_frames_lose_half_a_unit():
+    """Fails if an error is that of a power and not of an rms, or lacks the prior."""
+    kind = WavefrontError(80.0, 0.0, jnp.inf)
+    frames, _ = of(kind).sample(jax.random.key(4))
+    found = learn_hyperparameters(of(kind.moved(path=1.0)), frames)
+    (error,), (moved,) = (list(x.values()) for x in (found.errors, found.moved))
+    assert abs(moved + 1.0) < 3 * error < 0.5
+    less, best, more = (
+        log_prob(of(found.wavefront_error.statistic.moved(path=x)), frames)
+        for x in (-float(error), 0.0, float(error))
+    )
+    np.testing.assert_allclose((2 * best - less - more) / 2, 0.5, atol=0.05)
+    np.testing.assert_allclose(less, more, atol=0.2)
+
+
+@pytest.mark.medium(reason="learning with and without a leftover")
+def test_mirror_and_leftover_are_learned_together():
+    """Fails if the numbers of one take the light, or the place, of the other."""
+    kind = replace(TRUTH, amplitude=jnp.zeros(()))
+    image = Leftover(NAMES, PixelErrors(0.05))
+    frames, _ = of(kind, image=image).sample(jax.random.key(2))
+    start = Leftover(NAMES, PixelErrors(0.01))
+    found = learn_hyperparameters(of(kind.moved(path=-1.0), image=start), frames)
+    print(found.moved, found.errors)
+    wanted = {"leftover.parts[0]": np.log(5.0), "wavefront_error.path": 1.0}
+    for name, value in wanted.items():
+        error = np.ravel(found.errors[name])[0]
+        assert error < 0.5
+        np.testing.assert_allclose(found.moved[name], value, atol=3 * error)
+    np.testing.assert_allclose(found.leftover.parts[0].gain, 0.05, rtol=0.5)
+    alone = learn_hyperparameters(of(kind.moved(path=-1.0)), frames)
+    # What nobody states goes into what is stated.
+    path = "wavefront_error.path"
+    assert alone.moved[path] > found.moved[path] + 0.1
+
+
+@pytest.mark.medium(reason="learning from three visits")
+def test_a_planet_of_the_scene_is_in_no_number_and_a_new_one_is_refused():
+    """Fails if the light of a planet is taken for errors of the mirror.
+
+    The planet of the scene is twice as bright in the frames as the model says, which is
+    more than a hundred times its error. Where the scene lacks it, the numbers grow, and
+    the law refuses to judge it with them.
+    """
+    kind = replace(TRUTH, amplitude=jnp.zeros(()))
+    sky, other = (
+        hole(unknown=None, planet=size, star=STAR)[0] for size in (1e-5, 2e-5)
+    )
+    joint = of(kind, sky)
+    frames, _ = joint.sample(jax.random.key(3))
+    more = np.asarray(of(kind, other).pixels.mean - joint.pixels.mean)
+    bright = [
+        replace(f, data=f.data + one) for f, one in zip(frames, more, strict=True)
+    ]
+    plain, same = (learn_hyperparameters(joint, x) for x in (frames, bright))
+    for name, error in plain.errors.items():
+        np.testing.assert_allclose(
+            same.moved[name], plain.moved[name], atol=0.05 * error
+        )
+    scene = sky["a"]
+    dark = {"a": eqx.tree_at(lambda s: s.valid, scene, jnp.array([False]))}
+    without = learn_hyperparameters(of(kind, dark), bright).wavefront_error
+    assert without.statistic.path_nm2 > 1.5 * plain.wavefront_error.statistic.path_nm2
+    told = dict(learned_from=without.learned_from, left_out=without.left_out)
+    of(without.statistic, dark, **told)
+    with pytest.raises(ValueError, match="without a word of planet 0 of 'a'"):
+        of(without.statistic, sky, **told)
+    whose = plain.wavefront_error
+    told = dict(learned_from=whose.learned_from, left_out=whose.left_out)
+    joint = of(whose.statistic, sky, **told)
+    assert joint.learned_without == whose.left_out
+
+
+@pytest.mark.medium(reason="three laws of up to 512 slopes")
+def test_what_cannot_be_learned_is_refused():
+    """Fails if ripples in other units go through, or a law without any errors.
+
+    Also if an amplitude that starts from nothing would stay there without a word.
+    """
+    dark = replace(TRUTH, amplitude=jnp.zeros(()))
+    with pytest.raises(ValueError, match="standard normal"):
+        learn_hyperparameters(of(dark, sd=2.0), [])
+    with pytest.raises(ValueError, match="no power to one of them"):
+        learn_hyperparameters(of(dark, path_only=False), [])
+    sky, observatory = hole(unknown=None)
+    with pytest.raises(ValueError, match="nothing to learn"):
+        learn_hyperparameters(law(sky, observatory, ROLLS), [])

@@ -7,7 +7,7 @@ A sky (scenes by name), an :class:`Observatory` and an :class:`Exposure` go in.
 measured state of an instrument for the dates of a fit. The modules hold the rest.
 """
 
-from coronagraphoto._learn_leftover import learn_leftover
+from coronagraphoto._learn_hyperparameters import Learned, learn_hyperparameters
 from coronagraphoto.aperture_counts import (
     BACKGROUND,
     Subtraction,
@@ -46,6 +46,7 @@ __all__ = [
     "Follows",
     "Frame",
     "Instrument",
+    "Learned",
     "Leftover",
     "Logbook",
     "ModelErrors",
@@ -63,7 +64,7 @@ __all__ = [
     "detector_places",
     "expected",
     "law",
-    "learn_leftover",
+    "learn_hyperparameters",
     "prepare",
     "reduce_to_apertures",
     "settled",

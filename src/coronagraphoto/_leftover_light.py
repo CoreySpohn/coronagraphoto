@@ -307,7 +307,7 @@ def light_of(
         where = _offsets(one)
         here = jnp.stack(one.pointing.at(0.5).detector_offsets_arcsec(*where[0], -1))
         if each.identity in leftover.exposures:
-            starlight_e = _refuse_own(leftover, each, one, where, starlight_e)
+            starlight_e = refuse_own(leftover, each, one, starlight_e)
         drawn = one.magnified(here)
         if one.instrument.pose is not None:
             drawn = drawn + one.instrument.pose.shift_arcsec
@@ -357,25 +357,33 @@ def _offsets(ready) -> Array:
     return seen.offset_arcsec[: 1 + ready.scene.n_planets]
 
 
-def _refuse_own(leftover, exposure, ready, where, value):
-    """Refuse a planet whose own light was in what is to judge it."""
-    if exposure.identity not in leftover.learned_from:
+def refuse_own(errors, exposure, ready, value):
+    """Refuse a planet whose own light was in what is to judge it.
+
+    Args:
+        errors: The errors that nobody can name, with the exposures that their numbers
+            were learned from: a leftover, or those of a mirror.
+        exposure: The exposure.
+        ready: The same as numbers.
+        value: What to return.
+    """
+    if exposure.identity not in errors.learned_from:
         return value
+    where = _offsets(ready)
     here = where[1:] - where[0]
     for i in range(ready.scene.n_planets):
         away = [
-            jnp.hypot(here[i, 0] - e, here[i, 1] - n) > r
-            for e, n, r in leftover.left_out
+            jnp.hypot(here[i, 0] - e, here[i, 1] - n) > r for e, n, r in errors.left_out
         ]
         outside = jnp.all(jnp.array(away)) if away else jnp.array(True)
         value = refuse_if(
             ready.scene.valid[i] & outside,
             value,
-            f"the numbers of the leftover light were learned from the exposure "
-            f"{exposure.identity!r} at the place where planet {i} of "
-            f"{exposure.target!r} is asked about, so its light is in what "
-            "is to judge it. Learn from another star, or give learn_leftover the place "
-            "in without",
+            f"the numbers of the {type(errors).__name__} were learned from the "
+            f"exposure {exposure.identity!r} without a word of planet {i} of "
+            f"{exposure.target!r}, so its light is in what is to judge it. Take the "
+            "numbers from before, and learn them again with learn_hyperparameters: a "
+            "planet of the scene gets any brightness there",
         )
     return value
 

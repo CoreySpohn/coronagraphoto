@@ -19,7 +19,7 @@ from optixstuff.spectral import Transmission
 from priorities import Gaussian, Grain, GridNoise, PatternPart, Patterns, SetLaw
 from scipy.ndimage import gaussian_filter
 
-from coronagraphoto import learn_leftover
+from coronagraphoto import learn_hyperparameters
 from coronagraphoto._leftover_light import LeftoverLight, _slope, light_of
 from coronagraphoto.exposure import Frame, prepare
 from coronagraphoto.frames import simulate
@@ -49,6 +49,13 @@ WIDE = Follows("pointing", width=50.0)
 ANY = Follows("pointing", width=np.inf)
 LOD_ARCSEC = 3305e-9 / 6.5 * 648000 / np.pi  # of the toy, on the sky
 PLACES_MAS = [[0.0, 0.0], [8.0, 0.0], [0.0, 10.0], [-5.0, 4.0], [3.0, -9.0]]
+
+
+def learned(joint, frames, without=()):
+    """Return the leftover that was learned, and the errors of the numbers by part."""
+    found = learn_hyperparameters(joint, frames, without)
+    assert found.wavefront_error is None
+    return found.leftover, tuple(found.errors.values())
 
 
 def dithered(targets="aaaaa", seconds=1000.0):
@@ -627,7 +634,7 @@ def test_learning_finds_the_light_that_was_drawn():
         replace(f, data=f.data + 10 * f.data.max() * at)
         for f, at in zip(frames, near, strict=True)
     ]
-    told, errors = learn_leftover(of(start), bright, places)
+    told, errors = learned(of(start), bright, places)
     speckles, pixels, even = told.parts
     print(speckles.relative_rms.values, pixels.gain, even.floor, errors)
     found = np.append(speckles.relative_rms.values[:2], pixels.gain)
@@ -638,7 +645,9 @@ def test_learning_finds_the_light_that_was_drawn():
     assert errors[0][2] == errors[2] == np.inf
     light = of(start).leftover[0]
     assert even.floor * light.starlight_e[0] < 0.1 * light.starlight.max()
-    assert told.learned_from == tuple(names) and told.left_out == tuple(places)
+    assert told.learned_from == tuple(names) and told.left_out[:2] == tuple(places)
+    # The planet of the scene got any brightness, and so its place counts as left out.
+    np.testing.assert_allclose(told.left_out[2][:2], place[:2], atol=3e-3)
     # Without its place the light of this planet was in the numbers.
     with pytest.raises(ValueError, match=r"'e0'.*planet 0 of 'a'"):
         of(told.parts, learned_from=names, left_out=places[:1])
@@ -666,7 +675,7 @@ def test_learning_hears_every_star(coupled):
     key = jax.random.key(0)
     frames = simulate(sky, observatory, exposures, key, image=truth, windows=2)
     start = Leftover(names, ModelErrors(0.02), common=0)
-    told, _ = learn_leftover(law(sky, observatory, exposures, image=start), frames)
+    told, _ = learned(law(sky, observatory, exposures, image=start), frames)
     np.testing.assert_allclose(told.parts[0].relative_rms.values, 0.058, rtol=0.2)
 
 
@@ -698,12 +707,12 @@ def test_learning_ends_at_the_most_likely_numbers():
     for start in (1e-7, 0.05, 3.0):
         for turned in (1, -1):
             parts = [ModelErrors(start), EvenLight(1e-12)][::turned]
-            told, errors = learn_leftover(of(*parts), frames)
+            told, errors = learned(of(*parts), frames)
             (share, even), (known, unknown) = told.parts[::turned], errors[::turned]
             print(start, turned, share.relative_rms.values, even.floor, known, unknown)
             np.testing.assert_allclose(share.relative_rms.values, best, rtol=0.03)
             assert 0.03 < known[0] < 0.2 and unknown[0] == np.inf
-    told, errors = learn_leftover(of(ModelErrors(0.02), ModelErrors(0.03)), frames)
+    told, errors = learned(of(ModelErrors(0.02), ModelErrors(0.03)), frames)
     both = np.hypot(*(np.asarray(x.relative_rms.values) for x in told.parts))
     np.testing.assert_allclose(both, best, rtol=0.03)
     assert np.all(np.isinf(errors))
@@ -739,11 +748,12 @@ def test_learning_leaves_a_dip_in_the_log_density():
     before, here, after = map(log_prob, (0.9, 1.0, 1.1))
     print(before - here, after - here)
     assert before > here < after
-    told, errors = learn_leftover(joint, [Frame("e0", data, 0)])
+    told, errors = learned(joint, [Frame("e0", data, 0)])
     ((start,), (end,)) = (x.parts for x in (joint.leftover[0].leftover, told))
     factor = float(end.floor[0, 0] / start.floor[0, 0])
     print("factor", factor, errors, float(log_prob(factor) - here))
-    np.testing.assert_allclose(factor, 49.49, rtol=0.01)
+    # The planet of the scene gets any brightness, which takes the word of a few pixels.
+    np.testing.assert_allclose(factor, 49.49, rtol=0.03)
 
 
 @pytest.mark.medium(reason="laws of two exposures beside the refusals")
@@ -782,12 +792,12 @@ def test_what_makes_no_sense_is_refused():
         with pytest.raises(ValueError, match=match):
             wrong()
     joint = law(SKY, telescope(n=5), exposures[:2])
-    with pytest.raises(ValueError, match="starts from a leftover with parts"):
-        learn_leftover(joint, [])
+    with pytest.raises(ValueError, match="nothing to learn"):
+        learned(joint, [])
     joint = law(SKY, telescope(n=5), exposures[:1], image=Leftover(["e0"], NEVER))
     for frame in (
         Frame("e0", jnp.zeros((5, 5)), REJECTED),
         Frame("e0", jnp.full((5, 5), jnp.nan), 0),
     ):
         with pytest.raises(ValueError, match="no pixel of these frames is good"):
-            learn_leftover(joint, [frame])
+            learned(joint, [frame])

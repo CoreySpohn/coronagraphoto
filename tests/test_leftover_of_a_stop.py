@@ -19,7 +19,7 @@ from physicaloptix.core import Field, PlaneKind
 from physicaloptix.path import OpticalPath
 from priorities import Grain
 
-from coronagraphoto import learn_leftover
+from coronagraphoto import learn_hyperparameters
 from coronagraphoto.exposure import prepare
 from coronagraphoto.leftover import (
     EvenLight,
@@ -46,6 +46,13 @@ def drop_programs():
     """Let go of what these tests have compiled."""
     yield
     jax.clear_caches()
+
+
+def learned(joint, frames, without=()):
+    """Return the leftover that was learned, and the errors of the numbers by part."""
+    found = learn_hyperparameters(joint, frames, without)
+    assert found.wavefront_error is None
+    return found.leftover, tuple(found.errors.values())
 
 
 def setting(path_nm=0.0, unknown=None, mask=True, size=None):
@@ -224,7 +231,7 @@ def test_the_error_of_a_planet_holds_behind_a_stop_with_holes():
     for name, grain in (("picture", "picture"), ("averaged", ring)):
         start, pulls, foretold, off = of(parts_of(START, grain)), [], [], []
         for frames in drawn:
-            told, errors = learn_leftover(start, frames)
+            told, errors = learned(start, frames)
             joint = with_numbers(start, told)
             flux, error, weights = ask(joint, frames[0].data[None], images)
             weights = np.asarray(weights).reshape(SIZE**2, -1)
@@ -284,7 +291,7 @@ def test_a_planet_makes_errors_larger_unless_its_place_is_left_out():
 
         def errors(size, without, frame=frame, error=error):
             data = frame.data + size * error[at] * images[..., at]
-            told, _ = learn_leftover(start, [replace(frame, data=data)], without)
+            told, _ = learned(start, [replace(frame, data=data)], without)
             return np.asarray(ask(with_numbers(start, told), data[None], images)[1])
 
         for name, (size, without) in asked.items():

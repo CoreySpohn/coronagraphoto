@@ -84,7 +84,12 @@ from priorities import (
 )
 from skyscapes.scene import Scene
 
-from coronagraphoto._leftover_light import LeftoverLight, light_of, limit_moments
+from coronagraphoto._leftover_light import (
+    LeftoverLight,
+    light_of,
+    limit_moments,
+    refuse_own,
+)
 from coronagraphoto.exposure import (
     Exposure,
     Frame,
@@ -474,6 +479,23 @@ class FrameLaw(eqx.Module):
     def belief(self) -> Gaussian:
         """What is believed before these records, the window means included."""
         return replace(self.pixels.belief, names=self.names)
+
+    @property
+    def learned_without(self) -> tuple[tuple[float, float, float], ...] | None:
+        """Places whose light is not in the numbers that these very frames gave.
+
+        ``(east, north, radius)`` from the star in arcsec, for numbers of the leftover
+        or of the errors of the mirror that were learned from an exposure of this law.
+        A planet elsewhere is in what is to judge it. None where no number was.
+        """
+        errors = [light.leftover for light in self.leftover if light is not None]
+        errors += [case.parts[1].wavefront_error for case in self.camera.cases]
+        left_out = [
+            set(one.left_out)
+            for one in errors
+            if one is not None and set(one.learned_from) & set(self.exposures)
+        ]
+        return tuple(sorted(set.intersection(*left_out))) if left_out else None
 
     def arrange(self, images):
         """Stack one image per exposure as ``pixels`` takes them.
@@ -1275,6 +1297,9 @@ def law(
         "that of this telescope. Make it anew with settled, and score all exposures "
         "again",
     )
+    for exposure, one in zip(exposures, prepared, strict=True):
+        if (errors := one.telescope.wavefront_error) is not None:
+            clock_s = refuse_own(errors, exposure, one, clock_s)
     epoch = prepared[0].scene.epoch
     before = replace(state, clock_s=clock_s, epoch=epoch, history=past)
 
