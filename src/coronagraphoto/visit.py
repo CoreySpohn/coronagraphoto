@@ -1159,13 +1159,9 @@ def _expand(item, width: int, slopes: bool, squares: bool, options: dict):
             scatter, starlight = drift is None or spread_nm is not None, behind.star
             charge = behind.beside(charge, values, mean_nm, scatter)
         record = read(ready, charge)
-        # What one electron in every pixel adds, away from an edge that loses charge.
-        even = jnp.ones(charge.data.shape)
-        each = ready.detector.push_forward(even, charge.data, ready.plan)
-        gain = jnp.max(each)
-        # A pixel that counts, and couples to no other, adds less the fuller it is.
-        adds = gain[None, None] if ready.detector.gaussian_reads else each
-        rest = record.status, charge.data, (*starlight, adds), gain
+        # The law couples leftover light itself.
+        adds = ready.detector.response_per_electron(charge.data, ready.plan)
+        rest = record.status, charge.data, (*starlight, adds), jnp.max(adds)
         return record.data, rest
 
     spread = None if drift is None else drift.spread_nm

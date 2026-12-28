@@ -721,12 +721,8 @@ def law_near(
             edge = (noise.before.shape[1] - detector.grid.shape[0]) // 2
             before = noise.before[k][patch.from_y + edge, patch.from_x + edge]
             blurred = (patch.coupling * before) @ patch.coupling.T
-            # What one electron in every pixel adds to a record away from an edge.
-            even = jnp.ones(charges[k].shape)
-            _, each = jax.jvp(
-                lambda q, d=detector, p=one.plan: d.read_out(q, p), (even,), (even,)
-            )
-            share = jnp.max(each) * patch.coupling * patch.flat
+            adds = detector.response_per_electron(charges[k], one.plan)
+            share = jnp.max(adds) * patch.coupling * patch.flat
             shares.setdefault(view[i], share)
             slopes = jnp.zeros((len(patch.rows), point.size))
             slopes = slopes.at[:, np.array(pixels.reads[k], int)].add(
