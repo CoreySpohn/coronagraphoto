@@ -24,6 +24,7 @@ from hwoutils.status import (
 from hwoutils.testing import ulps
 from jax.test_util import check_grads
 from optixstuff import FramePlan, Pointing
+from optixstuff.camera import AbstractCamera
 from optixstuff.grids import PixelGrid
 from optixstuff.light import BandRule, FocalField, Lattice, Pose, Wavefront
 from optixstuff.optics import AbstractOptics, Support
@@ -799,6 +800,28 @@ SPECTROGRAPH = ToySpectrograph(BAND, 5, 0.05, 1.6, 120.0, 0.03)
 FINE = SPECTROGRAPH.rule(BAND)
 
 
+class Plain(AbstractCamera):
+    """Lenslets of which nobody says that they read the brightness alone."""
+
+    inner: ToySpectrograph
+
+    def cells(self):
+        """Return the samples of the lenslets."""
+        return self.inner.cells()
+
+    def largest_gap_nm(self, nm):
+        """Return the gap of the lenslets."""
+        return self.inner.largest_gap_nm(nm)
+
+    def check_detector(self, grid):
+        """Refuse what the lenslets refuse."""
+        self.inner.check_detector(grid)
+
+    def disperse(self, field, nm, grid):
+        """Return the spots of the lenslets."""
+        return self.inner.disperse(field, nm, grid)
+
+
 def dispersed(optic=None, **parts):
     """The camera with a spectrograph in it, and a detector that holds every spot."""
     obs = camera(optic, shape=(60, 80), pitch=0.02, **parts)
@@ -814,6 +837,11 @@ def test_a_dispersed_frame_holds_the_light_of_its_image():
     Every image of the test optic is even, so the array takes the light of its area.
     Fails if a wavelength is lost or counts twice, or if the components mix, also where
     one of them is dark and does not go through the camera.
+
+    The same lenslets, taken as a camera that may read the phase, get each source and
+    each point of the sky as its own wave. Star and planet are the same then. Disk and
+    sky come from the room of the lattice alone, 0.2 by 0.2 arcsec, and not from the
+    0.3 by 0.3 arcsec of cells that ``uniform`` fills: 4/9 of the light.
     """
     record, light = expected({"a": system(dust=True)}, dispersed(), visit())
     per_pixel = np.array([0.08065008, 0.2016252, 9.073134, 0.9073134])
@@ -840,6 +868,13 @@ def test_a_dispersed_frame_holds_the_light_of_its_image():
     # The lenslets, the wavelengths, the spot and the pixel.
     due = 2 * 0.08**2 + share @ (moves - share @ moves) ** 2 + 0.03**2 + 0.02**2 / 12
     np.testing.assert_allclose(spread, due, rtol=1e-3)
+    obs = dispersed()
+    plain = replace(obs.instruments["band"], camera=Plain(SPECTROGRAPH))
+    obs = replace(obs, instruments={"band": plain})
+    waves = expected({"a": system(dust=True)}, obs, visit())[1].charge.data
+    room = np.array([1, 1, 4 / 9, 4 / 9, 1, 1])[:, None, None]
+    atol = 1e-9 * float(light.charge.data.max())
+    np.testing.assert_allclose(waves, room * light.charge.data, rtol=0, atol=atol)
 
 
 class Partly(Relay):

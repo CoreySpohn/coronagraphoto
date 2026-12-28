@@ -58,7 +58,14 @@ from skyscapes.scene import BlackbodyStar, Planet
 from yippy import fetch_yip, open_yip
 from yippy.table import TableOptics
 
-from coronagraphoto import Exposure, Instrument, Observatory, Telescope, expected, simulate
+from coronagraphoto import (
+    Exposure,
+    Instrument,
+    Observatory,
+    Telescope,
+    expected,
+    simulate,
+)
 
 jax.config.update("jax_enable_x64", True)
 

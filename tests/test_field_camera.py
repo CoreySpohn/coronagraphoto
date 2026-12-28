@@ -14,6 +14,7 @@ from optixstuff.grids import PixelGrid
 from optixstuff.light import FocalField, Wavefront
 from optixstuff.optics import Support
 from optixstuff.toy_optics import ToyCoronagraph
+from skyscapes.light import even_flux
 
 from coronagraphoto.observation import expected
 from tests.test_observation import BAND, Walled, camera, system, visit
@@ -21,11 +22,22 @@ from tests.test_observation import BAND, Walled, camera, system, visit
 pytestmark = pytest.mark.float64_only(reason="field and intensity quadrature")
 
 
+def openings(x):
+    """Return where the two openings are: half a unit wide, a unit apart."""
+    return jnp.abs(jnp.abs(x) - 0.5) < 0.25
+
+
+def pattern(u, tilt):
+    """Return what a plane wave with a tilt puts behind the openings, 1 at most."""
+    away = np.asarray(u) - tilt
+    return (np.sinc(away / 2) * np.cos(np.pi * away)) ** 2
+
+
 class Slit(AbstractCamera):
-    """One slit of unit width, sampled twice as far as its edges."""
+    """Two openings in one slit, and the far field of both on the detector."""
 
     def cells(self):
-        """Return midpoint samples across the aperture and its surroundings."""
+        """Return midpoint samples across the openings and beyond them."""
         return PixelGrid.regular((1, 8192), 1 / 4096, "arcsec")
 
     def largest_gap_nm(self, nm):
@@ -36,18 +48,34 @@ class Slit(AbstractCamera):
         """Any window of the diffraction pattern is allowed."""
 
     def disperse(self, field, nm, grid):
-        """Add amplitudes across the slit before taking their power."""
+        """Add amplitudes across both openings before taking their power."""
         x, _ = field.grid.regular_axes()
         u, _ = grid.regular_axes()
-        slit = jnp.abs(x) < 0.5
+        slit = openings(x)
         kernel = jnp.exp(-1j * two_pi * u[:, None] * x) * slit * field.grid.step
         waves = field.data @ kernel.T
         data = jnp.broadcast_to(waves, (len(waves), *grid.shape))
         words = jnp.bitwise_or.reduce(jnp.where(slit, field.status[0], 0))
-        return FocalField(data, field.weights, words, grid, 1.0).intensity()
+        # Points of the openings lie up to 1.5 arcsec apart.
+        return FocalField(data, field.weights, words, grid, 1.5).intensity()
 
 
-def test_a_tilt_moves_the_pattern_of_a_single_slit():
+class Tilted(Walled):
+    """The test optic, with a tilt of 10 cycles per arcsec per arcsec north."""
+
+    def focal_field(
+        self, offset_arcsec, diameter_arcsec, nm, grid, wavefront=None, pose=None
+    ):
+        """Tilt the plane wave of the test optic by the place of its source."""
+        field = super().focal_field(
+            offset_arcsec, diameter_arcsec, nm, grid, wavefront, pose
+        )
+        x, _ = grid.coordinates()
+        turn = jnp.exp(1j * two_pi * 10.0 * offset_arcsec[1] * x)
+        return replace(field, data=field.data * turn)
+
+
+def test_a_tilt_moves_the_pattern_of_a_slit():
     """Two tilts with identical brightness give different diffraction zeros."""
     slit = Slit()
     grid = PixelGrid.regular((1, 41), 0.1, "arcsec")
@@ -58,33 +86,40 @@ def test_a_tilt_moves_the_pattern_of_a_single_slit():
     for weights in ([1.0, 0.0], [0.5, 0.5]):
         field = FocalField(waves, weights, 0, slit.cells(), 1.0)
         image = jax.jit(slit.disperse)(field, 3305.0, grid)
-        exact = np.array(weights) @ np.sinc(u - tilts[:, None]) ** 2
+        exact = np.array(weights) @ pattern(u, np.asarray(tilts)[:, None])
         np.testing.assert_allclose(image.data[0], exact, rtol=0, atol=1e-6)
-        # Treating points inside the slit as independent adds the individual
-        # powers of Fourier phasors, constant in u, normalized to unit peak.
+        # Points inside the openings taken as independent add the powers of Fourier
+        # phasors, which are the same at every u. At u = 0.5 both waves are dark.
         brightness = field.intensity().data[0]
-        incoherent = jnp.sum(brightness * (jnp.abs(x) < 0.5)) * field.grid.step
-        assert abs(image.data[0, 20] - incoherent) > 0.9
+        incoherent = jnp.sum(brightness * openings(x)) * field.grid.step
+        assert abs(image.data[0, 25] - incoherent) > 0.9
 
 
 @pytest.mark.medium(reason="a dispersed exposure with diffuse sources")
 def test_a_slit_receives_every_source_as_a_wave():
-    """On an achromatic plane-wave bench the four profiles are proportional.
+    """Each source reaches the slit as its own wave, tilted by its place.
 
-    Disk and even sky fill the same finite square, at radiances in ratio ten.
-    This exercises the incomplete last batch of a nine-point lattice.
+    The star has no tilt and the planet, 0.1 arcsec north, one cycle per arcsec. The
+    points of the lattice of disk and sky lie in rows with tilts -1, 0 and 1, and their
+    powers add with the weights of the rows. Disk and sky fill the same square, at
+    radiances in ratio ten. This exercises the incomplete last batch of nine points.
     """
-    obs = camera(Walled(Support(0.03, "test wings")), shape=(4, 12), pitch=0.1)
+    obs = camera(Tilted(Support(0.03, "test wings")), shape=(4, 24), pitch=0.1)
     part = replace(obs.instruments["band"], camera=Slit())
     obs = replace(obs, instruments={"band": part})
     _, light = expected({"a": system(dust=True)}, obs, visit())
-    data = np.asarray(light.charge.data[:4])
-    assert np.all(data.max((1, 2)) > 0)
+    data = np.asarray(light.charge.data[:4, 0])
     np.testing.assert_allclose(data[2], 10 * data[3], rtol=1e-11)
-    profiles = data / data.max((1, 2), keepdims=True)
-    np.testing.assert_allclose(
-        profiles[1:], np.repeat(profiles[:1], 3, axis=0), atol=1e-11
-    )
+    # Each pixel of 0.1 arcsec holds the mean of 200 points across it.
+    x, _ = light.charge.grid.regular_axes()
+    across = np.asarray(x)[:, None] + (np.arange(200) - 99.5) / 2000
+    lattice = part.optics.lattice(None)
+    rows = np.asarray(even_flux(lattice)).sum(axis=1)
+    tilts = 10.0 * np.asarray(lattice.grid.regular_axes()[1])
+    sky = sum(w * pattern(across, t) for w, t in zip(rows, tilts, strict=True))
+    due = [p.mean(axis=1) for p in (pattern(across, 0.0), pattern(across, 1.0), sky)]
+    for got, one in zip(data, [*due, due[2]], strict=True):
+        np.testing.assert_allclose(got / got.max(), one / one.max(), atol=2e-2)
     assert np.any(light.charge.status[2:4] & SOURCE_LEFT_OUT)
 
 

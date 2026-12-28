@@ -331,9 +331,11 @@ def _draw_skies(optics, nodes_nm, rest, lattice, near_end, evens, spread):
 def _disperse_skies(optics, nm, rest, lattice, evens, spread, project, arc):
     """Sum independent sky points through a phase-sensitive camera.
 
-    A small batch shares one propagation per point across all maps. The
-    finite lattice omits the exterior. Its intensity estimate alone cannot
-    give the missing interference, so report the omission everywhere.
+    A small batch shares one propagation per point across all maps. The light comes
+    from the room of the lattice alone, and the exterior is left out: an image of
+    the even sky cannot give its waves, so the omission is reported everywhere.
+    Against the cells that ``optics.uniform`` fills, an even sky has the room over
+    their area, such as 4/9 for a room of 0.2 by 0.2 arcsec in cells of 0.3 by 0.3.
     """
     points = jnp.stack(lattice.grid.coordinates(), axis=-1).reshape(-1, 2)
     maps = [item[0][0] for item in spread.values()]
@@ -435,10 +437,11 @@ def collect(
     depends on ``Telescope.diameter_m``: a pixel of the drawing collects over an area
     that grows as fast as its solid angle shrinks.
 
-    **A spectrograph** takes one wavelength at a time. Each independent wave
-    goes through the whole entrance before its power is added to the frame.
-    Fixed lenslet spots can share one spread of that sum. A phase-sensitive
-    camera draws diffuse light only within the lattice and reports the missing
+    **A spectrograph** takes one wavelength at a time. A camera that reads the
+    brightness (``IndependentSpots``) gets the image of all sources at its entrance,
+    drawn as for a detector, and spreads it once. One that reads the phase gets the
+    field of each source and each point of the sky, and the powers are added behind
+    it. It draws diffuse light only within the lattice and reports the missing
     exterior with ``SOURCE_LEFT_OUT``.
 
     **Detail of a disk.** Its light is put on the points of the lattice of the optics,
@@ -702,9 +705,8 @@ def _collect(ready, wavefront, nodes, time_bins, components) -> Collected:
                     *part,
                     project=lambda field: camera.disperse(field, nm, detector.cells()),
                 )
-            return camera.sum_fields(
-                lambda power: through_optics(*part, project=power), nm, detector.cells()
-            )
+            light, missing = through_optics(*part)
+            return camera.disperse_density(light, nm, detector.cells()), missing
 
         warm = [None if x is None else electrons(x) / per_angle for x in (ahead, after)]
         parts = jnp.asarray(few.nodes_nm), counts.T, behind, spread, even, *warm
@@ -912,12 +914,9 @@ def _cutoff(ready, offset, wavefront):
     instrument, camera = ready.instrument, ready.instrument.camera
     grid = ready.detector.cells() if camera is None else camera.cells()
     rest = grid, _wavefront(ready, wavefront), instrument.pose
-    nm = jnp.asarray(instrument.rule.nodes_nm[:1])
-    draw = (
-        instrument.optics.columns if camera is None else instrument.optics.focal_field
-    )
     return jax.eval_shape(
-        lambda nodes: draw(offset, None, nodes, *rest), nm if camera is None else nm[0]
+        lambda nm: instrument.optics.columns(offset, None, nm, *rest),
+        jnp.asarray(instrument.rule.nodes_nm[:1]),
     ).cutoff
 
 
@@ -1036,6 +1035,7 @@ def _response(ready, offset, moved_arcsec, wavefront, components, among_light):
     grid = detector.cells() if camera is None else camera.cells()
     rest = grid, _wavefront(ready, wavefront), instrument.pose
     each = instrument.response(ready.telescope, detector) * rule.weights_nm
+    coherent = camera is not None and not isinstance(camera, IndependentSpots)
     moved = jnp.zeros(2) if moved_arcsec is None else moved_arcsec
     path = jnp.hypot(*moved) + jnp.hypot(*offset) * _turn_rad(ready.pointing)
     path = ready.magnified(path)
@@ -1060,7 +1060,7 @@ def _response(ready, offset, moved_arcsec, wavefront, components, among_light):
         nm, value = node[0], node[1] / len(places)
 
         def at(place):
-            if camera is not None:
+            if coherent:
                 return _through_field(
                     optics,
                     place,
@@ -1075,6 +1075,8 @@ def _response(ready, offset, moved_arcsec, wavefront, components, among_light):
             return _draw(draw, nm[None], value[None], path)
 
         image, _ = _sum(at, jnp.stack(places))
+        if camera is not None and not coherent:
+            image = camera.disperse_density(image, nm, detector.cells())
         source = sum(places) / len(places)
         return slope(_mark_beyond(ready, detector.gather(image), source))
 
