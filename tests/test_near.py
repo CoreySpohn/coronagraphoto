@@ -13,7 +13,7 @@ from chargedup import InterpixelCapacitance
 from chargedup.counting import CountingDetector
 from chargedup.integration import IntegratingDetector
 from hwoutils.conversions import lambda_d_to_arcsec
-from hwoutils.status import PIXEL_UNKNOWN
+from hwoutils.status import PIXEL_UNKNOWN, is_unknown
 from optixstuff import FramePlan
 from optixstuff.grids import PixelGrid
 from optixstuff.light import BandRule, Pose, Wavefront
@@ -436,6 +436,34 @@ def test_a_bad_pixel_and_frames_of_another_visit():
             near.given(given)
 
 
+@pytest.mark.medium(reason="four laws near a planet")
+@pytest.mark.parametrize("coupled", [0, 1])
+def test_a_full_pixel_costs_no_more_than_the_records_that_hold_it(coupled):
+    """Fails if a pixel that fills up takes the noise of all the others with it.
+
+    A pixel beside the planet holds next to nothing. It is lost, and so is a neighbor
+    that holds some of its charge. The other records are those of a chip on which it is
+    not full, with the same errors and the same chance.
+    """
+    ipc = InterpixelCapacitance([[0.02, 0, 0.01]]) if coupled else None
+    whole = near_planet(*hole(unknown={}, ipc=ipc, full_well_e=1e9), reach_lod=0.7)
+    rows, columns = (part[part.size // 2] for part in whole.pixels[0])
+    wells = np.full((13, 13), 1e9)
+    wells[rows, columns] = 1e-3
+    full = near_planet(*hole(unknown={}, ipc=ipc, full_well_e=wells), reach_lod=0.7)
+    lost = np.concatenate(
+        [(y == rows) & (abs(x - columns) <= coupled) for y, x in whole.pixels]
+    )
+    np.testing.assert_array_equal(is_unknown(full.status), lost)
+    rest = np.ix_(~lost, ~lost)
+    np.testing.assert_allclose(full.covariance()[rest], whole.covariance()[rest])
+    data = whole.mean + 3.0
+    found, expected = (one.score(data, full.status)[1] for one in (full, whole))
+    np.testing.assert_allclose(found, expected)
+    (name,) = whole.belief.names
+    assert whole.width(name) < full.width(name) < jnp.inf
+
+
 @pytest.mark.medium(reason="two laws near a planet")
 def test_a_window_that_ends_beside_the_planet_sees_what_the_array_sees():
     """Fails if charge from beside a window, or a flat, is taken from another place.
@@ -501,6 +529,24 @@ def by_hand(**parts):
         exposures=("one", "two")[:count],
     )
     return NearLaw(**(given | parts))
+
+
+def test_a_law_does_not_win_by_predicting_less():
+    """Fails if a recorded pixel without a prediction counts like one without a record.
+
+    The second record lies 5.7 widths from what the law expects. A law that marks this
+    pixel would win by 17.3 over the same law without the mark. Without the record the
+    first pixel is left, a normal number whose variance is noise and prior, 1 + 1.
+    """
+    marked = jnp.array([0, PIXEL_UNKNOWN])
+    parts = dict(response=jnp.eye(2), noise=(jnp.eye(2),), n_frames=jnp.ones(1))
+    near, data = by_hand(status=marked, **parts), jnp.array([0.0, 8.0])
+    belief, log_prob = near.score(data)
+    assert log_prob == -jnp.inf
+    np.testing.assert_allclose(belief.mean, [0.0, 0.0], atol=1e-15)
+    one, both = (multivariate_normal(cov=2 * np.eye(n)) for n in (1, 2))
+    np.testing.assert_allclose(near.score(data, marked)[1], one.logpdf(0.0))
+    np.testing.assert_allclose(by_hand(**parts).score(data)[1], both.logpdf(data))
 
 
 def test_a_visit_is_as_long_as_its_exposures_say():
