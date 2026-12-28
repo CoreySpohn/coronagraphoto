@@ -34,7 +34,7 @@ from hwoutils.leaves import (
 )
 from hwoutils.precision import require_float64
 from jaxtyping import Array
-from optixstuff.camera import AbstractCamera
+from optixstuff.camera import AbstractCamera, IndependentSpots
 from optixstuff.history import WavefrontHistory
 from optixstuff.light import BandRule, Passband, Pose
 from optixstuff.optics import AbstractOptics
@@ -336,7 +336,10 @@ class Instrument(eqx.Module):
     way. :meth:`response` is the product.
 
     Attributes:
-        optics: What makes an image of the sky.
+        optics: What makes an image of the sky. With a spectrograph that reads the
+            phase, one that is no ``IndependentSpots``, this must supply the complex
+            amplitudes of ``focal_field``. A table of intensities alone cannot
+            specify them.
         detector: Name of the detector that the light falls on. Instruments that name
             one detector take turns.
         rule: Wavelength nodes and weights of the band. A rule that says nothing about
@@ -371,7 +374,8 @@ class Instrument(eqx.Module):
             passes all losses in the table above, so its emissivity is counted ahead of
             those losses. This takes the parts to fill the beam of the whole pupil and
             no more: behind a cold stop that leaves 0.8 of that area in view, give 0.8
-            of the emissivity.
+            of the emissivity. A spectrograph that reads the phase refuses them, since
+            an even density says nothing of its waves.
         sky_reach_arcsec: How far from the axis dust and galaxies are drawn point by
             point, in the drawing of the optics. None is the detector and 8 lambda/D
             around it. What lies beyond is taken as smooth, and pixels for which that
@@ -410,8 +414,21 @@ class Instrument(eqx.Module):
         for name, one in self.warm_surfaces.items():
             _require_type(f"warm_surfaces[{name!r}]", one, WarmSurface)
         require_float64("an instrument", self.warm_surfaces)
-        if is_concrete(self.camera) and self.camera is not None:
-            self.camera.check_rule(self.rule)
+        if self.camera is not None:
+            if not isinstance(self.camera, IndependentSpots):
+                if type(self.optics).focal_field is AbstractOptics.focal_field:
+                    raise ValueError(
+                        f"{type(self.optics).__name__} gives brightness and no field, "
+                        f"and {type(self.camera).__name__} reads the phase: take "
+                        "optics with focal_field, or a camera of independent spots"
+                    )
+                if self.warm_surfaces:
+                    raise ValueError(
+                        "warm surfaces behind the stop need a model of their "
+                        "coherence at the spectrograph entrance"
+                    )
+            if is_concrete(self.camera):
+                self.camera.check_rule(self.rule)
         if isinstance(self.gain, ZeroPoint):
             band, whole = self.rule.band, self.gain.relative_response
             if band.low_nm > whole.low_nm or band.high_nm < whole.high_nm:

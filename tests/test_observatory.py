@@ -24,6 +24,7 @@ from optixstuff.light import BandRule, Image, Lattice, Pose, Wavefront
 from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, Transmission
 from optixstuff.toy_optics import ToyCoronagraph
+from optixstuff.warm_surface import WarmSurface
 from priorities import Gaussian, Process
 from skyscapes.light import sources
 from skyscapes.physical_model import GridPhysicalModel
@@ -38,6 +39,7 @@ from coronagraphoto.exposure import (
 )
 from coronagraphoto.observation import collect
 from coronagraphoto.observatory import Instrument, Observatory, Telescope, ZeroPoint
+from tests.test_field_camera import Slit
 
 EXAMPLES = Path(__file__).parents[1] / "docs" / "observations"
 BAND = Band(500.0, 520.0)
@@ -570,11 +572,19 @@ def test_a_setting_outlives_how_an_optic_is_computed():
 
 
 def test_parts_that_do_not_fit_are_refused():
-    """Fails if a gain in percent, or a wrong part, passes silently."""
+    """Fails if a gain in percent, or a wrong part, passes silently.
+
+    A camera that reads the phase is refused an optic of brightness alone, and glow
+    behind the stop.
+    """
+    glow = {"warm_surfaces": {"relay": WarmSurface(300.0, 0.1)}}
+    toy = {"camera": Slit(), "optics": ToyCoronagraph(BAND, 6.0, 0.3)}
     for changes, error, words in (
         ({"gain": Transmission([500.0, 520.0], [50, 50])}, ValueError, "throughput"),
         ({"cosmic_ray_survival": 90.0}, ValueError, "cosmic_ray_survival"),
         ({"detector": 3}, TypeError, "detector must be of type str"),
+        ({"camera": Slit()}, ValueError, "Spot gives brightness and no field"),
+        (toy | glow, ValueError, "warm surfaces behind the stop"),
     ):
         with pytest.raises(error, match=words):
             camera(**changes)
