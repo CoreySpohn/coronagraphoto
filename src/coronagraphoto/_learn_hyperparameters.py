@@ -30,7 +30,6 @@ _NUDGE = 0.05  # tol: algorithm, step of a logarithm for the change of a slope
 _SIZES = "path", "amplitude"  # the errors of a mirror, in the order of its ripples
 _ROUNDED = 1e-9  # tol: algorithm, rounding of a prior that is one
 _BEYOND = 10  # tol: physical, waves beyond the window whose light still counts
-_JUST_PAST = 1.0001  # tol: algorithm, past an end also in 32 bits
 _SAME = 0.1  # tol: physical, lambda/D within which two places are one
 _ROUNDS = 4
 """Climbs from places that are better than the end of the last one."""
@@ -196,8 +195,9 @@ def _mirror_of(joint) -> "_Mirror | None":
 def _warn_of_waves_left_out(errors, case) -> None:
     """Say it if errors that have no ripple send light into the window."""
     ready = case.ready(case.here())
-    # The last ripples stand for all errors up to their number of waves.
-    beyond = _JUST_PAST * errors.waves + 0.25 * np.arange(4 * _BEYOND)
+    # The last ripples stand for all errors up to their number of waves. Less than an
+    # eighth of a wave more is the edge of a statistic, and holds next to nothing.
+    beyond = errors.waves + 0.25 * (np.arange(4 * _BEYOND) + 0.5)
     power = errors.statistic.at(jnp.asarray(beyond / errors.diameter_m))
     power = jnp.stack(power[: len(errors.ripples)])
     grid, lod = ready.detector.charge_grid, _lod_arcsec(ready)
