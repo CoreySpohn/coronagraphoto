@@ -103,7 +103,13 @@ from coronagraphoto.exposure import (
     prepare_all,
 )
 from coronagraphoto.leftover import Leftover, LeftoverLight, light_of, limit_moments
-from coronagraphoto.observation import COMPONENTS, collect, detector_places, read
+from coronagraphoto.observation import (
+    COMPONENTS,
+    _seen_through_camera,
+    collect,
+    detector_places,
+    read,
+)
 from coronagraphoto.observatory import Observatory
 
 __all__ = [
@@ -595,6 +601,10 @@ class FrameLaw(eqx.Module):
     def near(self, places: Iterable[tuple[float, float, float]]):
         """Say which recorded pixels lie near some places on the sky.
 
+        Behind a camera that disperses these are the spectra of the light near them: the
+        pixels to which such a place gives more of an even light than the rest of the
+        sky does.
+
         Args:
             places: ``(east, north, radius)`` from the star of each exposure, in arcsec.
 
@@ -605,7 +615,9 @@ class FrameLaw(eqx.Module):
         masks = []
         for case in self.camera.cases:
             ready = case.ready(case.here())
-            x, y = ready.detector.grid.coordinates()
+            camera = ready.instrument.camera
+            grid = ready.detector.grid if camera is None else camera.cells()
+            x, y = grid.coordinates()
             if ready.instrument.pose is not None:
                 shift = ready.instrument.pose.shift_arcsec
                 x, y = x - shift[0], y - shift[1]
@@ -614,6 +626,8 @@ class FrameLaw(eqx.Module):
                 for at in detector_places(ready, jnp.array([east, north])):
                     far = jnp.hypot(x - at[0], y - at[1])
                     mask = mask | (far <= ready.magnified(radius))
+            if camera is not None:
+                mask = _seen_through_camera(ready, mask)
             masks.append(mask)
         return self.arrange(masks)
 

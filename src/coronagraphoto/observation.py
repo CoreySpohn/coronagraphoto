@@ -833,7 +833,8 @@ def detector_places(ready: PreparedExposure, offset_arcsec) -> Array:
     Returns:
         Positions (x, y) from the optical axis along the detector's axes, in arcsec of
         the drawing of the optics, shape (K, ..., 2). K is 1, or 2 under a turning
-        roll, where each holds half of the light.
+        roll, where each holds half of the light. With a camera that disperses it is the
+        place at its entrance, and ``FrameLaw.near`` finds the pixels.
     """
     require_prepared(ready)
     offset = jnp.asarray(offset_arcsec)
@@ -841,6 +842,44 @@ def detector_places(ready: PreparedExposure, offset_arcsec) -> Array:
     if ready.pointing.roll_stop_deg is None:
         places = places[:1]
     return jnp.stack(places)
+
+
+_LIT = 1e-3  # tol: physical, share of the light of the best pixel
+
+
+@eqx.filter_jit
+def _seen_through_camera(ready: PreparedExposure, inside) -> Array:
+    """Say which pixels see marked places of the sky through a camera that disperses.
+
+    Args:
+        ready: The exposure as numbers.
+        inside: Booleans on ``camera.cells()``, the entrance of the camera.
+
+    Returns:
+        Booleans on ``detector.grid``: pixels which take more than half of an even light
+        from the places marked. A pixel between two spectra that gets next to nothing of
+        such light sees no place.
+    """
+    detector, instrument = ready.detector, ready.instrument
+    cells = instrument.camera.cells()
+    # The rim of the marked places is sharper than any light. That moves some light
+    # near it, and the question is where the most of it comes from.
+    cutoff = 1.0 / (cells.step * max(cells.shape))
+    even = jnp.ones(cells.shape)
+    light = jnp.stack((inside * even, even))
+    light = Image(light, 0, cells, ("component",), "density", cutoff)
+
+    def through(node):
+        nm, weight = node
+        some = replace(light, data=weight * light.data)
+        return (instrument.camera.disperse(some, nm, detector.cells()),)
+
+    weights = instrument.rule.weights_nm * instrument.response(
+        ready.telescope, detector
+    )
+    (both,) = _sum(through, (jnp.asarray(instrument.rule.nodes_nm), weights))
+    marked, whole = map(detector.recorded, detector.gather(both).data)
+    return (2 * marked > whole) & (whole > _LIT * jnp.max(whole))
 
 
 @eqx.filter_jit

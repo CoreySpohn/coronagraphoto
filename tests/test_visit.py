@@ -12,6 +12,7 @@ import pytest
 from chargedup import IntegratingDetector as Hardware
 from chargedup import InterpixelCapacitance
 from chargedup.integration import IntegratingDetector
+from coronachrome import LensletSpectrograph, RoundSpots, SpotPlaces
 from hwoutils.status import REJECTED
 from optixstuff import FramePlan, Pointing
 from optixstuff.light import BandRule, Wavefront
@@ -673,3 +674,37 @@ def test_a_width_that_no_prior_has_is_refused(sd):
     """Fails if a negative width passes for a positive one, or no width for a prior."""
     with pytest.raises(ValueError, match="finite and not negative"):
         settled(SKY, telescope(), [replace(SHARED[1], sd=sd)])
+
+
+@pytest.mark.medium(reason="a law and an image through a spectrograph")
+def test_near_a_place_are_the_spectra_of_its_light():
+    """Fails if a circle on the sky is laid on the pixels of a dispersed frame.
+
+    The pixels near a planet hold the share of its light that the circle holds at the
+    entrance of the spectrograph, which an instrument without one shows. The rim of the
+    circle cuts lenslets of half its radius, for some percent of the light. The spectra
+    begin 18 pixels beside the places of their lenslets, more than the circle is wide.
+    """
+    places = SpotPlaces.straight(8.0, (0.0, 3000.0), 3280.0)
+    spots = RoundSpots(0.85, 3305.0)
+    turn_rad = np.arctan(0.5)
+    lenses = LensletSpectrograph(BAND, 16, 0.05, turn_rad, places, spots)
+    cells, plain = lenses.cells(), telescope().instruments["band"]
+
+    def share(instrument, pixel_arcsec, shape):
+        """Return what the pixels near the planet hold of its light, and how many."""
+        chip = Hardware(shape=shape, pixel_scale_arcsec=pixel_arcsec)
+        chip = IntegratingDetector(chip, oversample=2)
+        there = Observatory(Telescope(25.4), {"array": chip}, {"band": instrument})
+        one = visit("one", 0.0, 70.0)
+        near = law(SKY, there, [one]).near([(0.0, 0.22, 0.1)])[0]
+        light = collect(prepare(SKY, there, one), components=("planets",)).total().data
+        return jnp.sum(jnp.where(near, light, 0.0)) / jnp.sum(light), jnp.sum(near)
+
+    held, _ = share(plain, cells.step, cells.shape)
+    spread = replace(plain, camera=lenses, rule=lenses.rule(BAND))
+    seen, count = share(spread, lenses.pixel_arcsec, (240, 240))
+    assert held > 0.3
+    np.testing.assert_allclose(seen, held, atol=0.05)
+    # A spectrum is 9 pixels long, and the circle holds 13 lenslets of 64 pixels each.
+    assert 13 * 9 < count < 13 * 64
