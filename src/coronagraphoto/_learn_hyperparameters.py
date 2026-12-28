@@ -30,6 +30,7 @@ _NUDGE = 0.05  # tol: algorithm, step of a logarithm for the change of a slope
 _SIZES = "path", "amplitude"  # the errors of a mirror, in the order of its ripples
 _ROUNDED = 1e-9  # tol: algorithm, rounding of a prior that is one
 _BEYOND = 10  # tol: physical, waves beyond the window whose light still counts
+_JUST_PAST = 1.0001  # tol: algorithm, past an end also in 32 bits
 _SAME = 0.1  # tol: physical, lambda/D within which two places are one
 _ROUNDS = 4
 """Climbs from places that are better than the end of the last one."""
@@ -50,7 +51,9 @@ class Learned(eqx.Module):
             all numbers of the first part, and ``"wavefront_error.path"`` that of the
             rms of the path.
         errors: Standard deviation of each of these, by the same names. For a size it is
-            about its relative error. **Infinite for a number that the frames do not
+            about its relative error. A size is the most probable one, and that lies low
+            on average, by a third of this error in trials with one frame of 121 pixels.
+            The error covers it. **Infinite for a number that the frames do not
             tell**: none of it, or a far larger one, is as likely within two standard
             deviations, or another number can take its place.
     """
@@ -193,8 +196,10 @@ def _mirror_of(joint) -> "_Mirror | None":
 def _warn_of_waves_left_out(errors, case) -> None:
     """Say it if errors that have no ripple send light into the window."""
     ready = case.ready(case.here())
-    beyond = jnp.array((errors.waves + 0.5) / errors.diameter_m)
-    power = jnp.stack(errors.statistic.at(beyond)[: len(errors.ripples)])
+    # The last ripples stand for all errors up to their number of waves.
+    beyond = _JUST_PAST * errors.waves + 0.25 * np.arange(4 * _BEYOND)
+    power = errors.statistic.at(jnp.asarray(beyond / errors.diameter_m))
+    power = jnp.stack(power[: len(errors.ripples)])
     grid, lod = ready.detector.charge_grid, _lod_arcsec(ready)
     if not is_concrete((power, lod)) or not np.any(np.asarray(power)):
         return
