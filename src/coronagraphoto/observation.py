@@ -22,9 +22,10 @@ from hwoutils.leaves import is_concrete, refuse_if
 from hwoutils.status import BLUR_LEFT_OUT, PIXEL_UNKNOWN, SOURCE_LEFT_OUT
 from jax import Array
 from optixstuff import Pointing
+from optixstuff.camera import IndependentSpots
 from optixstuff.far_sky import FarSky
 from optixstuff.grids import PixelGrid
-from optixstuff.light import BandRule, Image, Lattice, Wavefront
+from optixstuff.light import BandRule, FocalField, Image, Lattice, Wavefront
 from optixstuff.spectrum import SourceResponse
 from skyscapes.light import (
     background,
@@ -256,6 +257,20 @@ def _draw(draw, nodes_nm, values, path) -> tuple[Image, Array]:
     return image, jnp.sum(jnp.where(lost, values, 0))
 
 
+def _through_field(optics, offset, diameter, nm, rest, value, path, project):
+    """Relay one source before mixing it with any other light.
+
+    Decide loss and motion at the entrance, where distances still measure
+    angles on the sky. A signed spectral weight scales the outgoing power.
+    """
+    field = optics.focal_field(offset, diameter, nm, *rest)
+    lost = jnp.all(field.status & SOURCE_LEFT_OUT)
+    blurred = ~lost & (path * field.cutoff > LONGEST_PATH)
+    words = field.status | jnp.where(blurred, BLUR_LEFT_OUT, 0).astype(jnp.int32)
+    image = project(replace(field, status=words))
+    return replace(image, data=value * image.data), jnp.where(lost, value, 0.0)
+
+
 def _lay_points(instrument, grid) -> Lattice:
     """Return the points on which the optics take the light of disk and galaxies."""
     optics, reach = instrument.optics, instrument.sky_reach_arcsec
@@ -311,6 +326,52 @@ def _draw_skies(optics, nodes_nm, rest, lattice, near_end, evens, spread):
     count = len(spread)
     drawn = {name: full(i) for i, name in enumerate(spread)}
     return drawn | {name: _pick(skies, count + i) for i, name in enumerate(evens)}
+
+
+def _disperse_skies(optics, nm, rest, lattice, evens, spread, project, arc):
+    """Sum independent sky points through a phase-sensitive camera.
+
+    A small batch shares one propagation per point across all maps. The
+    finite lattice omits the exterior. Its intensity estimate alone cannot
+    give the missing interference, so report the omission everywhere.
+    """
+    points = jnp.stack(lattice.grid.coordinates(), axis=-1).reshape(-1, 2)
+    maps = [item[0][0] for item in spread.values()]
+    if evens:
+        unit = even_flux(lattice)
+        maps.extend(value[0] * unit for value in evens.values())
+    weights = jnp.stack(maps).reshape(len(maps), -1).T
+
+    def one(at):
+        return project(optics.focal_field(at, None, nm, *rest))
+
+    def block(pair):
+        at, weight = pair
+        images = jax.vmap(one)(at)
+        data = jnp.einsum("bs,byx->syx", weight, images.data)
+        words = jnp.bitwise_or.reduce(images.status, axis=0) | SOURCE_LEFT_OUT
+        return (
+            Image(data, words, images.grid, ("component",), "density", images.cutoff),
+        )
+
+    batch = min(8, len(points))
+    padding = -len(points) % batch
+    pairs = tuple(
+        jnp.pad(x, ((0, padding), (0, 0)), mode="edge").reshape(-1, batch, x.shape[1])
+        for x in (points, weights)
+    )
+    if padding:
+        pairs = pairs[0], pairs[1].at[-1, -padding:].set(0)
+    (all_light,) = _sum(block, pairs)
+    result = {}
+    for i, name in enumerate((*spread, *evens)):
+        image = replace(_pick(all_light, i), axes=())
+        if name in spread:
+            image = _mark(
+                image, jnp.max(arc) * lattice.cutoff > LONGEST_PATH, BLUR_LEFT_OUT
+            )
+        result[name] = image
+    return result
 
 
 def _pick(images, i) -> Image:
@@ -374,9 +435,11 @@ def collect(
     depends on ``Telescope.diameter_m``: a pixel of the drawing collects over an area
     that grows as fast as its solid angle shrinks.
 
-    **A spectrograph** takes the light of the optics one wavelength at a time, all
-    components together, and the frame is the sum of what it puts on the detector. A
-    source beside its entrance gives no charge, and nothing marks that.
+    **A spectrograph** takes one wavelength at a time. Each independent wave
+    goes through the whole entrance before its power is added to the frame.
+    Fixed lenslet spots can share one spread of that sum. A phase-sensitive
+    camera draws diffuse light only within the lattice and reports the missing
+    exterior with ``SOURCE_LEFT_OUT``.
 
     **Detail of a disk.** Its light is put on the points of the lattice of the optics,
     which hold all that the telescope can see, and the image is that of those points
@@ -443,6 +506,7 @@ def _collect(ready, wavefront, nodes, time_bins, components) -> Collected:
         raise ValueError("a spectrograph needs all nodes of the rule")
     few = rule if nodes is None else optics.coarse(rule, nodes)
     grid = detector.cells() if camera is None else camera.cells()
+    coherent = camera is not None and not isinstance(camera, IndependentSpots)
     rest = grid, wavefront, instrument.pose
     response, passband = instrument.response(ready.telescope, detector), ready.passband
     observer, first_behind = ready.telescope.observer, 1 + scene.n_planets
@@ -460,10 +524,15 @@ def _collect(ready, wavefront, nodes, time_bins, components) -> Collected:
     lit = {name for name in components if holds_light[name]}
     galaxies = "field" in lit and scene.field_galaxies is not None
     lattice = lod_arcsec = beyond = None
-    if "disk" in lit or galaxies:
+    if (
+        "disk" in lit
+        or galaxies
+        or (coherent and ("local_sky" in lit or ("thermal" in lit and warm[0])))
+    ):
         lattice = _lay_points(instrument, grid)
         lod_arcsec = optics.lod_arcsec(np.max(rule.nodes_nm)) or 1 / lattice.cutoff
-        beyond = FarSky(lattice, lod_arcsec)
+        if not coherent:
+            beyond = FarSky(lattice, lod_arcsec)
     ahead, after = (
         _glow(some if "thermal" in lit else None, passband) for some in warm
     )
@@ -476,9 +545,14 @@ def _collect(ready, wavefront, nodes, time_bins, components) -> Collected:
         at_nodes = rule.condense(flux * response, axis=-1)
         return at_nodes * rule.weights_nm * ready.plan.live_time_s / time_bins
 
-    def draw(nodes_nm, source):
+    def draw(nodes_nm, source, *, project=None):
         """Draw one source, and count its electrons if it has no place."""
         present, offset, diameter, values, path = source
+        if project is not None:
+            drawn = _through_field(
+                optics, offset, diameter, nodes_nm[0], rest, values[0], path, project
+            )
+            return jax.tree.map(lambda x: jnp.where(present, x, 0), drawn)
         at, size = optics.drawing(offset, diameter, *rest)
         nodes, size = (nodes_nm, values), min(size, len(values))
         full = len(values) - len(values) % size
@@ -506,7 +580,7 @@ def _collect(ready, wavefront, nodes, time_bins, components) -> Collected:
             passed = far.instrument.response(ready.telescope, detector)
             light = sources(scene, far.passband, start, stop, observer).flux
             behind = jnp.asarray(rule.nodes_nm), electrons(light, rule, passed).T
-        spread, even, near_end = {}, None, None
+        spread, even, near_end, arc = {}, None, None, None
         if "disk" in lit:
             spread["disk"] = lattice_flux, disk_brightness
         if galaxies:
@@ -532,12 +606,15 @@ def _collect(ready, wavefront, nodes, time_bins, components) -> Collected:
                 shift = instrument.pose.shift_arcsec
             x, y = x - shift[0], y - shift[1]
             arc = jnp.hypot(x - center[0], y - center[1]) * turn_rad
-            near_end = lattice.end_is_near(x, y, _CORE_LOD * lod_arcsec)
-            outside = beyond.places()
-            passes = optics.far_transmission(*outside)
+            if not coherent:
+                near_end = lattice.end_is_near(x, y, _CORE_LOD * lod_arcsec)
+                outside = beyond.places()
+                passes = optics.far_transmission(*outside)
             for name, (on_points, brightness) in spread.items():
-                radiance = light_on(outside, brightness)
-                far_light = beyond.seen_from(grid, radiance, passes, shift)
+                far_light = ()
+                if not coherent:
+                    radiance = light_on(outside, brightness)
+                    far_light = beyond.seen_from(grid, radiance, passes, shift)
                 spread[name] = light_on(lattice, on_points), *far_light
         # Light per solid angle: the drawing holds that of s^-2 as much sky.
         per_angle = ready.magnified(1.0) ** 2
@@ -550,21 +627,25 @@ def _collect(ready, wavefront, nodes, time_bins, components) -> Collected:
             both = [jax.tree.map(lambda x: x[rows], slot) for slot in slots]
             return _sum(one, jax.tree.map(lambda *x: jnp.concatenate(x), *both))
 
-        def through_optics(nodes_nm, counts, behind, spread, even, ahead, after):
+        def through_optics(
+            nodes_nm, counts, behind, spread, even, ahead, after, *, project=None
+        ):
             """Return the image of each component, summed over some of the nodes."""
+            source_image = partial(draw, project=project)
             star = nodes_nm, (True, center, diameter_arcsec, counts[:, 0], path[0])
             dark = jax.tree.map(
-                lambda x: jnp.zeros(x.shape, x.dtype), jax.eval_shape(draw, *star)
+                lambda x: jnp.zeros(x.shape, x.dtype),
+                jax.eval_shape(source_image, *star),
             )
             planets = disk = local_sky = thermal = field = dark
-            star = draw(*star) if "star" in lit else dark
+            star = source_image(*star) if "star" in lit else dark
             if "planets" in lit:
                 some = slice(1, first_behind)
-                planets = points(partial(draw, nodes_nm), counts, some)
+                planets = points(partial(source_image, nodes_nm), counts, some)
             if "field" in lit and scene.field_sources is not None:
 
                 def draw_marked(source):
-                    image, lost = draw(behind[0], source)
+                    image, lost = source_image(behind[0], source)
                     marked = _mark_beyond(far, image, source[1], BLUR_LEFT_OUT)
                     words = jnp.where(source[0], marked.status, 0)
                     return replace(image, status=words), lost
@@ -573,14 +654,21 @@ def _collect(ready, wavefront, nodes, time_bins, components) -> Collected:
             evens = {"local sky": even, "thermal": ahead}
             evens = {name: one for name, one in evens.items() if one is not None}
             drawn = {}
-            if evens or spread:
+            if coherent and (evens or spread):
+                drawn = _disperse_skies(
+                    optics, nodes_nm[0], rest, lattice, evens, spread, project, arc
+                )
+            elif evens or spread:
                 drawn = _draw_skies(
                     optics, nodes_nm, rest, lattice, near_end, evens, spread
                 )
+            if not coherent:
+                for name in spread:
+                    drawn[name] = _mark_blur(drawn[name], arc)
             if "disk" in drawn:
-                disk = _mark_blur(drawn["disk"], arc), dark[1]
+                disk = drawn["disk"], dark[1]
             if "field" in drawn:
-                image = _mark_blur(drawn["field"], arc)
+                image = drawn["field"]
                 both = field[0].data + image.data
                 words = field[0].status | image.status
                 field = replace(field[0], data=both, status=words), field[1]
@@ -598,7 +686,7 @@ def _collect(ready, wavefront, nodes, time_bins, components) -> Collected:
             together = Image(
                 jnp.stack([image.data for image in images]),
                 jnp.stack([image.status for image in images]),
-                grid,
+                images[0].grid,
                 ("component",),
                 "density",
                 max(image.cutoff for image in images),
@@ -607,8 +695,16 @@ def _collect(ready, wavefront, nodes, time_bins, components) -> Collected:
 
         def through_camera(node):
             """Return what one node puts on the detector."""
-            image, missing = through_optics(*jax.tree.map(lambda x: x[None], node))
-            return camera.disperse(image, node[0], detector.cells()), missing
+            part = jax.tree.map(lambda x: x[None], node)
+            nm = node[0]
+            if coherent:
+                return through_optics(
+                    *part,
+                    project=lambda field: camera.disperse(field, nm, detector.cells()),
+                )
+            return camera.sum_fields(
+                lambda power: through_optics(*part, project=power), nm, detector.cells()
+            )
 
         warm = [None if x is None else electrons(x) / per_angle for x in (ahead, after)]
         parts = jnp.asarray(few.nodes_nm), counts.T, behind, spread, even, *warm
@@ -816,11 +912,13 @@ def _cutoff(ready, offset, wavefront):
     instrument, camera = ready.instrument, ready.instrument.camera
     grid = ready.detector.cells() if camera is None else camera.cells()
     rest = grid, _wavefront(ready, wavefront), instrument.pose
-    image = jax.eval_shape(
-        lambda nm: instrument.optics.columns(offset, None, nm, *rest),
-        jnp.asarray(instrument.rule.nodes_nm[:1]),
+    nm = jnp.asarray(instrument.rule.nodes_nm[:1])
+    draw = (
+        instrument.optics.columns if camera is None else instrument.optics.focal_field
     )
-    return image.cutoff
+    return jax.eval_shape(
+        lambda nodes: draw(offset, None, nodes, *rest), nm if camera is None else nm[0]
+    ).cutoff
 
 
 def detector_places(ready: PreparedExposure, offset_arcsec) -> Array:
@@ -867,12 +965,18 @@ def _seen_through_camera(ready: PreparedExposure, inside) -> Array:
     cutoff = 1.0 / (cells.step * max(cells.shape))
     even = jnp.ones(cells.shape)
     light = jnp.stack((inside * even, even))
-    light = Image(light, 0, cells, ("component",), "density", cutoff)
+    # These are two artificial test illuminations for a geometric footprint.
+    # No sky intensities are converted into waves here.
+    light = light + 0j
 
     def through(node):
         nm, weight = node
-        some = replace(light, data=weight * light.data)
-        return (instrument.camera.disperse(some, nm, detector.cells()),)
+
+        def illuminate(amplitude):
+            field = FocalField(amplitude[None], weight[None], 0, cells, cutoff)
+            return instrument.camera.disperse(field, nm, detector.cells())
+
+        return (replace(jax.vmap(illuminate)(light), axes=("component",)),)
 
     weights = instrument.rule.weights_nm * instrument.response(
         ready.telescope, detector
@@ -956,12 +1060,21 @@ def _response(ready, offset, moved_arcsec, wavefront, components, among_light):
         nm, value = node[0], node[1] / len(places)
 
         def at(place):
+            if camera is not None:
+                return _through_field(
+                    optics,
+                    place,
+                    None,
+                    nm,
+                    rest,
+                    value,
+                    path,
+                    lambda field: camera.disperse(field, nm, detector.cells()),
+                )
             draw, _ = optics.drawing(place, None, *rest)
             return _draw(draw, nm[None], value[None], path)
 
         image, _ = _sum(at, jnp.stack(places))
-        if camera is not None:
-            image = camera.disperse(image, nm, detector.cells())
         source = sum(places) / len(places)
         return slope(_mark_beyond(ready, detector.gather(image), source))
 

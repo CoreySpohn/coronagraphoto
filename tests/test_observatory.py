@@ -354,7 +354,10 @@ def test_a_sky_is_read_with_the_passband_and_not_the_rule(kind):
         places = SpotPlaces.straight(60 / 13, (0.0, 40 / 13), 510.0)
         spots = RoundSpots(10 / 13, 510.0)
         lenses = LensletSpectrograph(BAND, 3, 0.02, 0.5, places, spots)
-        band, parts = lenses.rule(BAND), {"camera": lenses}
+        band = lenses.rule(BAND)
+        with pytest.raises(ValueError, match="complex focal field"):
+            camera(rule=band, camera=lenses)
+        parts = {"camera": lenses, "optics": ToyCoronagraph(BAND, 6.0, 0.3)}
     star = Scene.from_classical(
         FlatStar(1e3),
         Planet([1.0], GridPhysicalModel(BAND_NM, [0.0, 180.0], FLAT, held="linear")),

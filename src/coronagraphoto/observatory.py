@@ -34,7 +34,7 @@ from hwoutils.leaves import (
 )
 from hwoutils.precision import require_float64
 from jaxtyping import Array
-from optixstuff.camera import AbstractCamera
+from optixstuff.camera import AbstractCamera, IndependentSpots
 from optixstuff.history import WavefrontHistory
 from optixstuff.light import BandRule, Passband, Pose
 from optixstuff.optics import AbstractOptics
@@ -336,7 +336,9 @@ class Instrument(eqx.Module):
     way. :meth:`response` is the product.
 
     Attributes:
-        optics: What makes an image of the sky.
+        optics: What makes an image of the sky. With a spectrograph this
+            must supply the complex amplitudes of ``focal_field``. A table of
+            intensities alone cannot specify them.
         detector: Name of the detector that the light falls on. Instruments that name
             one detector take turns.
         rule: Wavelength nodes and weights of the band. A rule that says nothing about
@@ -410,8 +412,19 @@ class Instrument(eqx.Module):
         for name, one in self.warm_surfaces.items():
             _require_type(f"warm_surfaces[{name!r}]", one, WarmSurface)
         require_float64("an instrument", self.warm_surfaces)
-        if is_concrete(self.camera) and self.camera is not None:
-            self.camera.check_rule(self.rule)
+        if self.camera is not None:
+            if type(self.optics).focal_field is AbstractOptics.focal_field:
+                raise ValueError(
+                    f"{type(self.optics).__name__} supplies no complex focal field "
+                    "for a spectrograph. Choose field optics or omit the camera."
+                )
+            if self.warm_surfaces and not isinstance(self.camera, IndependentSpots):
+                raise ValueError(
+                    "warm surfaces behind the stop need a model of their coherence "
+                    "at the spectrograph entrance"
+                )
+            if is_concrete(self.camera):
+                self.camera.check_rule(self.rule)
         if isinstance(self.gain, ZeroPoint):
             band, whole = self.rule.band, self.gain.relative_response
             if band.low_nm > whole.low_nm or band.high_nm < whole.high_nm:

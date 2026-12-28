@@ -25,7 +25,7 @@ from hwoutils.testing import ulps
 from jax.test_util import check_grads
 from optixstuff import FramePlan, Pointing
 from optixstuff.grids import PixelGrid
-from optixstuff.light import BandRule, Image, Lattice, Pose, Wavefront
+from optixstuff.light import BandRule, FocalField, Lattice, Pose, Wavefront
 from optixstuff.optics import AbstractOptics, Support
 from optixstuff.spectral import Band, Transmission
 from optixstuff.toy_optics import ToyCoronagraph, ToySpectrograph
@@ -76,14 +76,22 @@ class Relay(AbstractOptics):
         self, offset_arcsec, diameter_arcsec, nodes_nm, grid, wavefront=None, pose=None
     ):
         """One density across the detector, independent of wavelength."""
-        density = 0.25 if diameter_arcsec is None else 0.0001
+        return self.focal_field(
+            offset_arcsec, diameter_arcsec, nodes_nm[0], grid, wavefront, pose
+        ).intensity()
+
+    def focal_field(
+        self, offset_arcsec, diameter_arcsec, nm, grid, wavefront=None, pose=None
+    ):
+        """A plane wave with the calibrated amplitude."""
+        amplitude = 0.5j if diameter_arcsec is None else 0.01j
         radius = jnp.linalg.norm(offset_arcsec)
         ok = radius < 0.15
         if diameter_arcsec is None:
             ok = ok & (radius >= self.inner_arcsec)
         status = self.mark_source(ok, offset_arcsec, diameter_arcsec, grid, pose)
-        data = jnp.full(grid.shape, jnp.where(ok, density, 0))
-        return Image(data, status, grid, (), "density", self.cutoff)
+        data = jnp.full((1, *grid.shape), jnp.where(ok, amplitude, 0))
+        return FocalField(data, [1.0], status, grid, self.cutoff)
 
 
 class Walled(Relay):
@@ -837,10 +845,10 @@ def test_a_dispersed_frame_holds_the_light_of_its_image():
 class Partly(Relay):
     """An optic with fine detail that has no place for a planet in half of the band."""
 
-    def columns(self, offset, diameter, nodes_nm, *args, **options):
+    def focal_field(self, offset, diameter, nm, *args, **options):
         """Mark a planet as lost at the first node."""
-        image = super().columns(offset, diameter, nodes_nm, *args, **options)
-        lost = (nodes_nm[0] < BAND.center_nm) & (diameter is None)
+        image = super().focal_field(offset, diameter, nm, *args, **options)
+        lost = (nm < BAND.center_nm) & (diameter is None)
         words = image.status | jnp.where(lost, SOURCE_LEFT_OUT, 0).astype(jnp.int32)
         return replace(image, status=words, cutoff=8.0)
 

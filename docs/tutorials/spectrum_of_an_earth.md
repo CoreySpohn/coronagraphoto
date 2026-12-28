@@ -35,12 +35,11 @@ from coronachrome import LensletSpectrograph, RoundSpots, SpotPlaces, measure_sp
 from hwoutils.constants import Mearth2kg, Msun2kg, d2s
 from optixstuff import Band, FramePlan, Pointing
 from optixstuff.spectral import Transmission
+from optixstuff.toy_optics import ToyCoronagraph
 from skyscapes import AYOZodi, Scene
 from skyscapes.disk import AYOExozodi
 from skyscapes.physical_model import PrecomputedPhysicalModel
 from skyscapes.scene import BlackbodyStar, Planet
-from yippy import fetch_yip, open_yip
-from yippy.table import TableOptics
 
 from coronagraphoto import (
     COMPONENTS,
@@ -60,13 +59,10 @@ jax.config.update("jax_enable_x64", True)
 ```{code-cell} ipython3
 :tags: [hide-cell]
 
-import logging
-
 import matplotlib
 
 hwostyle.use("light")
 matplotlib.rcParams["font.sans-serif"] += ["DejaVu Sans"]
-logging.getLogger("yippy").setLevel(logging.ERROR)
 cmap = hwostyle.colormaps.Colormaps("light").readouts  # the color map for detector images
 ```
 
@@ -108,8 +104,8 @@ Beside the band the planet sends back 0.39 of the light that falls on it, and in
 
 ## The sky and the coronagraph
 
-The scene is that of the first tutorial, with this planet in it. The coronagraph is the same too, now for 878 to 992 nm. One
-table of images serves a band up to 12.5 percent wide, and this one is 12.2 percent wide.
+Use the scene of the first tutorial with this planet. A spectrograph needs the complex field, so here a
+round pupil and a periodic mask give the waves over 878 to 992 nm. An image table loses their phase.
 
 ```{code-cell} ipython3
 star = BlackbodyStar(teff_K=5772.0, radius_m=6.957e8)
@@ -132,7 +128,7 @@ scene = Scene.from_classical(
 )
 sky = {"Sun twin": scene}
 band = Band(878.0, 992.0)
-coronagraph = TableOptics(open_yip(fetch_yip("eac1_aavc_2d")).prepare(), band=band)
+coronagraph = ToyCoronagraph(band, 7.2, period_arcsec=0.28, stop=0.75, order=52)
 
 day = 41.0
 east, north = np.asarray(scene.positions(jnp.array([day])))[:, 0, 0]
@@ -231,7 +227,7 @@ for name in ("star", "planets", "disk", "local_sky"):
     print(f"{name:10s} {light[name].sum():9.0f} electrons in 50 hours")
 ```
 
-The dust gives more than a hundred times as many electrons as the planet. Here are the planet's own light and the whole frame, at the
+Compare the planet alone with the whole frame at the
 planet's place. Each streak is the spectrum of one lenslet, with short wavelengths on the left:
 
 ```{code-cell} ipython3
@@ -245,7 +241,7 @@ for ax, image, title in zip(axes, (light["planets"], np.asarray(frames[0].data))
 plt.show()
 ```
 
-The planet lies on about forty lenslets. Its streaks are fainter in the middle than at both ends: that is the band of water.
+The planet illuminates several lenslets. Its streaks are fainter in the middle than at both ends: that is the band of water.
 
 ## Measure the planet
 
