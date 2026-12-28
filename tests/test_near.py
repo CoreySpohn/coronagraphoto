@@ -503,6 +503,24 @@ def by_hand(**parts):
     return NearLaw(**(given | parts))
 
 
+def test_a_law_does_not_win_by_predicting_less():
+    """Fails if a recorded pixel without a prediction counts like one without a record.
+
+    The second record lies 5.7 widths from what the law expects. A law that marks this
+    pixel would win by 17.3 over the same law without the mark. Without the record the
+    first pixel is left, a normal number whose variance is noise and prior, 1 + 1.
+    """
+    marked = jnp.array([0, PIXEL_UNKNOWN])
+    parts = dict(response=jnp.eye(2), noise=(jnp.eye(2),), n_frames=jnp.ones(1))
+    near, data = by_hand(status=marked, **parts), jnp.array([0.0, 8.0])
+    belief, log_prob = near.score(data)
+    assert log_prob == -jnp.inf
+    np.testing.assert_allclose(belief.mean, [0.0, 0.0], atol=1e-15)
+    one, both = (multivariate_normal(cov=2 * np.eye(n)) for n in (1, 2))
+    np.testing.assert_allclose(near.score(data, marked)[1], one.logpdf(0.0))
+    np.testing.assert_allclose(by_hand(**parts).score(data)[1], both.logpdf(data))
+
+
 def test_a_visit_is_as_long_as_its_exposures_say():
     """Fails if an exposure gets less than a frame, or if a list sets the time.
 
