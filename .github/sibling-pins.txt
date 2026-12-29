@@ -1,13 +1,13 @@
 # Unreleased sibling libraries, applied as uv overrides in the same resolve.
 # Each pins the sibling's release head; delete a pin once PyPI carries that version.
 hwoutils @ git+https://github.com/CoreySpohn/hwoutils@decf4edeade6bd6740b4ab6ca3e30b9962abb528
-orbix @ git+https://github.com/CoreySpohn/orbix@157ec7b2613c6f1ecbb7db1559bd5f7864508782
-optixstuff @ git+https://github.com/CoreySpohn/optixstuff@10a49cf10adef406e8c0fdf254ba6cb2f4346b4f
-yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@631ead591cc54ac9742aff6359f647dd2655d22a
-skyscapes @ git+https://github.com/CoreySpohn/skyscapes@6e794eb511329464d273ca39d4a0df847bfb6931
-jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@c6dfe0a2efaa69d196f246edd7b7eae891662c4b
-physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@cacbe2e5926678c917f3553ba8e2b3cf8bedfe8f
-coronachrome @ git+https://github.com/CoreySpohn/coronachrome@bc2d5aee3cbc5665ec80cd5d7fe82b5b20251172
-chargedup @ git+https://github.com/CoreySpohn/chargedup@13a1c953664a11aa30486c22e4a9ef88aa12e0d8
-sinchole @ git+https://github.com/CoreySpohn/sinchole@101c7f0a3789dc2a54db28c87312ddaf38844779
-priorities @ git+https://github.com/CoreySpohn/priorities@f47be7c4605c7b0b7ce43949338aeabd1f7ed98c
+orbix @ git+https://github.com/CoreySpohn/orbix@fc26d936844d2678a9826bae660115f4a9449b1d
+optixstuff @ git+https://github.com/CoreySpohn/optixstuff@7af25453c416e59c6d829197a3bf0f9b60b85b57
+yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@564adfa78adbd89864799adf4639696463205581
+skyscapes @ git+https://github.com/CoreySpohn/skyscapes@96e6f08f77d935d9592f0b46f10f3c85a996faa1
+jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@84a54bf2a11a7015a92ae9f8eb688a908e546ccf
+physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@d7e8bbe3b1867e38fbea6e91c0a1134ea3f54192
+coronachrome @ git+https://github.com/CoreySpohn/coronachrome@aad890fa01a27e8284576b46651c173c30bf0db5
+chargedup @ git+https://github.com/CoreySpohn/chargedup@3ec95ee19f229b945cdbe9a8f88dd8e774c84470
+sinchole @ git+https://github.com/CoreySpohn/sinchole@c9cc4e9a66bbae57dbbd7f936fd91e108b780177
+priorities @ git+https://github.com/CoreySpohn/priorities@0bc7dc9ff29ad58eddc5e864324bc7ce0bd1f800
