@@ -729,13 +729,13 @@ class Frame(eqx.Module):
         require_float64("a frame", self.data)
 
 
-def _in_order(frames, exposures) -> list[Frame]:
-    """Return one frame of each exposure in the order of a law, or refuse them."""
+def _in_order(frames, exposures, kind="frame") -> list:
+    """Return one frame or backdrop per exposure in the order of a law."""
     frames = tuple(frames)
     by_name = {frame.exposure: frame for frame in frames}
     if len(by_name) < len(frames) or set(by_name) != set(exposures):
         raise ValueError(
-            f"this law needs one frame of each of {list(exposures)}, and got "
+            f"this law needs one {kind} of each of {list(exposures)}, and got "
             f"{[frame.exposure for frame in frames]}"
         )
     return [by_name[name] for name in exposures]

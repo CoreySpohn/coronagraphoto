@@ -513,18 +513,24 @@ class FrameLaw(eqx.Module):
                 law(trial, observatory, exposures, backdrop=behind)
 
         Returns:
-            One for each exposure, in the order of the call.
+            One named backdrop per exposure. The next law accepts them in any order.
         """
         camera = self.camera
         sizes = [case.here().size for case in camera.cases]
         rules = max(sizes, default=0), camera.squares, dict(camera.options)
         drawn, row = _on_each_detector(_behind, camera.cases, camera.detectors, *rules)
         behind = []
-        for name, i, size in zip(camera.detectors, row, sizes, strict=True):
+        for exposure, name, i, size in zip(
+            self.exposures, camera.detectors, row, sizes, strict=True
+        ):
             one = jax.tree.map(lambda x, i=i: x[i], drawn[name])
             here, *there = one.point
             shared = one.shared[..., :size]
-            behind.append(replace(one, point=(here[:size], *there), shared=shared))
+            behind.append(
+                replace(
+                    one, exposure=exposure, point=(here[:size], *there), shared=shared
+                )
+            )
         return tuple(behind)
 
     def _state(self, belief: Gaussian) -> State:
@@ -1244,6 +1250,7 @@ class Backdrop(eqx.Module):
         modes: Slopes of ``still`` in the modes, ``(ny, nx, M)``.
         products: What each product of two modes adds to it, for a law with squares.
         star: Charge of the star alone, and its electrons in all, for leftover light.
+        exposure: Identity of the exposure whose light was drawn.
     """
 
     point: tuple[Array, ...]
@@ -1254,6 +1261,7 @@ class Backdrop(eqx.Module):
     modes: Array
     products: Array | None
     star: tuple[Array, Array]
+    exposure: str = eqx.field(static=True)
 
     def beside(self, planets: Image, values, mean_nm, scatter: bool) -> Image:
         """Return the charge of all light, near the point.
@@ -1307,14 +1315,14 @@ def _behind(case: _Case, width: int, squares: bool, options: dict) -> Backdrop:
         charge, shared, (status, star) = _slopes(lambda x: draw(x, None, None), here)
         shared = jnp.pad(shared, ((0, 0), (0, 0), fill))
         none = jnp.zeros((*charge.shape, 0))
-        return Backdrop(point, charge, status, charge, shared, none, None, star)
+        return Backdrop(point, charge, status, charge, shared, none, None, star, "")
     there, spread = drift.mean_nm, drift.spread_nm
     charge, shared, rest = _slopes(lambda x: draw(x, there, spread), here)
     shared = jnp.pad(shared, ((0, 0), (0, 0), fill))
     still, modes, _ = _slopes(lambda nm: draw(here, nm, None), there)
     products = _bends(lambda nm: draw(here, nm, None)[0], there) if squares else None
     status, star = rest
-    return Backdrop(point, charge, status, still, shared, modes, products, star)
+    return Backdrop(point, charge, status, still, shared, modes, products, star, "")
 
 
 def _expand(item, width: int, slopes: bool, squares: bool, options: dict):
@@ -1366,18 +1374,10 @@ def _expand(item, width: int, slopes: bool, squares: bool, options: dict):
     return mean, response, *rest
 
 
-def _require_drawn_here(backdrop, cases, squares: bool) -> tuple:
-    """Return the backdrops of a call, or refuse those of another one."""
+def _require_drawn_here(backdrop, cases) -> tuple:
+    """Check the expansion points of backdrops already in exposure order."""
     if backdrop is None:
         return (None,) * len(cases)
-    backdrop = tuple(backdrop)
-    if len(backdrop) != len(cases):
-        raise ValueError(
-            f"backdrop needs one for each of {len(cases)} exposures, not "
-            f"{len(backdrop)}"
-        )
-    if squares and any(one.products is None for one in backdrop):
-        raise ValueError("the backdrop was drawn for a law without squares")
     known = []
     for one, case in zip(backdrop, cases, strict=True):
         same = eqx.tree_equal(one.point, _point(case), rtol=_ROUNDED, atol=_ROUNDED)
@@ -1387,7 +1387,8 @@ def _require_drawn_here(backdrop, cases, squares: bool) -> tuple:
             "the backdrop was drawn at other shared values, or about another drift, "
             "than this law stands at. Draw it anew",
         )
-        known.append(replace(one, charge=charge))
+        # Like the cases, omit names inside the per-detector batch.
+        known.append(replace(one, charge=charge, exposure=""))
     return tuple(known)
 
 
@@ -1564,8 +1565,9 @@ def law(
             many unknowns. The drift has to be settled: no slews, no state that has seen
             frames, and no ``about``.
         backdrop: What :meth:`FrameLaw.backdrop` of the law of another sky returned,
-            or None to draw all light here. With it only the planets are drawn, which
-            saves the image of the star, most of the work under a drift. **Planets are
+            one per exposure identity in any order, or None to draw all light here.
+            With it only the planets are drawn, saving the image of the star,
+            most of the work under a drift. **Planets are
             the only light that may differ between the two skies.** A backdrop of
             another drift, of other shared values or of other exposures is refused. That
             the star, the dust and the background are the same is not checked, and nor
@@ -1573,6 +1575,10 @@ def law(
     """
     exposures = tuple(exposures)
     names = tuple(exposure.identity for exposure in exposures)
+    if backdrop is not None:
+        backdrop = _in_order(backdrop, names, "backdrop")
+        if squares and any(one.products is None for one in backdrop):
+            raise ValueError("the backdrop was drawn for a law without squares")
     if noise_charge is not None and (
         not isinstance(noise_charge, Mapping) or set(noise_charge) != set(names)
     ):
@@ -1686,7 +1692,8 @@ def law(
         reads[i] += [*idle, *(own if drift_slopes else ()), *products]
 
     options = dict(nodes=nodes, time_bins=time_bins)
-    items = list(zip(cases, _require_drawn_here(backdrop, cases, squares), strict=True))
+    behind = _require_drawn_here(backdrop, cases)
+    items = list(zip(cases, behind, strict=True))
     lines, row = _on_each_detector(
         _expand, items, detectors, len(widest), drift_slopes, squares, options
     )
