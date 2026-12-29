@@ -215,6 +215,9 @@ def measure(observatory, **options):
 measure(observatory)
 ```
 
+`score.reason` also names warnings from the frames and the model, even
+when the fit itself looks good.
+
 A law that leaves the history out takes the moving starlight for a planet. Its error says
 nothing about that, because an error is what a law expects of its frames. The score compares
 the frames with it:

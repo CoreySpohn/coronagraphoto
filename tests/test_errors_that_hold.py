@@ -12,7 +12,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from hwoutils.status import MISFIT_LEFT_OUT, PIXEL_UNKNOWN
+from hwoutils.status import MISFIT_LEFT_OUT, PIXEL_UNKNOWN, SUSPECT
 from optixstuff.history import WavefrontHistory
 from optixstuff.light import Wavefront
 from priorities import Gaussian, Process
@@ -320,6 +320,8 @@ def test_the_reason_says_what_to_do():
     center = joint.pixels.center
     good, _ = joint.given(frames_of(center, pair))
     assert good.status == 0 and good.reason.startswith("nothing says")
+    warned = replace(good, status=good.status | SUSPECT)
+    assert "SUSPECT" in warned.reason
     hot, _ = joint.given(frames_of(center.at[0, 2, 2].add(1e5), pair))
     assert hot.status == MISFIT_LEFT_OUT and "chi square" in hot.reason
     far = replace(good, shift={"planet[0]": jnp.asarray(np.float64(-3.2))})

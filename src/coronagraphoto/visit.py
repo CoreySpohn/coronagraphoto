@@ -405,7 +405,7 @@ class FrameScore(eqx.Module):
 
     @property
     def reason(self) -> str:
-        """Whether the quoted errors hold, and if not, why and what to do, in words."""
+        """Explain the fit and name any other warnings from the frames or model."""
         if is_unknown(self.status):
             return f"the score is refused: {', '.join(status_names(self.status))}"
         why = []
@@ -453,6 +453,9 @@ class FrameScore(eqx.Module):
                 "a few known shapes is no leftover: make them modes of the drift with "
                 "tau_s=inf, in a law with squares=True"
             )
+        warnings = int(self.status) & ~MISFIT_LEFT_OUT if why else int(self.status)
+        if warnings:
+            why.append("the score carries " + ", ".join(status_names(warnings)))
         return ". And ".join(why) or "nothing says that the quoted errors do not hold"
 
 
