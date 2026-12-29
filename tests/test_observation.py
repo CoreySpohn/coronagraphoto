@@ -1009,6 +1009,18 @@ def test_places_on_the_detector_are_the_places_of_the_response(turns):
     offsets = np.array([[0.05, -0.12], [-0.09, 0.03]])
     places = detector_places(ready, offsets)
     assert places.shape == (2 if turns else 1, 2, 2)
+    motion = offsets[::-1].copy()
+    moving = detector_places(ready, offsets, moved_arcsec=motion, i=1, time_bins=2)
+    for k, side in enumerate((-1, 1)):
+        fraction = 0.5 + side / np.sqrt(12)
+        view = ready.pointing.at((1 + fraction) / 2)
+        xy = offsets + (fraction - 0.5) * motion
+        expected = view.detector_offsets_arcsec(*xy.T, parity=-1)
+        np.testing.assert_allclose(
+            moving[k], ready.magnified(jnp.stack(expected, axis=-1))
+        )
+    with pytest.raises(ValueError, match="bin"):
+        detector_places(ready, offsets, i=1)
     block = detector_places(ready, np.stack([offsets, 2 * offsets, 3 * offsets]))
     np.testing.assert_array_equal(block[:, 0], places)
     drawn, cutoff = place_responses(ready, places.reshape(-1, 2), spectrum)

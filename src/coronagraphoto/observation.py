@@ -920,23 +920,46 @@ def _cutoff(ready, offset, wavefront):
     ).cutoff
 
 
-def detector_places(ready: PreparedExposure, offset_arcsec) -> Array:
-    """Return where on the detector :func:`source_response` draws a still source.
+def detector_places(
+    ready: PreparedExposure,
+    offset_arcsec,
+    *,
+    moved_arcsec=None,
+    i: int = 0,
+    time_bins: int = 1,
+) -> Array:
+    """Return the detector positions used to draw sources during one time bin.
 
     Args:
-        ready: The exposure as numbers.
-        offset_arcsec: Positions (east, north) from the star, shape (..., 2).
+        ready: A prepared exposure.
+        offset_arcsec: Mid-bin (east, north) offsets from the star in arcsec,
+            shape (..., 2).
+        moved_arcsec: End minus start within this bin, same axes, units and shape.
+            None means stationary on the sky.
+        i: Zero-based bin index for the pointing.
+        time_bins: Number of equal bins in the exposure.
 
     Returns:
-        Positions (x, y) from the optical axis along the detector's axes, in arcsec of
-        the drawing of the optics, shape (K, ..., 2). K is 1, or 2 under a turning
-        roll, where each holds half of the light. With a camera that disperses it is the
-        place at its entrance, and ``FrameLaw.near`` finds the pixels.
+        Positions (x, y) in optical arcsec from the axis after pointing, east
+        reversal and magnification, at the camera entrance for a disperser.
+        Shape (K, ..., 2). A turning roll or explicit motion gives two samples
+        in time order at 1/2 +/- 1/sqrt(12) of the bin, each with half the
+        light. Otherwise K is one.
+
+    Raises:
+        ValueError: Offsets lack a pair, motion has another shape or the bin
+            lies outside the exposure.
     """
     require_prepared(ready)
     offset = jnp.asarray(offset_arcsec)
-    _, places = _follow(ready, offset, jnp.zeros_like(offset))
-    if ready.pointing.roll_stop_deg is None:
+    moved = (
+        jnp.zeros_like(offset) if moved_arcsec is None else jnp.asarray(moved_arcsec)
+    )
+    if offset.shape[-1:] != (2,) or moved.shape != offset.shape:
+        raise ValueError("expected matching (..., 2) sky offsets and motion")
+    offset = refuse_if((i < 0) | (i >= time_bins), offset, "bin outside exposure")
+    _, places = _follow(ready, offset, moved, i, time_bins)
+    if moved_arcsec is None and ready.pointing.roll_stop_deg is None:
         places = places[:1]
     return jnp.stack(places)
 
@@ -1039,9 +1062,7 @@ def _response(ready, offset, moved_arcsec, wavefront, components, among_light):
     moved = jnp.zeros(2) if moved_arcsec is None else moved_arcsec
     path = jnp.hypot(*moved) + jnp.hypot(*offset) * _turn_rad(ready.pointing)
     path = ready.magnified(path)
-    _, places = _follow(ready, offset, moved)
-    if moved_arcsec is None and ready.pointing.roll_stop_deg is None:
-        places = places[:1]
+    places = detector_places(ready, offset, moved_arcsec=moved_arcsec)
 
     dark = held = jnp.zeros(detector.charge_grid.shape)
     # A record that is linear says the same at any charge, and at none for free.
@@ -1074,7 +1095,7 @@ def _response(ready, offset, moved_arcsec, wavefront, components, among_light):
             draw, _ = optics.drawing(place, None, *rest)
             return _draw(draw, nm[None], value[None], path)
 
-        image, _ = _sum(at, jnp.stack(places))
+        image, _ = _sum(at, places)
         if camera is not None and not coherent:
             image = camera.disperse_density(image, nm, detector.cells())
         source = sum(places) / len(places)
