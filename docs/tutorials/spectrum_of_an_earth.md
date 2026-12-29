@@ -13,8 +13,8 @@ mystnb:
 An image says that there is a planet. A spectrum says what is in its air. Water takes a band out of an
 Earth's light around 940 nm, and it is the first thing that a search for planets like ours looks for.
 This page follows that band through a telescope: an Earth at a Sun-like star 10 pc away, a coronagraph, a
-spectrograph and a detector. At the end stand nine points with their errors, and the question of how sure
-the water is.
+spectrograph and a detector. At the end stand nine points with their errors, and a comparison of the water spectrum
+with a flat reflectivity spectrum.
 
 [Simulate a detector image](first_image.md) explains the sky, the coronagraph and the exposure one at a time.
 Here they are used, and the spectrograph is new. It comes from
@@ -75,9 +75,15 @@ cmap = hwostyle.colormaps.Colormaps("light").readouts  # the color map for detec
 The planet has the radius of the Earth and air with a pressure of one bar at the ground. 0.3 percent of the mass of the air is water,
 and clouds cover half of the planet. skyscapes adds up the lines of the water in 100 layers of that air and follows the light
 through them. That needs the list of lines, a download of 90 MB, so the result is stored beside this page, averaged over steps of
-0.6 nm. This is how it was made:
+0.6 nm. The following optional step builds the atmosphere before averaging.
+Skip it to use the stored spectrum below.
 
 ```python notest
+from skyscapes.physical_model import ExoJaxPhysicalModel
+from skyscapes.physical_model.exojax import (
+    Atmosphere, FlatSurface, GrayCloud, PowerLawTPProfile,
+)
+
 air = Atmosphere(
     species={"H2O": jnp.array([-2.5])},  # the logarithm of its share of the mass
     tp_profile=PowerLawTPProfile(T_eq_K=jnp.array([288.0]), T_alpha=jnp.array([0.07])),
@@ -322,10 +328,12 @@ print(f"chi square {off @ weight @ off:.1f} for {n_channels} channels")
 print(f"signal to noise ratio of all channels together: {np.sqrt(expected_flux @ weight @ expected_flux):.0f}")
 ```
 
-## How sure is the water?
+## Which spectrum fits better?
 
-Take a second planet that sends back the same share at every wavelength, which is a planet without water. Give each of the two the
-brightness that fits best, and ask which of them the points allow:
+Compare the water model with a planet that sends back the same share of light at every wavelength.
+Fit the overall brightness of each template. A flat reflectivity is only one alternative to water.
+These two fixed shapes have the same number of free parameters, so the difference in chi square
+alone gives no calibrated detection significance.
 
 ```{code-cell} ipython3
 def misfit(light_at_all_wavelengths):
@@ -337,10 +345,10 @@ def misfit(light_at_all_wavelengths):
 
 
 starlight = np.array([star.photon_flux_density(wavelength_nm=nm, time_d=0.0, dist_pc=10.0) for nm in fine_nm])
-with_water, without = misfit(truth), misfit(starlight)
+with_water, flat = misfit(truth), misfit(starlight)
 print(f"with water:    chi square {with_water:.1f} for {n_channels - 1} degrees of freedom")
-print(f"without water: chi square {without:.1f}")
-print(f"the water is seen at {np.sqrt(without - with_water):.1f} standard deviations")
+print(f"flat reflectivity: chi square {flat:.1f}")
+print(f"decrease in chi square with the water template: {flat - with_water:.1f}")
 ```
 
 ## What you can do now
@@ -349,5 +357,5 @@ You can put a computed planet into a scene, look at it through a coronagraph and
 
 - The dust was known here in its shape, and the starlight in every speckle. How much worse it is when they are not is on the page
   about [the source and the cube](https://coronachrome.readthedocs.io/en/latest/explanation/measurement_covariance.html).
-- For how much water there is, and not only whether, hand `spectrum` to a fit. `spectrum.as_arrays` says how.
+- To estimate the amount of water, hand `spectrum` to a fit. `spectrum.as_arrays` says how.
 - Another day, roll or length is in [change the observation](../how-to/change_the_observation.md).

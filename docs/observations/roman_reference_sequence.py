@@ -2,6 +2,7 @@
 
 from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
+from hwoutils.precision import enable_x64
 from optixstuff import Band, FramePlan, Pointing
 from optixstuff.light import BandRule
 from optixstuff.spectral import Transmission
@@ -11,6 +12,8 @@ from stars import lone_star
 
 from coronagraphoto.exposure import Exposure, check_exposures
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
+
+enable_x64()
 
 BAND_1 = Band(546.0, 604.0)
 

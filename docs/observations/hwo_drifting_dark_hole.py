@@ -2,6 +2,7 @@
 
 from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
+from hwoutils.precision import enable_x64
 from optixstuff import Band, FramePlan, Pointing
 from optixstuff.light import BandRule, Wavefront
 from optixstuff.spectral import Transmission
@@ -11,6 +12,8 @@ from stars import lone_star
 
 from coronagraphoto.exposure import Exposure, check_exposures
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
+
+enable_x64()
 
 HOUR_S = 3600.0
 VISIBLE = Band(500.0, 550.0)

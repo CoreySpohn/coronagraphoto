@@ -8,6 +8,7 @@ stands in for the real relay.
 from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from hwoutils.epoch import Epoch
+from hwoutils.precision import enable_x64
 from optixstuff import Band, FramePlan, Pointing
 from optixstuff.light import BandRule, Pose
 from optixstuff.spectral import Transmission
@@ -17,6 +18,8 @@ from stars import lone_star
 
 from coronagraphoto.exposure import Exposure, check_exposures
 from coronagraphoto.observatory import Instrument, Observatory, Telescope, ZeroPoint
+
+enable_x64()
 
 
 def camera(low_nm, high_nm, detector, electrons_per_s_per_jy):

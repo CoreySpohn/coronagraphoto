@@ -13,6 +13,7 @@ from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from hwoutils.constants import Mearth2kg, Msun2kg, arcsec2rad
 from hwoutils.conversions import lambda_d_to_arcsec
+from hwoutils.precision import enable_x64
 from optixstuff import Band, FramePlan, Pointing
 from optixstuff.apertures import Circular
 from optixstuff.grids import Frame, PixelGrid
@@ -30,6 +31,8 @@ from coronagraphoto.aperture_counts import (
 )
 from coronagraphoto.exposure import Exposure, prepare
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
+
+enable_x64()
 
 BAND = Band(1750.0, 1850.0)
 DIAMETER_M = 6.5

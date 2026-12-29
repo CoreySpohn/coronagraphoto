@@ -18,12 +18,12 @@
 
 **coronagraphoto** simulates coronagraphic observations of exoplanetary systems. A sky (stars with their planets and dust, from [skyscapes](https://github.com/CoreySpohn/skyscapes)), an observatory (a telescope with its instruments and detectors) and an exposure go in. A mean image, noisy frames, an exposure time or the probability of recorded frames come out, all made from the same electrons. What the coronagraph does to light comes from delivered images, a Yield Input Package read by [yippy](https://github.com/CoreySpohn/yippy), or from a model of its masks and mirrors in [physicaloptix](https://github.com/CoreySpohn/physicaloptix).
 
-It is built on JAX: every calculation can be compiled, mapped over many cases and differentiated, on a CPU or an accelerator.
+It is built on JAX: the mean image can be compiled, mapped over many cases and differentiated, on a CPU or an accelerator.
 
 ## Installation
 
 ```bash
-pip install coronagraphoto
+pip install coronagraphoto yippy  # yippy supplies the quick start coronagraph
 ```
 
 *(Note: You may need to install JAX separately to match your specific hardware acceleration requirements (CUDA/TPU/CPU).)*

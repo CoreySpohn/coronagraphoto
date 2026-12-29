@@ -16,7 +16,7 @@ GPU acceleration matters when generating mission-scale datasets or
 running large vmaps over wavelength / time. JAX with CUDA 12:
 
 ```bash
-pip install coronagraphoto jax[cuda12]
+pip install coronagraphoto "jax[cuda12]"
 ```
 
 On a fresh Linux machine with a CUDA-capable GPU, that single command
@@ -74,11 +74,12 @@ To run the tutorials and how-to pages, install the packages they import beyond t
 dependencies:
 
 ```bash
-pip install coronagraphoto yippy eyepiece hwostyle jaxedith matplotlib
+pip install coronagraphoto yippy eyepiece hwostyle jaxedith matplotlib \
+    "coronachrome[viz]" physicaloptix photomancy
 ```
 
 `yippy` supplies the public coronagraph (`fetch_yip("eac1_aavc_2d")`), `eyepiece` and `hwostyle` the
-figures, and `jaxedith` the published route of the three-routes page. Each page downloads its public data on first use.
+figures, and `jaxedith` the published route of the three-routes page. The spectrum tutorial uses coronachrome, the mask design uses physicaloptix, and the starlight fit uses photomancy. Pages that import `example_system` or `made_up_run` need the checkout's `docs` directory on `PYTHONPATH`. Run the spectrum tutorial in `docs/tutorials` for its stored planet spectrum.
 
 ## Verifying the install
 
