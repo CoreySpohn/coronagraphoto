@@ -364,7 +364,9 @@ def test_light_drawn_once_gives_the_law_of_the_whole_sky(rule):
     before = settled(sky, observatory, SHARED)
     alone = law(dark, observatory, four, before, **rules)
     whole = law(sky, observatory, four, before, **rules)
-    parts = law(sky, observatory, four, before, backdrop=alone.backdrop(), **rules)
+    parts = law(
+        sky, observatory, four, before, backdrop=alone.backdrop()[::-1], **rules
+    )
     full = whole.pixels.status[0] != alone.pixels.status[0]
     assert np.any(full) and np.max(whole.charge["one"] - alone.charge["one"]) < 1250
 
@@ -384,13 +386,21 @@ def test_a_backdrop_of_another_point_is_refused():
     """
     observatory = telescope(n=2)
     behind = law(SKY, observatory, FOUR[3:]).backdrop()
+    with pytest.raises(ValueError, match="one backdrop of each"):
+        law(SKY, observatory, [replace(FOUR[3], identity="other")], backdrop=behind)
     words = behind[0].status.at[1, 0].set(REJECTED)
     marked = law(
         SKY, observatory, FOUR[3:], backdrop=[replace(behind[0], status=words)]
     )
+    with pytest.raises(ValueError, match="one image"):
+        marked.arrange([words, words])
+    with pytest.raises(ValueError, match="one image"):
+        marked.arrange([])
     np.testing.assert_array_equal(marked.pixels.status[0] != 0, [[0, 0], [1, 0]])
-    with pytest.raises(ValueError, match="one for each of 2 exposures, not 1"):
+    with pytest.raises(ValueError, match="one backdrop of each"):
         law(SKY, observatory, FOUR[2:], backdrop=behind)
+    with pytest.raises(ValueError, match="one backdrop of each"):
+        law(SKY, observatory, FOUR[3:], backdrop=behind * 2)
     with pytest.raises(ValueError, match="for a law without squares"):
         law(SKY, observatory, FOUR[3:], backdrop=behind, squares=True)
     drift = observatory.telescope.drift

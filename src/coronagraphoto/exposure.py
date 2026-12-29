@@ -271,10 +271,14 @@ class PreparedExposure(eqx.Module):
         It is ``Scene.background_track`` with the date and the telescope of this
         exposure, so neither can contradict its frame. A star behind the target is seen
         at one trial place plus this, whatever the exposure. With the maps of some
-        visits and their exposures, this compares it with a planet on an orbit::
+        single-exposure visits, key places and fluxes by the tuple of exposure
+        identities of each visit::
 
-            track = jnp.stack([one.background_track() for one in exposures])
-            log_ratio_of_visits(maps, trial_place + track, fluxes)
+            places = {
+                (name,): trial_place + ready.background_track()
+                for name, ready in prepared.items()
+            }
+            log_ratio_of_visits(maps, places, fluxes)
 
         Args:
             pm_mas_per_yr: The source's own proper motion (east, north), shape (..., 2).
@@ -729,13 +733,13 @@ class Frame(eqx.Module):
         require_float64("a frame", self.data)
 
 
-def _in_order(frames, exposures) -> list[Frame]:
-    """Return one frame of each exposure in the order of a law, or refuse them."""
+def _in_order(frames, exposures, kind="frame") -> list:
+    """Return one frame or backdrop per exposure in the order of a law."""
     frames = tuple(frames)
     by_name = {frame.exposure: frame for frame in frames}
     if len(by_name) < len(frames) or set(by_name) != set(exposures):
         raise ValueError(
-            f"this law needs one frame of each of {list(exposures)}, and got "
+            f"this law needs one {kind} of each of {list(exposures)}, and got "
             f"{[frame.exposure for frame in frames]}"
         )
     return [by_name[name] for name in exposures]
