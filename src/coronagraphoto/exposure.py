@@ -271,10 +271,14 @@ class PreparedExposure(eqx.Module):
         It is ``Scene.background_track`` with the date and the telescope of this
         exposure, so neither can contradict its frame. A star behind the target is seen
         at one trial place plus this, whatever the exposure. With the maps of some
-        visits and their exposures, this compares it with a planet on an orbit::
+        single-exposure visits, key places and fluxes by the tuple of exposure
+        identities of each visit::
 
-            track = jnp.stack([one.background_track() for one in exposures])
-            log_ratio_of_visits(maps, trial_place + track, fluxes)
+            places = {
+                (name,): trial_place + ready.background_track()
+                for name, ready in prepared.items()
+            }
+            log_ratio_of_visits(maps, places, fluxes)
 
         Args:
             pm_mas_per_yr: The source's own proper motion (east, north), shape (..., 2).
