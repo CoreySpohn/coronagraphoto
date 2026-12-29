@@ -114,6 +114,23 @@ for offset in (0.0, 0.5, 1.0, 2.0):
     print(f"{offset:.1f} mas off: {images(aimed)['star'].sum():9.0f} electrons from the star")
 ```
 
+## Where a moving point lands
+
+Give the sky offset at the middle of the bin and its end minus start during
+that bin, both in arcsec east and north. The two rows below are detector
+(x, y) in optical arcsec, earlier first. Each gets half the light. Omit
+`moved_arcsec` for a fixed point. A fixed roll then gives one row.
+
+```{code-cell} ipython3
+from coronagraphoto import detector_places, prepare
+
+ready = prepare(sky, observatory, look)
+positions = detector_places(
+    ready, [0.05, -0.12], moved_arcsec=[0.003, 0.001], i=1, time_bins=2
+)
+print(positions)
+```
+
 ## Longer
 
 The frame plan holds the length of a frame and their number. The mean grows with the time,
