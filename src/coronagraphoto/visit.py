@@ -1574,7 +1574,7 @@ def law(
             With it only the planets are drawn, saving the image of the star,
             most of the work under a drift. **Planets are
             the only light that may differ between the two skies.** A backdrop of
-            another drift, of other shared values or of other exposures is refused. That
+            another drift, of other shared values or for other identities is refused. That
             the star, the dust and the background are the same is not checked, and nor
             are ``nodes`` and ``time_bins``: other ones give a wrong law in silence.
     """
