@@ -138,7 +138,7 @@ observatory = Observatory(
 sky = {
     "star": Scene.from_classical(
         FlatStar(1e6, star_arcsec),
-        Planet([6.0], LambertianPhysicalModel(Ag=[0.3])),
+        Planet([6.0], LambertianPhysicalModel(Ag=[0.3])),  # radius in Earth radii
         star_mass_Msun=1.0,
         planet_mass_Msun=0.0,
         dist_pc=10.0,
@@ -149,7 +149,7 @@ sky = {
         w_rad=0.0,
         M0_rad=0.0,
         disk=AYOExozodi(1.0),
-        dust_free=True,               # no dust of our own system
+        dust_free=True,               # no dust of our own system; without this the scene is refused
     )
 }
 print(observatory)
@@ -366,8 +366,8 @@ wavelength is enough where the drift gives most of the light, and has to be said
 `DeliveredStar(..., band=band)` with one entry in `wavelengths_nm`.
 
 **What is left behind a loop that holds a dark hole.** The loop moves a mirror in steps, so its
-residual is a table with one row for each step. The fields of the channels go along the first
-axis:
+residual is a table with one row for each step. The steps go along the first axis, and the modes
+along the second. With `held="bins"` each row holds from one time of `steps_s` to the next:
 
 ```{code-cell} ipython3
 steps_s = np.arange(0.0, 14401.0, 900.0)

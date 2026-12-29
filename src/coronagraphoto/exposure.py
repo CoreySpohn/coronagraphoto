@@ -5,7 +5,7 @@ An :class:`Exposure` is a page of a log book: names, a start, a pointing, a fram
 :func:`prepare` turns one into numbers, without names, for a compiled function.
 
 Times are those of a clock at the observatory. They are not corrected for the light's
-way to the barycenter of the solar system, which takes up to 8.3 minutes.
+way to the barycenter of the solar system, which takes up to about 8.6 minutes.
 """
 
 from collections import Counter
@@ -687,7 +687,8 @@ class Frame(eqx.Module):
 
     Attributes:
         exposure: Identity of the exposure.
-        data: Recorded electrons, shape (ny, nx).
+        data: The record in the unit of the detector: electrons, or counts of a
+            counting detector, shape (ny, nx).
         status: Status words as in ``hwoutils.status``, shape (ny, nx).
     """
 
@@ -700,7 +701,8 @@ class Frame(eqx.Module):
 
         Args:
             exposure: Identity of the exposure.
-            data: Recorded electrons, in any real type and byte order.
+            data: The record in the unit of the detector, in any real type and byte
+                order.
             status: Signed integer words that broadcast to ``data``, 0 for good pixels.
         """
         if not isinstance(exposure, str):

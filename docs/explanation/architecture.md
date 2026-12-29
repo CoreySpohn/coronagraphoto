@@ -71,6 +71,8 @@ From there the ways part:
 | pictures with noise and drift | {func}`~coronagraphoto.simulate` |
 | the time to see a planet | {func}`~coronagraphoto.collect_background` and {func}`~coronagraphoto.reduce_to_apertures` |
 | what frames say about anything: a planet's light, a drift, a calibration | {func}`~coronagraphoto.law`, and [photomancy](https://github.com/CoreySpohn/photomancy) for a fit |
+| starlight that no model explains, and its size from the frames of the star | a {class}`~coronagraphoto.Leftover` of {class}`~coronagraphoto.Speckles`, {class}`~coronagraphoto.EvenLight`, {class}`~coronagraphoto.ModelErrors` or {class}`~coronagraphoto.PixelErrors`, given to `law` as `image=`, and {func}`~coronagraphoto.learn_hyperparameters` |
+| the law of the few pixels around one place, with all of the starlight | {func}`~coronagraphoto.near.law_near` |
 | what one source adds to the frames at each wavelength, to measure its spectrum | {func}`~coronagraphoto.source_response` |
 | the field of the star and how it answers a mirror, to dig a dark hole | {func}`~coronagraphoto.night.star_field`, and [tiptilt](https://tiptilt.readthedocs.io/en/latest/two_mirrors.html) for the command |
 

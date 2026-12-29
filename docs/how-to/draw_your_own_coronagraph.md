@@ -186,7 +186,8 @@ shows.
 
 An {class}`~coronagraphoto.Instrument` takes any optic. So the camera of the first tutorial becomes yours if you
 change two things, the optic of the instrument and the diameter of the telescope. We look at the star and the planet
-alone, without the dust. A drawn coronagraph finds the image of a point in one go. For light from all over the sky it starts again
+alone, without the dust. A scene without a disk or without local zodi is refused unless it has `dust_free=True`, which says
+that this is meant. A drawn coronagraph finds the image of a point in one go. For light from all over the sky it starts again
 for every pixel and every wavelength, and that is slow: this image takes seconds, and with the dust it takes minutes.
 
 ```{code-cell} ipython3
@@ -271,4 +272,5 @@ The images of the dust are in the package too, so now the whole sky is quick:
 full = electrons_of(sky, table)
 ```
 
-A table knows its own band alone, and no wavefront. A mirror that drifts or bends needs the drawing.
+A table serves its own band, or the one given with `band=` at the same places in $\lambda/D$, and it
+knows no wavefront. A mirror that drifts or bends needs the drawing.

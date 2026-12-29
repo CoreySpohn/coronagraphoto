@@ -64,10 +64,11 @@ print(f"record less light: {float(record.data.sum()) - charge.sum():.1f}")
 
 ## Record: what the electronics make of it
 
-For a normal detector the record is the charge plus the dark charge, so the record of two
-sources is the sum of their records. A detector that *counts photons* is different. It
-multiplies the electrons of a pixel in each frame and asks only whether there were any. Two
-electrons in one frame are one count. The more light, the more is missed:
+For a normal detector the record is the charge plus the dark charge and the offset, so it
+grows in step with the charge. The record of two sources together holds the sum of their
+charges, and the dark charge and the offset once. A detector that *counts photons* is
+different. It multiplies the electrons of a pixel in each frame and asks only whether there
+were any. Two electrons in one frame are one count. The more light, the more is missed:
 
 ```{code-cell} ipython3
 multiplying = DetectorHardware(pixel_scale_arcsec=0.007, shape=(64, 64), qe=0.9, read_noise_e_rms=60.0)
@@ -89,7 +90,9 @@ plt.show()
 
 So the record must be made from all of the charge at once. That is why `expected` gives the
 charge by source and only one record. A counting detector takes the place of the other one
-in an {class}`~coronagraphoto.Observatory`, and nothing else changes.
+in an {class}`~coronagraphoto.Observatory`. It refuses `time_bins` above one, because the
+count of a mean is not the mean of the counts: take one exposure for each part of the time,
+and add their records. {func}`~coronagraphoto.near.law_near` refuses it.
 
 What a planet adds to the counts depends on the light that is there already. A law and
 {func}`~coronagraphoto.source_response`, from which a spectrum is measured, take the slope of
@@ -185,7 +188,7 @@ These are the reasons that a camera image meets most often:
 | `SOURCE_LEFT_OUT` | left out | the optics cannot place a source, or the light of dust beyond their reach is a rough estimate in this pixel |
 | `SOURCE_UNKNOWN` | unknown | such a source may be bright in this pixel |
 | `PIXEL_UNKNOWN` | unknown | the data of the optics end here, or the wavelengths are too few for a pixel this far out |
-| `BLUR_LEFT_OUT` | left out | something moved by more than $\lambda/D$ during the exposure |
+| `BLUR_LEFT_OUT` | left out | light moved by more than the shortest wavelength over $D$ within one time bin, counted as the path on the sky plus the arc of the roll, or the pixel is so far from a star behind the target that the rings of the star are not smeared as the band smears them |
 | `HEAD_ACCURACY` | unknown | a counting detector is too full for its formula |
 | `SATURATED` | unknown | a pixel, or one that is coupled to it, gets more electrons in a frame than it holds |
 
@@ -204,8 +207,11 @@ print("status of the full pixel:", status_names(int(IntegratingDetector(shallow)
 
 Everything is a mean over the time from start to stop. A planet moves in that time, and a
 telescope may turn. The camera draws a moving source at two places that have the mean and
-the spread of its path, which is exact enough while the path is shorter than $\lambda/D$. For
-a longer one ask for `expected(..., time_bins=4)`, or split the exposure.
+the spread of its path. Behind a vortex the peak is then off by 0.1 percent along a path of
+0.9 $\lambda/D$, and beside the dark line of a mask by 3 percent along 0.4 $\lambda/D$. Light
+whose path is longer than the shortest wavelength over $D$ is marked `BLUR_LEFT_OUT`. For a
+longer path, or a smaller error, ask for `expected(..., time_bins=4)`, or split the exposure.
+A counting detector takes only the second.
 
 ## Frames from a file
 

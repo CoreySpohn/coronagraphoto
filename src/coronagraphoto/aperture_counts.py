@@ -381,10 +381,10 @@ class Background(eqx.Module):
 
         Args:
             table: From :func:`reduce_to_apertures` for the same optics, pixels, pose,
-                drift and mirror command. A table of others is refused. One that was
-                built by hand, without ``made_of``, is checked for its wavelengths
-                and for the diameter of its frame only. A table is in the drawing of
-                the optics, so one serves every ``Telescope.diameter_m``.
+                drift, history and mirror command. A table of others is refused. One
+                that was built by hand, without ``made_of``, is checked for its
+                wavelengths and for the diameter of its frame only. A table is in the
+                drawing of the optics, so one serves every ``Telescope.diameter_m``.
             offset_arcsec: Place of the planet east and north of the star on the sky,
                 shape (2,).
             subtraction: No default: it would promise that every planet can be seen.
@@ -574,8 +574,8 @@ def reduce_to_apertures(
 ) -> ApertureTable:
     """Work out what an aperture collects from a planet, at a lattice of places.
 
-    The table holds this exposure's optics settings, drift, mirror command, pose and
-    pixels.
+    The table holds this exposure's optics settings, drift, history of the telescope,
+    mirror command, pose and pixels.
 
     Args:
         ready: An exposure as numbers, for its hardware.

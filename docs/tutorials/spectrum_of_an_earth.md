@@ -158,7 +158,7 @@ works. A design follows from three questions.
 
 **How long is a spectrum?** At a resolving power $R$ two wavelengths can be told apart if they differ by the share $1/R$. They
 should then fall two pixels from each other. So a spectrum from $\lambda_1$ to $\lambda_2$ is $2R \ln(\lambda_2/\lambda_1)$
-pixels long.
+pixels long, and `2.0 * resolving_power` in `SpotPlaces.straight` below is this number of pixels per unit of $\ln\lambda$.
 
 **How far apart are the spots of two lenslets?** The array is turned by $\arctan(1/2)$, and then the next spectrum on the same
 row begins $\sqrt 5$ times that distance further on. That has to be more than the length of a spectrum.
@@ -184,6 +184,8 @@ camera = LensletSpectrograph(
 
 An instrument with a `camera=` spreads its light before the detector sees it. The size of a pixel on the sky and the wavelengths
 at which light is drawn follow from the spectrograph. A detector that is too small for all spectra is refused.
+`oversample=2` takes two samples along each side of a pixel. Behind a spectrograph the `Observatory` does not check whether
+the samples are fine enough, as it does for an imager, so their number is yours to choose.
 
 ```{code-cell} ipython3
 chip = DetectorHardware(
@@ -212,6 +214,10 @@ print(f"{len(spectrograph.rule.nodes_nm)} wavelengths are drawn")
 
 A planet as faint as this one needs days. The telescope looks for 50 hours, turns by 30 degrees, and looks for 50 hours more.
 The planet moves on its orbit in that time, and the simulator follows it.
+
+The exposures of one call need different identities, and two on one detector may not overlap: the next one starts after the
+last read of the one before. Fifty hours of light and the reads take less than 2.1 days, so the second exposure starts 2.1 days
+after the first. The first starts 2.1 days before day 41, so that day 41 is the middle of the visit.
 
 ```{code-cell} ipython3
 visit = [
@@ -262,6 +268,9 @@ Three functions lead from the frames to a spectrum.
 | {func}`~coronagraphoto.law` | how probable every frame is, with the noise of each pixel |
 | {func}`~coronagraphoto.source_response` | what one photon of the planet, at each wavelength, adds to each pixel |
 | `coronachrome.measure_spectrum` | the spectrum that fits the frames best, with its errors |
+
+`law` returns a {class}`~coronagraphoto.visit.FrameLaw`. Its `pixels` is the law of the data of all exposures, with the axes
+(exposure, y, x): what it expects in each pixel, and how the pixels scatter. That is what `measure_spectrum` takes.
 
 One channel for each $1/R$ is as fine as this spectrograph can see. That makes nine:
 

@@ -10,10 +10,11 @@ mystnb:
 # From a count of electrons to an exposure time
 
 A frame shows what one exposure looks like. A survey asks the reverse question: how long
-must the telescope look before this planet stands out from the noise by a factor of 7? Only
-the electrons in a small circle around the planet matter for that. This page counts them by
-hand, then lets the library count them, turns the count into a time, and checks the time
-against a thousand simulated frames.
+must the telescope look before this planet stands out from the noise by a factor of 7? That
+factor is a choice that is often made for a detection, and `visit_time_s` takes any other.
+Only the electrons in a small circle around the planet matter for that. This page counts
+them by hand, then lets the library count them, turns the count into a time, and checks the
+time against a thousand simulated frames.
 
 The system is that of the [first tutorial](first_image.md): a Sun-like star and an
 Earth-like planet at 10 pc behind the public coronagraph, seen on day 40.6. Its objects have
@@ -149,7 +150,11 @@ plt.show()
 
 The image of the [first tutorial](first_image.md) holds the same electrons. A pixel at the
 edge of the circle counts with the share of it that lies inside, so the circle is a map of
-weights between 0 and 1, and the count is the sum of weight times electrons:
+weights between 0 and 1, and the count is the sum of weight times electrons. The radius is
+in $\lambda/D$, so the pixels carry a `Frame` of `optixstuff.grids`: a reference wavelength
+of 550 nm, and a diameter of 7.2 m measured across the circle around the mirror
+(`"circumscribed"`). It is another class than the `Frame` of coronagraphoto, which holds a
+record:
 
 ```{code-cell} ipython3
 record, collected = expected(sky, observatory, look)
@@ -197,10 +202,12 @@ worked out once:
 - {func}`~coronagraphoto.collect_background` draws one image of all that is *not* the
   planet: star, dust, local sky, dark current. It belongs to one star and one exposure.
 - {func}`~coronagraphoto.reduce_to_apertures` works out what the circle collects from a
-  planet at a set of places. It belongs to the instrument and serves every star.
+  planet at a set of places. It belongs to one instrument with one set of settings, drift,
+  history and mirror command, and serves every star observed that way.
 
 The places are a small grid, `spots`, around the planet. Between them the table is
-interpolated, and an eighth of $\lambda/D$ between two places is close enough. `center` says
+interpolated, and an eighth of $\lambda/D$ between two places is close enough here.
+{meth}`~optixstuff.aperture_table.ApertureTable.at` says how fine a lattice has to be. `center` says
 which sample of the grid lies on the star, counted from zero and with fractions. Written as below
 it puts the planet at 1.5 in both directions, in the middle of the four.
 
@@ -220,7 +227,8 @@ table = reduce_to_apertures(ready, Circular(0.7), spots, batch_size=4)  # four p
 
 `counts` puts the two together at one place. It also wants to know how the light around the
 planet is taken away, which the next section is about. For the count itself it does not
-matter:
+matter. `basis` says, for a person to read, where the numbers of the subtraction come from.
+It does not enter any number, and an empty one is refused:
 
 ```{code-cell} ipython3
 two_rolls = Subtraction(
@@ -258,9 +266,9 @@ planet, and once more in the roll that shows how bright that place is without it
 
 There is one detail. The weights $w$ of the circle enter the variance squared, because the
 variance of $w N$ is $w^2 N$. So `here.background` and `here.response` have two rows: the
-first adds up $w$, for the count, and the second $w^2$, for its variance. The reads make no
-electrons, only noise, so they stand by themselves in `here.read`. They are zero for this chip,
-which states no read noise.
+first adds up $w$, for the count, and the second $w^2$, for its variance. Read noise makes no
+electrons, only noise, so it stands by itself in `here.read`. It is zero for this chip, which
+states no read noise. The electrons that each read of a frame adds are in the dark charge.
 
 ```{code-cell} ipython3
 seconds = float(here.live_time_s)
@@ -342,6 +350,10 @@ that line cannot be reached in any time, and `visit_time_s` then returns infinit
 Formulas can share a mistake. Frames do not know the formula, so draw a thousand of them.
 One exposure of the length that was found, less the known mean of the background, is a
 visit without a reference: `rolls=1`. For such visits the ratio should come out as 7.
+`simulate` draws an exposure as the mean of its images in equal parts of the time, its
+*windows*, in each of which the wavefront holds still. There are 8 if you do not say. This
+telescope has no drift, so its wavefront is the same in all of them, and `windows=1` draws
+one image in place of eight.
 
 ```{code-cell} ipython3
 alone = Subtraction(star_residual=0.0, disk_residual=0.0, rolls=1, reference_share=0.0, basis="the background is known")

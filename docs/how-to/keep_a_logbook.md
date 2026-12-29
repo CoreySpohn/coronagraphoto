@@ -434,7 +434,7 @@ the standard deviation of their difference in nm.
 
 The logbook looks for three neighbors in time around the chosen map.
 It checks the event boundaries against the map itself and requires the
-same corrections. Each measurement time contributes at most one reduction.
+same corrections. Each date of a measurement gives at most one neighbor.
 Use `use` to settle a tie or that date is left out.
 
 Here the map of 8 March has 5 nm of noise. The others have 1 nm each.

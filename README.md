@@ -32,7 +32,7 @@ pip install coronagraphoto yippy  # yippy supplies the quick start coronagraph
 
 | You want | Use | You get |
 |---|---|---|
-| the picture without noise | `expected` | electrons per pixel, and the same by kind of light |
+| the picture without noise | `expected` | electrons per pixel, or counts of a counting detector, and the electrons by kind of light |
 | pictures with noise | `simulate` | one frame per exposure |
 | the time to see a planet | `collect_background`, `reduce_to_apertures` | the time to a signal to noise ratio |
 | what frames say | `law` | the probability of the frames of a visit, for a fit |

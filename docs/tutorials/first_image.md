@@ -77,14 +77,14 @@ color = {name: styles[name]["color"] for name in ("planet", "star leakage", "loc
 A scene is built from a star, a planet, the orbit that connects them, and dust. The star is
 a black body with the temperature and the radius of the Sun. The planet has the radius of
 the Earth and a geometric albedo of 0.3: seen from the side of the star it is 0.3 times as
-bright as a flat white disk of its size. Its orbit is
-nearly round, 1 AU wide, and tilted by 60 degrees from face-on. There is dust twice: around
+bright as a flat white disk of its size. Its orbit is nearly round, with a semi-major axis
+of 1 AU, and tilted by 60 degrees from face-on. There is dust twice: around
 the star, three times as much as around the Sun (3 zodis, the *exozodiacal* light), and in
 our own solar system, through which every telescope looks (the *local zodiacal* light).
 
 ```{code-cell} ipython3
 star = BlackbodyStar(teff_K=5772.0, radius_m=6.957e8)
-planet = Planet([1.0], LambertianPhysicalModel(Ag=[0.3]))
+planet = Planet([1.0], LambertianPhysicalModel(Ag=[0.3]))  # radius in Earth radii
 scene = Scene.from_classical(
     star,
     planet,
@@ -168,7 +168,10 @@ at the same places in $\lambda/D$. That is right for a mask whose size grows wit
 wavelength.
 
 What does the coronagraph do to a planet? Move a point source outward from the star and add
-up all of its light that arrives:
+up all of its light that arrives. `columns` takes the place of the source, its diameter
+(None for a point), the wavelengths and a grid. For each wavelength it gives the share of
+the source's light per square arcsecond of the grid, so the sum times the area of a pixel
+is the share that arrives:
 
 ```{code-cell} ipython3
 patch = PixelGrid.regular((160, 160), 0.25 * lod_arcsec, "arcsec")
@@ -224,13 +227,17 @@ north and due south, where a picture that is flipped from left to right looks th
 An {class}`~coronagraphoto.Observatory` has three parts.
 
 The **telescope** is what all instruments share. Here that is the width of the mirror. The
-package says which share of the disk is open, so the collecting area follows.
+package says which share of the disk is open, so the collecting area follows, and an
+`area_m2` beside the width is refused. Only optics that do not say their open share, such as
+published numbers, need `area_m2` too: the open area of the mirror as drawn.
 
 The **detector** is described in two steps. `chargedup.DetectorHardware` is the data
 sheet of the chip: the size and number of pixels, the share of photons that become
 electrons (the quantum efficiency), the dark current, and the noise. The reader
-`chargedup.integration.IntegratingDetector` gathers light over those pixels. A pixel should
-be no wider than half of $\lambda/D$, or the picture loses detail:
+`chargedup.integration.IntegratingDetector` gathers light over those pixels. A pixel has to
+be narrower than half of $\lambda/D$ at the shortest wavelength of the band, or be read
+with enough samples along each side (`oversample=`). Otherwise the `Observatory` refuses
+to be made, and says how many samples to take:
 
 ```{code-cell} ipython3
 print(f"half of lambda/D at 525 nm: {coronagraph.lod_arcsec(525.0) / 2 * 1000:.2f} mas")
@@ -272,8 +279,11 @@ instrument in the same dictionary.
 
 ## The exposure
 
-An exposure names a target and an instrument. It starts at a time in seconds after the date
-zero of the scene, points with a roll angle, and has a frame plan: 36 frames of 100 s.
+An exposure names a target and an instrument. It starts at a time in seconds after the
+epoch of the scene, points with a roll angle, and has a frame plan: 36 frames of 100 s. The
+epoch is the instant at which the planet has the mean anomaly `M0_rad`. This scene was made
+without `epoch=`, so its epoch is not a calendar date, and an exposure of it states
+`start_s`, not a date.
 
 ```{code-cell} ipython3
 look = Exposure(
@@ -301,7 +311,10 @@ print("charge:", collected.charge.data.shape, "in the order", COMPONENTS)
 
 The charge has one image for each kind of light. The last two are empty here: `thermal` is
 the glow of warm mirrors, and this telescope states none, and `field` is the light of stars
-and galaxies that happen to stand behind the target. The other four share one scale:
+and galaxies that happen to stand behind the target. A scene that holds them needs an epoch,
+and the telescope has to say where it is, for example
+`Telescope(diameter_m=7.2, observer=GeocentricObserver())` with `GeocentricObserver` from
+`orbix.observatory`. Otherwise the exposure is refused. The other four share one scale:
 
 ```{code-cell} ipython3
 side = 64 * 0.007 / 2

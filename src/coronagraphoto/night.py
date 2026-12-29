@@ -156,9 +156,10 @@ def star_field(
 ) -> Callable[[Array], Array]:
     """Return the star's field on the recorded pixels as a function of some modes.
 
-    ``StarField.linearize`` takes it. The function takes coefficients ``(M,)`` in nm and
-    returns ``(C, ny, nx)`` in roots of electrons per second: the sum of the squares,
-    times the live time of the exposure, is the charge that
+    ``linearize`` of :class:`optixstuff.star_field.StarField` takes it. The function
+    takes coefficients ``(M,)`` in nm and returns ``(C, ny, nx)`` in roots of electrons
+    per second: the sum of the squares, times the live time of the exposure, is the
+    charge that
     :func:`~coronagraphoto.observation.collect` gives the star for that wavefront.
 
     **The coefficients are the whole of a mode**, as ``StarField.at`` takes them: what

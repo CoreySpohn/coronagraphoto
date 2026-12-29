@@ -16,7 +16,7 @@ three functions that it uses: what each holds, what it is made for, and what it 
 | Function | Drawn once for | Holds |
 |---|---|---|
 | {func}`~coronagraphoto.collect_background` | a star and an exposure | the light around the planet, in every pixel |
-| {func}`~coronagraphoto.reduce_to_apertures` | an instrument | what a circle collects from a planet, at a lattice of places |
+| {func}`~coronagraphoto.reduce_to_apertures` | an instrument with one set of settings | what a circle collects from a planet, at a lattice of places |
 | `counts` of the background | a place | the sums in the circle, and from them the S/N and the time |
 
 ## Why there are two tables
@@ -29,10 +29,11 @@ needs one table and a thousand images, not a hundred thousand images.
 
 ## The circle
 
-The circle has a fixed radius in $\lambda/D$ at the middle of the band. A pixel on its edge
-gets the share of its area that lies inside as its weight. A mean adds up the weights $w$, and
-a variance their squares, since $\mathrm{Var}(wN) = w^2\,\mathrm{Var}(N)$. For a circle that
-covers few pixels the difference is not small:
+The circle has a fixed radius in $\lambda/D$ at the reference wavelength of the lattice's
+`Frame`, here 550 nm, the middle of the band. A pixel on its edge gets the share of its area
+that lies inside as its weight. A mean adds up the weights $w$, and a variance their
+squares, since $\mathrm{Var}(wN) = w^2\,\mathrm{Var}(N)$. For a circle that covers few
+pixels the difference is not small:
 
 ```{code-cell} ipython3
 import jax.numpy as jnp
@@ -153,7 +154,9 @@ the time does not change. With less than one electron the counts say so, by the 
 
 A contrast does not depend on what the model lets through. It is what a testbed or an
 instrument team states: no planet fainter than this share of its star shows up in any time.
-So the ratio of the planet's contrast to it is the highest S/N that a visit can reach:
+So the ratio of the planet's contrast to it is the highest S/N that a visit can reach. The two
+values of `star_contrast` below are examples, the second twice the first, and each line ends
+with that highest S/N:
 
 ```{code-cell} ipython3
 def floor_of(**stays):
@@ -183,11 +186,16 @@ image that holds other planets, which have moved.
 
 ## What is refused, and what is marked
 
-A table knows the optics, pixels, drift and mirror command that it was made with, and a
-background of others is refused. A circle that leaves the detector, a place beyond the
-table, or a pixel of unknown value makes the answer NaN, and `status` of the counts says
-why. A planet that moves by more than half of the circle's radius in the exposure is marked
-with `BLUR_LEFT_OUT`.
+A table knows the optics, pixels, pose, drift, history of the telescope and mirror command
+that it was made with, and a background of others is refused. A history enters as it is
+over the time of the exposure, so with a history a table serves only exposures over which
+the history is the same.
+`collect_background` and `reduce_to_apertures` refuse an instrument with a spectrograph.
+`collect_background` also refuses an exposure whose roll turns (`roll_stop_deg`), and one
+that has a `noise` of its own. A circle that leaves the detector, a place beyond the table,
+or a pixel of unknown value makes the answer NaN, and `status` of the counts says why. A
+planet that moves by more than half of the circle's radius in the exposure is marked with
+`BLUR_LEFT_OUT`.
 
 ## What is not in the answer
 

@@ -11,9 +11,10 @@ mystnb:
 
 A survey asks for the time to see a planet not once but for many stars, dates and designs.
 Two images are then enough for a whole year of one star: one of the light around the
-planet, and a table of the planet's own light that serves every star. This page follows
-the planet of the [first tutorial](../tutorials/first_image.md) through a year, and then
-changes the size of the mirror.
+planet, and a table of the planet's own light that serves every star observed with the
+same instrument and settings. This page follows the planet of the
+[first tutorial](../tutorials/first_image.md) through a year, and then changes the size of
+the mirror.
 
 [From a count of electrons to an exposure time](../tutorials/count_rates_and_exposure_time.md)
 explains each step for one date.
@@ -193,8 +194,9 @@ in these numbers.
 ## Many stars
 
 `time_on` is a function of numbers, so `jax.vmap` maps it over planets, dates and stars of
-the same kind, and one compiled program serves all of them. The table belongs to the
-instrument and stays. Each star needs an image of its own background.
+the same kind, and one compiled program serves all of them. The table stays as long as the
+instrument, its settings, drift, history and mirror command stay. Each star needs an image
+of its own background.
 
 ## Mirrors of other sizes
 

@@ -56,7 +56,7 @@ def images(exposure, observatory=observatory, **options):
 
 ## Another day
 
-`start_s` is the start in seconds after the date zero of the scene.
+`start_s` is the start in seconds after the epoch of the scene.
 
 ```{code-cell} ipython3
 days = (0.0, 40.6, 120.0)
@@ -117,7 +117,9 @@ for offset in (0.0, 0.5, 1.0, 2.0):
 ## Longer
 
 The frame plan holds the length of a frame and their number. The mean grows with the time,
-and its scatter with the root of the time, so the picture gets clearer:
+and its scatter with the root of the time, so the picture gets clearer. `windows` are the
+parts of an exposure in which the wavefront holds still, 8 if you do not say. This
+telescope has no drift, so `windows=1` draws one image for each exposure:
 
 ```{code-cell} ipython3
 plans = {"4 frames": FramePlan(100.0, 4), "400 frames": FramePlan(100.0, 400)}
@@ -171,8 +173,8 @@ the wavelength. A planet does not move. That is the second way to tell the two a
 A band on the blue side needs finer samples of the image, because $\lambda/D$ is smaller
 there. The pixels may stay as they are. If they are wider than half of $\lambda/D$, the
 `Observatory` refuses them when it is made, and says how many samples to take along each
-side of a pixel, for example `IntegratingDetector(chip, 2)`. In the same way it refuses a
-band that the optics were not made for.
+side of a pixel, for example `IntegratingDetector(chip, oversample=2)`. In the same way it
+refuses a band that the optics were not made for.
 
 ## Hardware that changed between two exposures
 
