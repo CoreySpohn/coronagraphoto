@@ -81,7 +81,10 @@ Skip it to use the stored spectrum below.
 ```python notest
 from skyscapes.physical_model import ExoJaxPhysicalModel
 from skyscapes.physical_model.exojax import (
-    Atmosphere, FlatSurface, GrayCloud, PowerLawTPProfile,
+    Atmosphere,
+    FlatSurface,
+    GrayCloud,
+    PowerLawTPProfile,
 )
 
 air = Atmosphere(
@@ -271,6 +274,8 @@ Three functions lead from the frames to a spectrum.
 
 `law` returns a {class}`~coronagraphoto.visit.FrameLaw`. Its `pixels` is the law of the data of all exposures, with the axes
 (exposure, y, x): what it expects in each pixel, and how the pixels scatter. That is what `measure_spectrum` takes.
+To hold the noise fixed, pass `noise_charge=previous.charge` to `law`. Each key is an
+exposure identity and each value is that exposure's charge image in electrons.
 
 One channel for each $1/R$ is as fine as this spectrograph can see. That makes nine:
 

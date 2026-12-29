@@ -307,14 +307,12 @@ def light_of(
         response: ``response_per_electron`` there.
         coupled: Whether neighboring pixels are coupled in the law that takes it.
     """
-    targets, stars = [], []
-    for each in exposures:
-        if each.identity not in leftover.exposures:
-            stars.append(-1)
-            continue
-        if each.target not in targets:
-            targets.append(each.target)
-        stars.append(targets.index(each.target))
+    # The columns of a shared pattern must mean the same thing in another order.
+    targets = sorted({e.target for e in exposures if e.identity in leftover.exposures})
+    stars = [
+        targets.index(e.target) if e.identity in leftover.exposures else -1
+        for e in exposures
+    ]
     if len(targets) > 1:
         if leftover.common is None:
             raise ValueError(

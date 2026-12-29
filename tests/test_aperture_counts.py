@@ -1345,7 +1345,11 @@ def test_warm_parts_reach_the_law_the_frames_and_the_time():
     drawn = [simulate(sky, c, [exposure], jax.random.key(1))[0].data for c in cams]
     np.testing.assert_allclose(jnp.sum(drawn[1] - drawn[0]), glow_toy.sum(), rtol=0.2)
     before, after = (law(sky, c, [exposure]) for c in cams)
-    np.testing.assert_allclose(after.charge[0] - before.charge[0], glow_toy, rtol=1e-9)
+    np.testing.assert_allclose(
+        after.charge[exposure.identity] - before.charge[exposure.identity],
+        glow_toy,
+        rtol=1e-9,
+    )
 
     table = reduce_to_apertures(ready_for(cold), CIRCLE, lattice(count=4))
     place = to_sky(1.7 * LOD, 0.7 * LOD)

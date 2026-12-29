@@ -454,9 +454,9 @@ def test_a_held_charge_of_each_shape():
     observatory = two_cameras()
     exposures = EXPOSURES[:2]
     joint = law(SKY, observatory, exposures)
-    assert [c.shape for c in joint.charge] == [(4, 4), (3, 3)]
-    held = law(SKY, observatory, exposures, noise_charge=joint.charge)
-    for one, other in zip(joint.pixels.groups, held.pixels.groups, strict=True):
+    assert {n: c.shape for n, c in joint.charge.items()} == {"a1": (4, 4), "b1": (3, 3)}
+    held = law(SKY, observatory, exposures[::-1], noise_charge=joint.charge)
+    for one, other in zip(joint.pixels.groups, held.pixels.groups[::-1], strict=True):
         np.testing.assert_allclose(one.noise.before, other.noise.before)
 
 

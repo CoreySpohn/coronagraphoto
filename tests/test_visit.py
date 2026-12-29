@@ -366,7 +366,7 @@ def test_light_drawn_once_gives_the_law_of_the_whole_sky(rule):
     whole = law(sky, observatory, four, before, **rules)
     parts = law(sky, observatory, four, before, backdrop=alone.backdrop(), **rules)
     full = whole.pixels.status[0] != alone.pixels.status[0]
-    assert np.any(full) and np.max(whole.charge[0] - alone.charge[0]) < 1250
+    assert np.any(full) and np.max(whole.charge["one"] - alone.charge["one"]) < 1250
 
     def numbers(joint):
         return jax.tree.leaves(eqx.filter(replace(joint, camera=None), eqx.is_array))

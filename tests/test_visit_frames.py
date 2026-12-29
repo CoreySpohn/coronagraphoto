@@ -162,7 +162,17 @@ def test_an_exposure_can_have_its_own_noise():
 
     exposures = [FOUR[0], visit("own", 1100.0, 110, noise=cut)]
     charge = jnp.arange(18.0).reshape(2, 3, 3) * 100
-    noise = law(SKY, observatory, exposures, noise_charge=charge).pixels.noise
+    with pytest.raises(ValueError, match="noise_charge"):
+        law(SKY, observatory, exposures, noise_charge=charge)
+    named = {"own": charge[1], "one": charge[0]}
+    with pytest.raises(ValueError, match="noise_charge"):
+        law(
+            SKY,
+            observatory,
+            exposures,
+            noise_charge={"own": charge[1], "other": charge[0]},
+        )
+    noise = law(SKY, observatory, exposures, noise_charge=named).pixels.noise
     wanted = (charge + 10) * jnp.array([1, 2])[:, None, None]
     np.testing.assert_allclose(noise.before, wanted, rtol=1e-12)
     np.testing.assert_allclose(noise.after, jnp.stack((jnp.full((3, 3), 4.0), last)))
@@ -415,13 +425,13 @@ def test_a_law_of_counted_frames_has_the_moments_of_the_detector():
     leftover = Leftover(names, (ModelErrors(0.1), EvenLight(1e-9)))
     joint = law(SKY, observatory, exposures, state, image=leftover)
     chip, plan = observatory.detectors["array"], exposures[0].plan
-    for noise, charge in zip(joint.pixels.noise.after, joint.charge, strict=True):
+    for noise, name in zip(joint.pixels.noise.after, names, strict=True):
+        charge = joint.charge[name]
         np.testing.assert_allclose(noise, chip.variance(charge, plan), rtol=1e-12)
     np.testing.assert_array_equal(joint.pixels.noise.before, 0.0)
     assert np.all(joint.pixels.center < 100)
-    for size, charge, one in zip(
-        joint.pixels.image.size, joint.charge, exposures, strict=True
-    ):
+    for size, one in zip(joint.pixels.image.size, exposures, strict=True):
+        charge = joint.charge[one.identity]
         star = collect(prepare(SKY, observatory, one))
         light = 0.1 * gaussian_filter(star.charge.data[0], 2, mode="nearest")
         light = np.hypot(light, 1e-9 * star.starlight_e)

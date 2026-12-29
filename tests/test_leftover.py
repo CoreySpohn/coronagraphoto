@@ -111,8 +111,8 @@ def test_the_size_and_the_table_are_those_by_hand():
     )
     wide = Grain.from_width(3.1)
     parts = *SOME, ModelErrors(0.03, wide), PixelErrors(0.01, 0.02)
-    light = Leftover(names, parts, common=0.6, follows=follows)
-    joint = law(SKY, observatory, exposures, image=light)
+    leftover = Leftover(names, parts, common=0.6, follows=follows)
+    joint = law(SKY, observatory, exposures, image=leftover)
     seen, close = joint.pixels.image, joint.near(iter([(0.0, 0.22, 0.06)]))
 
     x, y = observatory.detectors["array"].grid.coordinates()
@@ -151,6 +151,10 @@ def test_the_size_and_the_table_are_those_by_hand():
     found = jax.vmap(seen.links().row)(jnp.arange(81)).reshape(81, 81)
     np.testing.assert_allclose(found, links, atol=1e-7)
     star = np.array([0, 0, 1, 1, 0])
+    # The reference star comes first, but the columns still name the same stars.
+    order = [2, 3, 0, 1, 4]
+    other = image_of(leftover, [exposures[i] for i in order], observatory)
+    np.testing.assert_allclose(other.loads, np.asarray(seen.loads)[order], atol=1e-12)
     both = seen.loads[:, :2] @ seen.loads[:, :2].T
     np.testing.assert_allclose(both, np.where(star[:, None] == star, 1, 0.6))
     degrees = np.array([1.0, 2, -1, 4, 6])

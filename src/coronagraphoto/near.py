@@ -634,7 +634,7 @@ def law_near(
     state: State | None = None,
     *,
     reach_lod: float = 2.5,
-    noise_charge: ArrayLike | tuple[ArrayLike, ...] | None = None,
+    noise_charge: Mapping[str, ArrayLike] | None = None,
     nodes: int | None = None,
     time_bins: int = 1,
 ) -> NearLaw:
@@ -670,7 +670,7 @@ def law_near(
         reach_lod: Pixels within this distance of the place at any roll are used, in
             resolution elements at the middle of the band.
         noise_charge: Charge at which the noise is formed, the unknown light included,
-            one image for each exposure, or None for that of the model.
+            keyed by exposure identity, or None for that of the model.
         nodes: As for :func:`~coronagraphoto.observation.collect`.
         time_bins: As there.
     """
@@ -681,7 +681,7 @@ def law_near(
     drift = _check(exposures, ready, state, _drift_of(observatory.telescope))
     joint = law(
         sky, observatory, exposures, state,
-        nodes=nodes, time_bins=time_bins, drift_slopes=False,
+        nodes=nodes, time_bins=time_bins, drift_slopes=False, noise_charge=noise_charge,
     )  # fmt: skip
     one_group = len(joint.groups) == 1
     laws = (joint.pixels,) if one_group else joint.pixels.groups
@@ -712,8 +712,8 @@ def law_near(
     for group, pixels in zip(joint.groups, laws, strict=True):
         members = [ready[i] for i in group]
         lights = [shine[view[i]] for i in group]
-        charges = [joint.charge[i] for i in group]
         if noise_charge is None:
+            charges = [joint.charge[joint.exposures[i]] for i in group]
             for k, (i, one) in enumerate(zip(group, members, strict=True)):
                 patch, electrons = patches[i], lights[k] * one.plan.live_time_s
                 rim = (charges[k].shape[0] - one.detector.grid.shape[0]) // 2
@@ -722,9 +722,11 @@ def law_near(
                     .at[patch.from_y + rim, patch.from_x + rim]
                     .add(patch.flat * electrons)
                 )
+            noise = _join_noise(members, charges)
         else:
-            charges = [as_float_leaf(noise_charge[i]) for i in group]
-        noise = members[0].detector.on_charge(_join_noise(members, charges))
+            charges = [as_float_leaf(noise_charge[joint.exposures[i]]) for i in group]
+            noise = pixels.noise
+        noise = members[0].detector.on_charge(noise)
         for k, (i, one) in enumerate(zip(group, members, strict=True)):
             patch, detector = patches[i], one.detector
             at = patch.rows, patch.columns

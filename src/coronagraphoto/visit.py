@@ -476,8 +476,7 @@ class FrameLaw(eqx.Module):
             tuples with one stack for each group: see :meth:`arrange`.
         charge: Mean charge of each exposure on ``detector.charge_grid``, without the
             dark charge. Pass it to the next :func:`law` to hold the noise there. One
-            array ``(E, ny, nx)``, or a tuple with one image per exposure where the
-            detectors differ in shape.
+            image per exposure, keyed by exposure identity.
         exposures: Identities of the exposures.
         groups: For each group of pixels, the places of its exposures in the call. A
             group is one detector and one leftover.
@@ -493,7 +492,7 @@ class FrameLaw(eqx.Module):
     """
 
     pixels: SetLaw | GroupedLaw
-    charge: Array | tuple[Array, ...]
+    charge: dict[str, Array]
     exposures: tuple[str, ...] = eqx.field(static=True)
     groups: tuple[tuple[int, ...], ...] = eqx.field(static=True)
     names: tuple[str, ...] = eqx.field(static=True)
@@ -1503,7 +1502,7 @@ def law(
     *,
     image: Leftover | Iterable[Leftover] | None = None,
     about: Gaussian | None = None,
-    noise_charge: ArrayLike | tuple[ArrayLike, ...] | None = None,
+    noise_charge: Mapping[str, ArrayLike] | None = None,
     nodes: int | None = None,
     time_bins: int = 1,
     drift_slopes: bool = True,
@@ -1552,7 +1551,7 @@ def law(
         about: Belief about the mean of each drifting state in each window,
             ``"identity:state"`` in nm, from a score of these exposures or of more, or
             None.
-        noise_charge: Charge at which the noise is formed, as ``FrameLaw.charge``.
+        noise_charge: Charge by exposure identity, as in ``FrameLaw.charge``.
         nodes: As for :func:`~coronagraphoto.observation.collect`.
         time_bins: As there.
         drift_slopes: False leaves out how the records answer to the drift, each mode of
@@ -1574,6 +1573,10 @@ def law(
     """
     exposures = tuple(exposures)
     names = tuple(exposure.identity for exposure in exposures)
+    if noise_charge is not None and (
+        not isinstance(noise_charge, Mapping) or set(noise_charge) != set(names)
+    ):
+        raise ValueError(f"noise_charge needs one image for each of {list(names)}")
     shared = () if state is None else state.shared
     sky, observatory, copies = _copy_shared(sky, observatory, shared)
     prepared = prepare_all(sky, observatory, exposures)
@@ -1704,11 +1707,18 @@ def law(
             jnp.concatenate((belief.mean, products.mean)),
             block_diag(belief.root, products.root),
         )
-    charges = [lines[name][3][k] for name, k in zip(detectors, row, strict=True)]
-    held = charges if noise_charge is None else noise_charge
-    held = jax.tree.map(as_float_leaf, held)
-    if len(held) != len(exposures):
-        raise ValueError(f"noise_charge needs one image for each of {list(names)}")
+    charges = {
+        name: lines[detector][3][k]
+        for name, detector, k in zip(names, detectors, row, strict=True)
+    }
+    held = charges
+    if noise_charge is not None:
+        held = {name: as_float_leaf(noise_charge[name]) for name in names}
+        for name, charge in held.items():
+            if charge.shape != charges[name].shape:
+                raise ValueError(
+                    f"noise_charge for {name!r} needs shape {charges[name].shape}"
+                )
 
     groups = _groups_of(names, detectors, images)
     laws, gains, lights, views = [], [], [], []
@@ -1719,7 +1729,9 @@ def law(
             line = jax.tree.map(lambda x, at=at: x[at], line)
         mean, response, words, _, starlight, gain = line
         gains.append(gain)
-        noise = _join_noise([prepared[i] for i in places], [held[i] for i in places])
+        noise = _join_noise(
+            [prepared[i] for i in places], [held[names[i]] for i in places]
+        )
         # Starlight that changes between exposures and is smooth in space belongs here,
         # as a term of the noise before the coupling. Its mean is in the mean already.
         light = None
@@ -1738,10 +1750,9 @@ def law(
             views.append(_views(one, exposures, prepared, tells, depth, places))
         laws.append(SetLaw(mean, words, noise, unknown, response, belief, mine))
     pixels = laws[0] if len(laws) == 1 else GroupedLaw(laws, belief)
-    alike = len({charge.shape for charge in charges}) == 1
     return FrameLaw(
         pixels,
-        jnp.stack(charges) if alike else tuple(charges),
+        charges,
         names,
         tuple(places for places, _ in groups),
         (*kept, *means),
@@ -1911,11 +1922,12 @@ def _groups_of(names, detectors, images) -> list[tuple[tuple[int, ...], object]]
     """Sort exposures into sets that share one unknown per pixel.
 
     A set is the places of its exposures and its leftover. Exposures of a detector that
-    share none go with its first set, since to them it makes no difference.
+    share none go with the set of its first named exposure in sorted order,
+    so that reordering the visit preserves group membership.
     """
     of = {name: image for image in images for name in image.exposures}
     seen = {}
-    for name, detector in zip(names, detectors, strict=True):
+    for name, detector in sorted(zip(names, detectors, strict=True)):
         if name in of:
             seen.setdefault(detector, of[name])
     groups = {}

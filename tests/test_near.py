@@ -623,7 +623,10 @@ def test_a_flat_dims_the_starlight_and_a_charge_that_is_held_makes_the_noise():
     expected = np.outer(share, share) * near.starlight()
     np.testing.assert_allclose(dim.starlight(), expected, rtol=1e-9)
     held = near_planet(
-        sky, observatory, reach_lod=0.7, noise_charge=jnp.zeros((2, 13, 13))
+        sky,
+        observatory,
+        reach_lod=0.7,
+        noise_charge={e.identity: jnp.zeros((13, 13)) for e in ROLLS},
     )
     np.testing.assert_allclose(held.starlight(), near.starlight(), rtol=1e-12)
     # Ten reads of one electron and the dark charge are what is left.
