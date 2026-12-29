@@ -1,13 +1,13 @@
 # Unreleased sibling libraries, applied as uv overrides in the same resolve.
 # Each pins the sibling's release head; delete a pin once PyPI carries that version.
-hwoutils @ git+https://github.com/CoreySpohn/hwoutils@4f1bfac55cc87e0016582097fb63089d2032c9a8
-orbix @ git+https://github.com/CoreySpohn/orbix@b558fe6aa56f2b6a1acef91fed73bb3becda0264
-optixstuff @ git+https://github.com/CoreySpohn/optixstuff@e2746003d911c6089c476d49fca17ddbd7bd120d
-yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@4e19749d8ddbfabe923202066e22f60f789193b3
-skyscapes @ git+https://github.com/CoreySpohn/skyscapes@68e3eccfb7c28620712da6be9c17f1e6db471ece
-jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@91846ba45eeeb5d79fae6611646cfb08e9a1e1a3
-physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@02ca6f89405685141435e2c338ad4389493a6ed6
-coronachrome @ git+https://github.com/CoreySpohn/coronachrome@e879fa88ee7a6f6881960c26b919b4e2952c7f28
-chargedup @ git+https://github.com/CoreySpohn/chargedup@823cb5396b8dae3ff56a7af7c8709ddec420a1f9
-sinchole @ git+https://github.com/CoreySpohn/sinchole@1941b1496e78b484ccee4b5f0227488bd2142941
-priorities @ git+https://github.com/CoreySpohn/priorities@4ea5c1341147c921f3a64faeaa8f159d75f903f5
+hwoutils @ git+https://github.com/CoreySpohn/hwoutils@decf4edeade6bd6740b4ab6ca3e30b9962abb528
+orbix @ git+https://github.com/CoreySpohn/orbix@157ec7b2613c6f1ecbb7db1559bd5f7864508782
+optixstuff @ git+https://github.com/CoreySpohn/optixstuff@10a49cf10adef406e8c0fdf254ba6cb2f4346b4f
+yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@631ead591cc54ac9742aff6359f647dd2655d22a
+skyscapes @ git+https://github.com/CoreySpohn/skyscapes@6e794eb511329464d273ca39d4a0df847bfb6931
+jaxedith @ git+https://github.com/CoreySpohn/jaxEDITH@c6dfe0a2efaa69d196f246edd7b7eae891662c4b
+physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@cacbe2e5926678c917f3553ba8e2b3cf8bedfe8f
+coronachrome @ git+https://github.com/CoreySpohn/coronachrome@bc2d5aee3cbc5665ec80cd5d7fe82b5b20251172
+chargedup @ git+https://github.com/CoreySpohn/chargedup@13a1c953664a11aa30486c22e4a9ef88aa12e0d8
+sinchole @ git+https://github.com/CoreySpohn/sinchole@101c7f0a3789dc2a54db28c87312ddaf38844779
+priorities @ git+https://github.com/CoreySpohn/priorities@f47be7c4605c7b0b7ce43949338aeabd1f7ed98c
