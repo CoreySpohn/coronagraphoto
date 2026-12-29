@@ -122,7 +122,7 @@ known_first_party = ["coronagraphoto"]
 optional_dependencies_dev_groups = ["dev", "docs", "test"]
 
 [tool.ty.environment]
-python-version = "3.11"
+python-version = "3.12"
 
 [tool.ty.src]
 include = ["src/coronagraphoto"]
