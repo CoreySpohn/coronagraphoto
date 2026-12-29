@@ -392,6 +392,10 @@ def test_a_backdrop_of_another_point_is_refused():
     marked = law(
         SKY, observatory, FOUR[3:], backdrop=[replace(behind[0], status=words)]
     )
+    with pytest.raises(ValueError, match="one image"):
+        marked.arrange([words, words])
+    with pytest.raises(ValueError, match="one image"):
+        marked.arrange([])
     np.testing.assert_array_equal(marked.pixels.status[0] != 0, [[0, 0], [1, 0]])
     with pytest.raises(ValueError, match="one backdrop of each"):
         law(SKY, observatory, FOUR[2:], backdrop=behind)

@@ -601,12 +601,14 @@ class FrameLaw(eqx.Module):
         """Stack one image per exposure as ``pixels`` takes them.
 
         Args:
-            images: One array for each exposure of the call, in its order. They may
+            images: One array per exposure in the order of ``self.exposures``. They may
                 have more axes after ``(y, x)``, such as that of ``solve``.
 
         Returns:
             One stack ``(exposure, y, x)``, or a tuple with one for each group.
         """
+        if len(images) != len(self.exposures):
+            raise ValueError(f"expected one image for each of {list(self.exposures)}")
         stacks = tuple(jnp.stack([images[i] for i in group]) for group in self.groups)
         return stacks if isinstance(self.pixels, GroupedLaw) else stacks[0]
 
