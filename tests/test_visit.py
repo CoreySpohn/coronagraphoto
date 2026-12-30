@@ -69,17 +69,6 @@ class CoupledDetector(IntegratingDetector):
         return GridNoise(before, self.read_variance(plan), kernel)
 
 
-class ReadApart(eqx.Module):
-    """A noise that somebody states for the record alone, a variance for each pixel."""
-
-    variance: jax.Array
-
-    def __call__(self, detector, charge_e, plan):
-        """Half of it stands for photons, as nobody has to say which part does."""
-        half = self.variance[None] / 2
-        return GridNoise(half, half)
-
-
 def telescope(
     modes=MODES[1:],
     n=5,
@@ -266,7 +255,7 @@ def dense(observatory, exposures, image):
                 coupling @ np.diag(electrons) @ coupling.T + 4 * np.eye(pixels)
             )
         else:
-            noise.append(np.diag(np.asarray(exposure.noise.variance).ravel()))
+            noise.append(np.diag(np.asarray(exposure.noise.law.variance).ravel()))
         (even,) = image.parts
         sd = float(even.floor) if exposure.identity in image.exposures else 0.0
         light.append(float(star) * sd * coupling)
@@ -301,7 +290,9 @@ def test_the_law_is_a_dense_normal_law(pixels):
     observatory = telescope(MODES, n=4 if coupled else 5, coupled=coupled)
     image, four = Leftover(("one", "two", "three"), EvenLight(3e-9), common=1), FOUR
     if pixels == "coupled, read apart":
-        own = ReadApart(30.0 + 5 * jnp.arange(16.0).reshape(4, 4))
+        # Half stands for photons, as nobody has to say which part does.
+        half = 15.0 + 2.5 * jnp.arange(16.0).reshape(1, 4, 4)
+        own = GridNoise(half, half)
         four = [replace(exposure, noise=own) for exposure in FOUR]
     mean, covariance, state, prior, cross = dense(observatory, four, image)
     joint = law(SKY, observatory, four, settled(SKY, observatory, SHARED), image=image)

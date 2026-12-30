@@ -231,3 +231,28 @@ print([[status_names(int(word)) for word in row] for row in frame.status])
 ```
 
 A law, a fit or a spectrum then does not ask whether its frames were drawn or observed.
+
+A reduced frame often comes with an error for each pixel. State it with the exposure, and a
+law takes it as it is, whatever light the model puts there. `before` is noise that arises
+before neighboring pixels couple, and `after` is all that is added later. An offset that the
+pixels of a row share goes into `offsets`.
+
+```{code-cell} ipython3
+from optixstuff import FramePlan, Pointing
+from priorities import GridNoise, ReadOffsets
+
+from coronagraphoto import Exposure
+
+error_e = np.array([[3.0, 3.5], [9.0, 3.2]])  # what the file calls ERR, in electrons
+rows = ReadOffsets(row=[2.0], column=[0.0], alternating=[0.0])
+known = GridNoise(np.zeros((1, 2, 2)), error_e[None] ** 2, offsets=rows)
+exposure = Exposure(
+    "roll 1",
+    start_s=0.0,
+    target="star",
+    instrument="camera",
+    pointing=Pointing(0.0),
+    plan=FramePlan(600.0, 1),
+    noise=known,
+)
+```

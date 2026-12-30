@@ -181,6 +181,8 @@ def test_an_exposure_can_have_its_own_noise():
     ratio = free.pixels.noise.before / plain.pixels.noise.before
     np.testing.assert_allclose(ratio[0], 1, rtol=1e-12)
     np.testing.assert_allclose(ratio[1], 2, rtol=1e-12)
+    with pytest.raises(ValueError, match="set of one"):
+        visit("own", 1100.0, 110, noise=GridNoise(last, last))
     # Frames of the camera follow it as well.
     keys = jax.random.split(jax.random.key(0), 400)
     drawn = jax.lax.map(

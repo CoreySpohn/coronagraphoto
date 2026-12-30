@@ -23,7 +23,7 @@ from physicaloptix.core import Field, PlaneKind
 from physicaloptix.elements import ModeBasis, MultiScaleVortex, SampledOptic
 from physicaloptix.live import LiveOptics
 from physicaloptix.path import OpticalPath, Stage
-from priorities import Gaussian, Process
+from priorities import Gaussian, GridNoise, Process
 from scipy.stats import multivariate_normal
 
 from coronagraphoto.disturbed import (
@@ -36,7 +36,7 @@ from coronagraphoto.night import star_field
 from coronagraphoto.observation import collect
 from coronagraphoto.observatory import Instrument, Observatory, Telescope
 from coronagraphoto.visit import Shared, law, settled
-from tests.test_visit import ReadApart, system, visit
+from tests.test_visit import system, visit
 
 pytestmark = pytest.mark.float64_only(reason="starlight at 1e-6 of the star")
 BAND, D, N = Band(3300.0, 3310.0), 6.5, 24
@@ -204,7 +204,8 @@ def test_a_small_drift_and_exact_optics_give_the_law_of_the_frames(kind):
         observatory = dataclasses.replace(observatory, telescope=telescope)
     state, rolls = settled(sky, observatory), ROLLS
     if kind == "a stated noise":
-        apart = ReadApart(jnp.full(chip.grid.shape, 9.0))
+        half = jnp.full((1, *chip.grid.shape), 4.5)
+        apart = GridNoise(half, half)
         rolls = [dataclasses.replace(one, noise=apart) for one in ROLLS]
     near = law_near(sky, observatory, rolls, PLACE, state, reach_lod=1.2)
     pixels = law(sky, observatory, rolls, state).pixels

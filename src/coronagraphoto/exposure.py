@@ -35,7 +35,7 @@ from jaxtyping import Array, ArrayLike
 from optixstuff import FramePlan, Pointing
 from optixstuff.light import Passband, Wavefront
 from optixstuff.optics import AbstractOptics
-from priorities import Gaussian, Process
+from priorities import Gaussian, GridNoise, Process
 
 from coronagraphoto.observatory import (
     Instrument,
@@ -54,6 +54,29 @@ __all__ = [
     "prepare_all",
     "require_prepared",
 ]
+
+
+class _KnownNoise(eqx.Module):
+    """A noise that is known, as a function of the light that it does not follow."""
+
+    law: GridNoise
+
+    def __call__(self, detector, charge_e, plan) -> GridNoise:
+        """Return the same noise for any light."""
+        return self.law
+
+
+def _as_noise(noise):
+    """Let a noise that is known stand for the function that returns it."""
+    if not isinstance(noise, GridNoise):
+        return noise
+    shape = noise.after.shape
+    if len(shape) != 3 or shape[0] != 1 or noise.before.shape[:1] != (1,):
+        raise ValueError(
+            "the noise of an exposure is that of a set of one, with variances of shape "
+            f"(1, ny, nx), got {noise.before.shape} and {shape}"
+        )
+    return _KnownNoise(noise)
 
 
 def _as_names(names) -> tuple[str, ...]:
@@ -99,9 +122,12 @@ class Exposure(eqx.Module):
             starts. Give it to any of them, or to each the same. No slew happens while
             a detector exposes. Starts that agree within their rounding are together.
         noise: How this exposure was read, where that differs from its detector, or
-            None. It is a function ``(detector, charge_e, plan)`` that returns a
-            ``priorities.GridNoise``, an ``equinox.Module`` if it holds arrays. It
-            takes the place of ``detector.noise`` in a law; the camera does not call it.
+            None. Give a ``priorities.GridNoise`` of one exposure where the noise is
+            known, such as the errors that came with a reduced frame. They then hold
+            for any light in the model, and ``noise.law`` returns them. Otherwise give a
+            function ``(detector, charge_e, plan)`` that returns one, an
+            ``equinox.Module`` if it holds arrays. It takes the place of
+            ``detector.noise`` in a law; the camera does not call it.
     """
 
     identity: str = eqx.field(static=True)
@@ -118,7 +144,7 @@ class Exposure(eqx.Module):
     settings: tuple[str, ...] = eqx.field(default=(), static=True, converter=_as_names)
     command: Wavefront | None = None
     slew_kick_nm: Gaussian | None = None
-    noise: Callable | None = None
+    noise: Callable | None = eqx.field(default=None, converter=optional(_as_noise))
 
     def __check_init__(self):
         """Refuse an exposure that does not say when, where or how long."""
