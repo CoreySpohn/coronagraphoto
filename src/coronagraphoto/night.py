@@ -94,6 +94,11 @@ def take(
         next start with ``drift.coast(slewed_nm, gap_s)[1]``.
     """
     ready = prepare(sky, observatory, exposure)
+    if ready.powers is not None:
+        raise ValueError(
+            "the telescope answers to its roll with a lag, and one exposure does not "
+            "say where it was before: take frames.simulate"
+        )
     drift = _drift_of(observatory.telescope)
     path_key, _, reads, kicks = _keys_of(key)
     if read_key is None:

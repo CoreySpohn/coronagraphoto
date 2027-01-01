@@ -160,10 +160,13 @@ def positive_light(light: Array) -> Array:
 def _wavefront(ready, wavefront):
     """Return what a drift, a history and the command of the exposure add to the optics.
 
-    A wavefront that is given takes the place of the predicted one.
+    A wavefront that is given takes the place of the predicted one. Its modes are those
+    of ``Telescope.process``.
     """
     if wavefront is None:
         wavefront = ready.predicted_wavefront()
+    else:
+        wavefront = ready.modes(wavefront)
     return _both(wavefront, ready.known_wavefront())
 
 

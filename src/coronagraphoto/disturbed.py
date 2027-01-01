@@ -66,6 +66,16 @@ def simulate_disturbed(
             "these frames hold no light that a slew adds: take frames.simulate, or "
             "leave the slews out"
         )
+    if any(
+        one.telescope.attitude_response is not None
+        and (one.powers is not None or one.pointing.roll_stop_deg is not None)
+        for one in ready
+    ):
+        raise ValueError(
+            "in these frames an answer of the telescope to its roll holds still in an "
+            "exposure: take frames.simulate for one that lags, or for a roll that "
+            "changes"
+        )
     drift = _drift_of(observatory.telescope)
     path_key, error_key, read_key = jax.random.split(key, 3)
     if windows is None:

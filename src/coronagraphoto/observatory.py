@@ -33,7 +33,9 @@ from hwoutils.leaves import (
     require_range,
 )
 from hwoutils.precision import require_float64
+from jax.scipy.linalg import block_diag
 from jaxtyping import Array
+from optixstuff.attitude import AttitudeResponse
 from optixstuff.camera import AbstractCamera, IndependentSpots
 from optixstuff.history import WavefrontHistory
 from optixstuff.light import BandRule, Passband, Pose
@@ -96,6 +98,10 @@ class Telescope(eqx.Module):
             of which nothing is known. The command of an exposure and the drift add to
             it, mode by mode, and ``drift`` is what is not known about it, such as the
             error of the run. The optics of every instrument have to answer its modes.
+        attitude_response: How the wavefront answers to the roll, as named modes whose
+            size is unknown, or None for a telescope that does not care. It comes back
+            at each return to a roll, in every exposure and visit, so it does not
+            average as a drift does. ``process`` holds it together with the drift.
         pointing_error_mas: Where the star lands before the mask, minus where the
             pointing of the exposure puts it: (x, y) on the detector's axes, shape (2,).
             It is one value for as long as the star is not placed again, so each
@@ -167,12 +173,15 @@ class Telescope(eqx.Module):
     )
     observer: AbstractObserver | None = eqx.field(default=None, kw_only=True)
     history: WavefrontHistory | None = eqx.field(default=None, kw_only=True)
+    attitude_response: AttitudeResponse | None = eqx.field(default=None, kw_only=True)
 
     def __check_init__(self):
         """Refuse a mirror that collects nothing, and parts of another kind."""
         _require_type("drift", self.drift, (Process, type(None)))
         _require_type("observer", self.observer, (AbstractObserver, type(None)))
         _require_type("history", self.history, (WavefrontHistory, type(None)))
+        answer = self.attitude_response
+        _require_type("attitude_response", answer, (AttitudeResponse, type(None)))
         for name, one in self.unknown.items():
             _require_type(f"unknown[{name!r}]", one, AbstractWavefrontError)
         errors = self.wavefront_error
@@ -202,6 +211,35 @@ class Telescope(eqx.Module):
             self.observer,
             self.history,
             self.wavefront_error,
+            self.attitude_response,
+        )
+
+    @property
+    def process(self) -> Process | None:
+        """All that is unknown of the named modes and goes on between exposures.
+
+        It is the drift, and then the numbers of ``attitude_response`` as modes that
+        never forget, named by its ``states``. An optic does not know these names:
+        ``PreparedExposure.modes`` turns them into its modes at the roll of an exposure.
+        None for a telescope without either.
+        """
+        drift, answer = self.drift, self.attitude_response
+        if answer is None:
+            return drift
+        sigma_nm = answer.sigma_nm.ravel()
+        endless = jnp.full(sigma_nm.size, jnp.inf)
+        if drift is None:
+            return Process(answer.states, sigma_nm, endless)
+        own = jnp.eye(sigma_nm.size)
+        settle_s, mix, stir = drift.settle_s, drift.mix, drift.stir
+        return Process(
+            (*drift.names, *answer.states),
+            jnp.concatenate((drift.sigma, sigma_nm)),
+            jnp.concatenate((drift.tau_s, endless)),
+            # What never moves settles in any time.
+            None if settle_s is None else jnp.append(settle_s, jnp.ones_like(sigma_nm)),
+            None if mix is None else block_diag(mix, own),
+            None if stir is None else block_diag(stir, own),
         )
 
 
@@ -1008,6 +1046,8 @@ class Observatory(eqx.Module):
         moves = f"drift in {', '.join(drift.names)}" if drift else "no drift"
         if (history := self.telescope.history) is not None:
             moves += f", a known history of {len(history.names)} modes"
+        if (answer := self.telescope.attitude_response) is not None:
+            moves += f", an answer to the roll in {', '.join(answer.names)}"
         if (errors := self.telescope.wavefront_error) is not None:
             moves += f", errors of the mirror in {errors.ripples.size} ripples"
         lines = [f"telescope: {area}, {moves}{_warm(self.telescope)}"]

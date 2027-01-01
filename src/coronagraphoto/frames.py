@@ -44,8 +44,9 @@ def simulate(
 
     Nothing here is linearized. One path of the drift runs through all exposures of all
     detectors, on top of the known history of the telescope and of what is left of each
-    slew, which acts once. Every exposure is the mean of its images in short windows,
-    and its detector draws one read of that charge.
+    slew, which acts once. The numbers of an answer to the roll are drawn once. Every
+    exposure is the mean of its images in short windows, and its detector draws one read
+    of that charge.
 
     The sky and the observatory are the truth. To draw a shared value, fill the drawn
     one in.
@@ -231,6 +232,7 @@ def _collect_in_windows(item, modes, time_bins):
             start_s=ready.start_s + start * length_s,
             stop_s=ready.start_s + stop * length_s,
             pointing=pointing,
+            powers=ready.powers_at(start),
         )
         wavefront = _both(Wavefront(modes, nm) if modes else None, known)
         light = collect(part, wavefront, time_bins=time_bins, components=components)

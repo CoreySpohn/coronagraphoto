@@ -40,8 +40,8 @@ flowchart LR
 
 - The **sky** is what is there, whether anybody looks or not.
 - The {class}`~coronagraphoto.Observatory` is what exists on the telescope's side. Each number
-  stands on the part that it describes: the size of the mirror and its drift on the
-  {class}`~coronagraphoto.Telescope`, the coronagraph, filter and band on an
+  stands on the part that it describes: the size of the mirror, its drift and how it answers
+  to the roll on the {class}`~coronagraphoto.Telescope`, the coronagraph, filter and band on an
   {class}`~coronagraphoto.Instrument`, the noise on a detector. What differs between
   exposures is a named setting.
 - The {class}`~coronagraphoto.Exposure` is what was commanded, like a line in a log book. It

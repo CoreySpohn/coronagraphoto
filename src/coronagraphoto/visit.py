@@ -49,6 +49,11 @@ time: one drift runs through all. Each detector, and each leftover, has its own 
 and its own unknown per pixel. Such a group shares nothing with the others but the
 values and the drift, so ``pixels`` of the law is then a ``priorities.GroupedLaw``.
 
+**An answer to the roll** (``Telescope.attitude_response``) is a drift that never
+forgets. Its numbers are unknowns with one value for all exposures, and the roll of an
+exposure says how much of each the camera sees. So returns to a roll do not average it,
+and ``squares`` holds its products too, with those of the drift.
+
 **A known history** of the wavefront (``Telescope.history``) is no unknown. It moves
 ``m``, and ``J`` with it, and ``w`` is what is left: the drift about the history. No law
 here holds the product of the two inside an exposure, of how far the history is from its
@@ -247,8 +252,11 @@ def _values(sky, observatory, shared) -> list[Array]:
 
 
 def _drift_of(telescope) -> Process:
-    """Return the drift, without any modes for a telescope that holds still."""
-    return telescope.drift or Process((), jnp.zeros(0), jnp.zeros(0))
+    """Return the drift, without any modes for a telescope that holds still.
+
+    What answers to the roll is in it, as modes that never forget.
+    """
+    return telescope.process or Process((), jnp.zeros(0), jnp.zeros(0))
 
 
 def _names_of(shared, values) -> tuple[str, ...]:
@@ -1444,7 +1452,10 @@ def _copy_shared(sky, observatory, shared):
                 "Give each place an array of its own"
             )
     model = eqx.tree_at(lambda m: [one.where(*m) for one in shared], model, copies)
-    drift = jax.tree.leaves(model[1].telescope.drift)
+    telescope = model[1].telescope
+    drift = jax.tree.leaves(telescope.drift)
+    if telescope.attitude_response is not None:
+        drift.append(telescope.attitude_response.sigma_nm)
     for one, copy in zip(shared, copies, strict=True):
         if one.where(*model) is not copy:
             raise ValueError(f"{one.name!r} picks an array that is shared twice")
@@ -1638,6 +1649,11 @@ def law(
     for exposure, one in zip(exposures, prepared, strict=True):
         if (errors := one.telescope.wavefront_error) is not None:
             clock_s = refuse_own(errors, exposure, one, clock_s)
+    if prepared[0].powers is not None and state.epoch is not None:
+        raise ValueError(
+            "the wavefront answers to the roll with a lag, and the state does not say "
+            "where the telescope was before. Score all exposures in one call"
+        )
     epoch = prepared[0].scene.epoch
     before = replace(state, clock_s=clock_s, epoch=epoch, history=past)
 

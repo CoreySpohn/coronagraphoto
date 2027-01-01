@@ -227,6 +227,8 @@ class PreparedExposure(eqx.Module):
         command: Known wavefront that a mirror adds, or None.
         slew_kick_nm: What a slew did to the drifting modes, or None.
         noise: How the exposure was read, or None for ``detector.noise``.
+        powers: For an answer to the roll that lags, the powers of the roll that the
+            wavefront has followed to when the exposure starts. None otherwise.
     """
 
     scene: Any
@@ -240,6 +242,7 @@ class PreparedExposure(eqx.Module):
     command: Wavefront | None
     slew_kick_nm: Gaussian | None
     noise: Callable | None
+    powers: Array | None = None
 
     @property
     def magnification(self) -> Array | None:
@@ -344,22 +347,46 @@ class PreparedExposure(eqx.Module):
 
         It is the mean and the scatter over the exposure of a drift that nothing is
         known about, after the kick of the slew if there was one. Without a kick they
-        are those of the drift at any instant, whatever the length. None for a
-        telescope without a drift.
+        are those of the drift at any instant, whatever the length. The answer of the
+        telescope to its roll is in it. None for a telescope without either.
         """
-        drift = self.telescope.drift
+        drift = self.telescope.process
         if drift is None or not drift.names:
             return None
         belief = drift.stationary()
         if self.slew_kick_nm is None:
             now = belief.select(drift.names)
-            return Wavefront(now.names, now.mean, now.root)
+            return self.modes(Wavefront(now.names, now.mean, now.root))
         belief = drift.kick(belief, self.slew_kick_nm)
         length_s = self.stop_s - self.start_s
         ahead = drift.advance(belief, 0.0, length_s, "window")
         here = ahead.select([f"window:{name}" for name in drift.names])
         here = Gaussian(drift.names, here.mean, here.root)
-        return _over_window(drift, here, belief, length_s)
+        return self.modes(_over_window(drift, here, belief, length_s))
+
+    def modes(self, wavefront: Wavefront) -> Wavefront:
+        """Return the modes of the optics for the modes of ``Telescope.process``.
+
+        They are the same but for a telescope that answers to its roll. There the
+        wavefront has to hold the states of ``Telescope.attitude_response`` too, and the
+        roll of this exposure says what the optics see of them.
+        """
+        answer = self.telescope.attitude_response
+        if answer is None:
+            return wavefront
+        length_s = self.stop_s - self.start_s
+        return answer.modes(wavefront, self.pointing, length_s, self.powers)
+
+    def powers_at(self, fraction) -> Array | None:
+        """Return ``powers`` at an instant, as a share of the time to the stop."""
+        if self.powers is None:
+            return None
+        pointing, length_s = self.pointing, self.stop_s - self.start_s
+        if pointing.roll_stop_deg is not None:
+            now_deg = pointing.at(fraction).roll_deg
+            pointing = replace(pointing, roll_stop_deg=now_deg)
+        answer = self.telescope.attitude_response
+        return answer.after(pointing, fraction * length_s, self.powers)
 
 
 def _over_window(drift: Process, mean: Gaussian, first: Gaussian, length_s):
@@ -394,6 +421,9 @@ def prepare(
         rates = {one.identity: rate(prepare(sky, observatory, one)) for one in visits}
 
     It also works on traced values.
+
+    An answer of the wavefront to the roll that lags is taken to have settled at the
+    roll of this exposure. :func:`prepare_all` knows the exposures before it.
 
     Args:
         sky: The scene of each target, by name.
@@ -462,6 +492,9 @@ def prepare(
         roll_stop_deg=None if stop_deg is None else stop_deg + error_deg,
         offset_mas=offset_mas,
     )
+    answer, powers = telescope.attitude_response, None
+    if answer is not None and answer.lag_s is not None:
+        powers = answer.settled(pointing.roll_deg)
     return PreparedExposure(
         scene,
         telescope,
@@ -474,6 +507,7 @@ def prepare(
         exposure.command,
         exposure.slew_kick_nm,
         exposure.noise,
+        powers,
     )
 
 
@@ -552,7 +586,11 @@ def prepare_all(
     """Prepare the exposures of one visit, in any order.
 
     One wavefront drifts through all of them, so no setting changes the drift, nor the
-    errors that nobody names, nor the history.
+    errors that nobody names, nor the history, nor how the telescope answers to its
+    roll. Only the center of the roll may differ, since it hangs on the target.
+
+    An answer that lags has settled when the first exposure starts. Then the telescope
+    turns to the roll of each next exposure when the one before it ends.
     Otherwise the rules are those of :func:`check_exposures`.
 
     It works on traced values too. When the times themselves are traced, nobody can say
@@ -572,15 +610,48 @@ def prepare_all(
         raise ValueError("a call needs at least one exposure")
     ready = _prepare_in_time(sky, observatory, exposures)
     lasting = ("drift", "one law"), ("unknown", "one law"), ("history", "one past")
+    lasting = (*lasting, ("attitude_response", "one law"))
     for what, rule in lasting:
-        baseline = jax.tree.leaves(getattr(observatory.telescope, what))
+        baseline = jax.tree.leaves(_lasting(observatory.telescope, what))
         for exposure, one in zip(exposures, ready, strict=True):
-            mine = jax.tree.leaves(getattr(one.telescope, what))
+            mine = jax.tree.leaves(_lasting(one.telescope, what))
             if any(a is not b for a, b in zip(mine, baseline, strict=True)):
                 raise ValueError(
                     f"a setting of the exposure {exposure.identity!r} changes "
                     f"Telescope.{what}, which goes on between exposures and has {rule}"
                 )
+    return _follow_rolls(ready)
+
+
+def _lasting(telescope, what):
+    """Return a part of a telescope without what may differ between exposures."""
+    part = getattr(telescope, what)
+    if what == "attitude_response" and part is not None:
+        return part.sigma_nm, part.unit_deg, part.lag_s
+    return part
+
+
+def _follow_rolls(ready) -> list[PreparedExposure]:
+    """Carry an answer to the roll that lags through the exposures of a visit."""
+    if ready[0].powers is None:
+        return ready
+    order, known = range(len(ready)), _times_are_known(ready)
+    if known:
+        order = sorted(order, key=lambda i: float(ready[i].start_s))
+    ready, before = list(ready), ready[order[0]]
+    with jax.ensure_compile_time_eval():
+        for i in order[1:]:
+            one = ready[i]
+            # Another detector may still expose, and its roll is this one.
+            length_s = before.stop_s - before.start_s
+            seen = jnp.minimum((one.start_s - before.start_s) / length_s, 1.0)
+            gap_s = jnp.maximum(one.start_s - before.stop_s, 0.0)
+            powers = one.telescope.attitude_response.after(
+                Pointing(one.pointing.roll_deg), gap_s, before.powers_at(seen)
+            )
+            ready[i] = one = replace(one, powers=powers)
+            if not known or one.stop_s >= before.stop_s:
+                before = one
     return ready
 
 

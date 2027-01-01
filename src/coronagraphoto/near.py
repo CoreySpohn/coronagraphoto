@@ -614,6 +614,11 @@ def _check(exposures, ready, state, drift) -> Process:
                 "it off the telescope and put its mean into Exposure.command, from "
                 "history.over(start_s, stop_s).mean_nm"
             )
+        if one.telescope.attitude_response is not None:
+            raise ValueError(
+                "this law takes one wavefront for all rolls, and the telescope answers "
+                "to its roll. Score whole frames with visit.law"
+            )
         if one.instrument.camera is not None:
             raise ValueError("this law holds images, and not spectra")
         if not one.detector.gaussian_reads:
