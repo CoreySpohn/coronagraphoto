@@ -72,34 +72,42 @@ cmap = hwostyle.colormaps.Colormaps("light").readouts  # the color map for detec
 
 ## The light of the planet
 
-The planet has the radius of the Earth and air with a pressure of one bar at the ground. 0.3 percent of the mass of the air is water,
+The planet has the radius of the Earth and air with a pressure of one bar at the ground. Of a thousand molecules of that air five are water,
 and clouds cover half of the planet. skyscapes adds up the lines of the water in 100 layers of that air and follows the light
 through them. That needs the list of lines, a download of 90 MB, so the result is stored beside this page, averaged over steps of
 0.6 nm. The following optional step builds the atmosphere before averaging.
 Skip it to use the stored spectrum below.
 
 ```python notest
-from skyscapes.physical_model import ExoJaxPhysicalModel
-from skyscapes.physical_model.exojax import (
+from skyscapes.physical_model import LayeredPhysicalModel
+from skyscapes.physical_model.atmosphere import (
     Atmosphere,
+    Column,
+    ConstantProfile,
+    EvenCover,
     FlatSurface,
     GrayCloud,
+    Opacities,
+    PartialPressureProfile,
     PowerLawTPProfile,
 )
 
 air = Atmosphere(
-    species={"H2O": jnp.array([-2.5])},  # the logarithm of its share of the mass
-    tp_profile=PowerLawTPProfile(T_eq_K=jnp.array([288.0]), T_alpha=jnp.array([0.07])),
-    surface=FlatSurface(log_albedo=jnp.log10(jnp.array([0.15]))),
-    clouds=GrayCloud(
-        log_pressure_bar=jnp.log10(jnp.array([0.7])), log_opt_depth=jnp.array([1.0])
-    ),
-    cloud_cover=jnp.array([0.5]),
-    log_gravity_cgs=jnp.array([2.99]),
+    gases={
+        "N2": PartialPressureProfile(np.log10(0.995)),  # bar at the ground
+        "H2O": ConstantProfile(np.log10(0.005)),  # its part of the molecules
+    },
+    tp_profile=PowerLawTPProfile(288.0, 0.07),
+    surface=FlatSurface(np.log10(0.15)),
+    # A second kind of place, under a cloud, covers half of the planet.
+    columns=(Column(clouds=GrayCloud(np.log10(0.7), 1.0)),),
+    cover=EvenCover([0.5]),
+    log_gravity_cgs=2.99,
 )
-model = ExoJaxPhysicalModel.from_default_setup(
-    air, directions="column", low_nm=860.0, high_nm=1000.0
+opacities = Opacities.from_hitran(
+    ("N2", "H2O"), low_nm=860.0, high_nm=1000.0, edges_bar=np.geomspace(1e-6, 1.01, 101)
 )
+model = LayeredPhysicalModel(air, opacities, "column", lights={"reflected"})
 ```
 
 [Light through an atmosphere](https://skyscapes.readthedocs.io/en/latest/how-to/reflected_light.html) explains each line of it.
@@ -108,7 +116,7 @@ model = ExoJaxPhysicalModel.from_default_setup(
 planet = PrecomputedPhysicalModel.load("earth_with_water.npz")
 
 fig, ax = plt.subplots(figsize=(6.4, 3.0), layout="constrained")
-ax.plot(1e7 / planet.nu_grid.values, planet.reflectivity[0])
+ax.plot(1e7 / planet.nu_grid.values, planet.response.reflectivity[0])
 ax.set(xlabel="Wavelength [nm]", ylabel="Share of the light sent back", ylim=(0, None))
 plt.show()
 ```
